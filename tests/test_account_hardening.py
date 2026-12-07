@@ -19,9 +19,10 @@ from account_route_support import AccountRouteCase
 from test_account_identity import FAST, PASSWORD, AccountTestCase
 
 ROUNDS = 6
-# Password hashing makes sign-in and password change slower than a bare revocation, so
-# a simultaneous start almost always lets the revocation commit first. Odd rounds hold
-# the revocation back this long so the other order is exercised as well.
+# Sign-in and password change do a read transaction and a password hash before their
+# write, so a simultaneous start almost always lets the bare revocation commit first
+# (in C3 the changer passes its read phase and is refused at the write's re-check).
+# Odd rounds hold the revocation back this long so the other order is exercised too.
 HOLD_BACK = 0.25
 NEW_PASSWORD = 'another horse battery'
 
@@ -50,7 +51,8 @@ def run_together(open_authority, *jobs):
             if authority is not None:
                 authority.close()
 
-    threads = [threading.Thread(target=worker, args=(i, job)) for i, job in enumerate(jobs)]
+    # Daemon threads: a hung job fails the test below without keeping the process alive.
+    threads = [threading.Thread(target=worker, args=(i, job), daemon=True) for i, job in enumerate(jobs)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -98,7 +100,11 @@ class ConcurrencyCase(AccountTestCase):
 
 
 class SignOutEverywhereVersusMealReads(ConcurrencyCase):
-    """C1: once "sign out everywhere" commits, no read through the account succeeds."""
+    """C1: once "sign out everywhere" commits, no read through the account succeeds.
+
+    ``committed`` is set when the write call returns, just after the real COMMIT, so a
+    read starting in that short gap is classed as "before" and may still be refused;
+    every read started after the flag is checked."""
 
     def test_reads_after_the_commit_are_refused(self):
         for round_number in range(ROUNDS):
