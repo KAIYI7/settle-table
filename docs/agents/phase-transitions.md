@@ -1,5 +1,28 @@
 # Phase transition decisions
 
+## 2026-12-07 — Account sign-in and sign-up UI, roadmap Phase 2 UI slice (PR #72)
+
+**Orchestrator decision: PASS / MERGED.** [PR #72](https://github.com/KAIYI7/settle-table/pull/72) was merged autonomously under the owner's standing proceed permission, after the owner asked for "Check and merge". Risk class **HIGH**: authentication UI and session cookies.
+
+| | |
+| --- | --- |
+| Reviewed head | `fc7f09f5f2c833e3f97a20d663c5417cf9e6ee35` |
+| Premerge main | `68ab779d6ec1b31771776c1948a2a84af12cf966`, unchanged since the branch point |
+| Merge commit | `b08dec30dea6e93d50ee7d0a128e8881d99dd1a9`; verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Product decisions | PASS: implements the UI the owner asked for, using Google and email + password. No production enablement |
+| Security | PASS: every interpolation is escaped. The `next` destination is allow-listed, so there is no open redirect. No password reaches a URL or storage. The CSRF header is sent on every new POST. A linked seat leaves no redundant guest cookie, so sign-out ends access |
+| Independent review | PASS after two rounds. Round 1 (CONDITIONAL PASS): 1 major finding (shared-browser access after sign-out) and 7 minor ones, all fixed with regression tests. Round 2: PASS, and its 2 remaining minor points were fixed |
+| Guest compatibility | PASS: accounts off is tested on the welcome and meal pages. Bearer and guest responses are unchanged |
+| Accessibility and mobile | PASS: no overflow and touch targets of at least 44px at 320 and 390px, plus focus management and labelled fields. The detector reports no new findings |
+| Regression | PASS: 695 Python tests, and all 16 browser tests locally |
+| Hosted CI | PASS: [run 47801425359](https://github.com/KAIYI7/settle-table/actions/runs/47801425359) on the exact head (`tests` including the account UI browser test, and `docker-smoke`) |
+| Deployment | PASS: off by default. No production change was made, and none is authorized by this transition |
+
+**Next transition:** enabling accounts in production. This is CRITICAL and needs the owner: their go-ahead, the client secret in the host `.env` and a container recreate. After that, a live Google sign-in check, then roadmap Phase 3 (My Meals).
+
 ## 2026-12-07 — Account sign-in routes and Google sign-in, roadmap Phase 2 (PR #71)
 
 **Orchestrator decision: PASS / MERGED.** [PR #71](https://github.com/KAIYI7/settle-table/pull/71) was merged with explicit owner approval. Risk class **HIGH**: authentication, session cookies, CSRF, an outbound OIDC exchange and authorization on every meal route.
