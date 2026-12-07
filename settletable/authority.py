@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 from . import calculation as calc
+from . import identity
 from .funding import (
     FundingSnapshot,
     ParticipantNetBalance,
@@ -113,6 +114,39 @@ class BootstrapResult:
     meal_id: str
     sessions: tuple[SessionGrant, ...] = field(repr=False)
     organizer_claim: OrganizerClaimGrant | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountCredential:
+    """An account session token presented in place of a meal credential.
+
+    Its own type keeps it apart from bare meal credentials: a ``str`` is never
+    treated as an account token, and an ``AccountCredential`` is never hashed
+    in the meal-session domain.
+    """
+    token: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class AccountSessionGrant:
+    account_id: str
+    token: str = field(repr=False)
+    expires: float | int
+    created: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AccountInfo:
+    account_id: str
+    display_name: str
+    email: str | None
+    email_verified: bool
+    providers: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _AccountVerifier:
+    digest: bytes = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,7 +449,20 @@ def _wire(value):
     return data
 
 
+def _account_verifier(credential):
+    _require(type(credential) is AccountCredential, 'invalid_session')
+    try:
+        return _AccountVerifier(identity.account_session_verifier(credential.token))
+    except identity.IdentityError:
+        raise AuthorityError('invalid_session') from None
+
+
 def _verifier(credential):
+    """Meal-scoped verifier. Account credentials yield an opaque ``_AccountVerifier``
+    that only ``_authenticate`` understands; anywhere else it fails closed because
+    sqlite3 cannot bind it."""
+    if type(credential) is AccountCredential:
+        return _account_verifier(credential)
     _require(type(credential) is str and len(credential) == 43
              and re.fullmatch(r'[A-Za-z0-9_-]{43}', credential) is not None,
              'invalid_session')
@@ -729,11 +776,76 @@ def _claim_data(claim):
     return data
 
 
+# Additive account identity schema (.scratch/account-identity/SPEC.md §5).
+# Providers and association methods are validated in code, not with CHECK, so
+# later providers need no table rebuild. The organizer role is never stored
+# here; it is always read from participants.organizer.
+_ACCOUNT_SCHEMA = '''
+    CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY, email TEXT COLLATE NOCASE, email_verified_at REAL,
+        display_name TEXT NOT NULL, created_at REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active');
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_verified_email ON accounts(email)
+        WHERE email IS NOT NULL AND email_verified_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS account_identities (
+        id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+        provider TEXT NOT NULL, provider_subject TEXT NOT NULL, provider_email TEXT COLLATE NOCASE,
+        created_at REAL NOT NULL, last_used_at REAL NOT NULL,
+        UNIQUE(provider, provider_subject));
+    CREATE INDEX IF NOT EXISTS idx_account_identities_account ON account_identities(account_id);
+    CREATE TABLE IF NOT EXISTS account_passwords (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id), scheme TEXT NOT NULL,
+        n INTEGER NOT NULL, r INTEGER NOT NULL, p INTEGER NOT NULL,
+        salt BLOB NOT NULL, hash BLOB NOT NULL, updated_at REAL NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS account_sessions (
+        verifier BLOB PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+        created_at REAL NOT NULL, expires_at REAL NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0, last_active_at REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_account_sessions_account
+        ON account_sessions(account_id, revoked, expires_at);
+    CREATE TABLE IF NOT EXISTS account_meal_memberships (
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        meal_id TEXT NOT NULL REFERENCES meals(id), participant_id TEXT NOT NULL,
+        associated_at REAL NOT NULL, association_method TEXT NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(account_id, meal_id), UNIQUE(meal_id, participant_id),
+        FOREIGN KEY(meal_id, participant_id) REFERENCES participants(meal_id, id));
+    CREATE TABLE IF NOT EXISTS account_login_throttle (
+        key BLOB PRIMARY KEY, failures INTEGER NOT NULL,
+        window_start REAL NOT NULL, locked_until REAL NOT NULL);
+'''
+
+ACCOUNT_SESSION_TTL = 2592000
+_ACCOUNT_SESSION_TTL_RANGE = (300, 7776000)
+_ACCOUNT_SESSION_CAP = 20
+_ACCOUNT_ACTIVITY_INTERVAL = 300
+_LOGIN_WINDOW = 900
+_LOGIN_MAX_FAILURES = 10
+_LOGIN_LOCK = 900
+_IDENTITY_PROVIDERS = ('password', 'google')
+_EXTERNAL_PROVIDERS = ('google',)
+
+
+def _session_ttl_ok(value):
+    low, high = _ACCOUNT_SESSION_TTL_RANGE
+    _require(type(value) is int and low <= value <= high)
+
+
+def _identity_call(function, *args):
+    try:
+        return function(*args)
+    except identity.IdentityError as error:
+        raise AuthorityError(error.code) from None
+
+
 class Authority:
     """One SQLite connection; each instance may be used by its owning thread."""
-    def __init__(self, path, *, clock=time.time, failure_hook=None, storage_dir=None):
+    def __init__(self, path, *, clock=time.time, failure_hook=None, storage_dir=None,
+                 password_hasher=None):
         self._clock = clock if clock is not None else time.time
         self._failure_hook = failure_hook
+        self._password_hasher = password_hasher if password_hasher is not None else identity.ScryptHasher()
         self._db = None
         self._temp_storage_dir = None
         if storage_dir is not None:
@@ -1048,6 +1160,11 @@ class Authority:
                 self._db.execute('ALTER TABLE receipt_photos ADD COLUMN share_with_diners INTEGER NOT NULL DEFAULT 0')
             except sqlite3.OperationalError:
                 pass
+            self._db.executescript(_ACCOUNT_SCHEMA)
+            try:
+                self._db.execute('ALTER TABLE account_passwords ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
+            except sqlite3.OperationalError:
+                pass
         except sqlite3.Error:
             self.close()
             raise AuthorityError('storage_error') from None
@@ -1122,7 +1239,9 @@ class Authority:
         )
         return OrganizerClaimGrant(meal_id, token, expires, issue_id)
 
-    def bootstrap(self, meal_id, participants, *, session_ttl=3600, max_total_meals=None, max_meals_per_day=None):
+    def bootstrap(self, meal_id, participants, *, session_ttl=3600, max_total_meals=None, max_meals_per_day=None,
+                  account=None):
+        account_verifier = None if account is None else _account_verifier(account)
         _id(meal_id)
         _tuple(participants, 100, 1)
         seen = set()
@@ -1165,6 +1284,12 @@ class Authority:
                                  (meal_id, person.id, person.name, int(person.organizer)))
                 self._db.execute('INSERT INTO sessions VALUES (?,?,?,?,0)',
                                  (_verifier(grant.credential), meal_id, person.id, expires))
+            if account_verifier is not None:
+                # SPEC §3: the creator's account owns the organizer seat atomically.
+                account_id = self._account_for_session(account_verifier)
+                self._db.execute('''INSERT INTO account_meal_memberships
+                    (account_id,meal_id,participant_id,associated_at,association_method,revoked)
+                    VALUES (?,?,?,?,'creator',0)''', (account_id, meal_id, org_person.id, self._now()))
             org_claim = self._issue_organizer_claim_in_tx(meal_id, org_person.id, claim_ttl=session_ttl)
             self._hook('after_state')
             self._hook('before_commit')
@@ -1233,6 +1358,20 @@ class Authority:
             raise AuthorityError('storage_error') from None
 
     def _authenticate(self, verifier, meal_id):
+        if type(verifier) is _AccountVerifier:
+            # SPEC I3: session, account status, membership and participant are all
+            # checked in the caller's transaction; the role comes from participants.
+            row = self._db.execute('''SELECT p.id,p.organizer FROM account_sessions s
+                JOIN accounts a ON a.id=s.account_id
+                JOIN account_meal_memberships m ON m.account_id=s.account_id
+                    AND m.meal_id=? AND m.revoked=0
+                JOIN participants p ON p.meal_id=m.meal_id AND p.id=m.participant_id
+                WHERE s.verifier=? AND s.revoked=0 AND s.expires_at>? AND a.status='active'
+                    AND p.active=1''',
+                (meal_id, verifier.digest, self._now())).fetchone()
+            _require(row is not None, 'invalid_session')
+            return row
+        _require(type(verifier) is bytes, 'invalid_session')
         row = self._db.execute('''SELECT p.id,p.organizer FROM sessions s
             JOIN participants p ON p.meal_id=s.meal_id AND p.id=s.participant_id
             WHERE s.verifier=? AND s.meal_id=? AND s.revoked=0 AND p.active=1 AND s.expires>?''',
@@ -1688,6 +1827,9 @@ class Authority:
                 VALUES (?, ?, ?, ?, 0)
                 ON CONFLICT(meal_id, participant_id) DO UPDATE SET verifier=?, expires=?, revoked=0
             ''', (sess_verifier, meal_id, organizer_id, sess_expires, sess_verifier, sess_expires))
+            # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
+            # holder re-binds with the fresh guest session.
+            self._revoke_account_membership(meal_id, organizer_id)
 
             # Bump meal revision
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
@@ -1851,6 +1993,9 @@ class Authority:
                 VALUES (?,?,?,?,0)
                 ON CONFLICT(meal_id,participant_id) DO UPDATE SET verifier=?,expires=?,revoked=0''',
                 (sess_verifier, meal_id, participant_id, sess_expires, sess_verifier, sess_expires))
+            # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
+            # holder re-binds with the fresh guest session.
+            self._revoke_account_membership(meal_id, participant_id)
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
             _revision(state['revision'])
@@ -1881,6 +2026,9 @@ class Authority:
             raise AuthorityError('commit_uncertain' if committed else 'storage_error') from None
 
     def rotate_session(self, credential, meal_id, *, session_ttl=3600):
+        # SPEC I7: rotation re-keys a guest meal session; an account session never
+        # converts into a fresh guest credential.
+        _require(type(credential) is str, 'invalid_session')
         verifier = _verifier(credential)
         _id(meal_id)
         _require(type(session_ttl) is int and 1 <= session_ttl <= 2592000)
@@ -2152,6 +2300,9 @@ class Authority:
                 VALUES (?,?,?,?,0)
                 ON CONFLICT(meal_id,participant_id) DO UPDATE SET verifier=?,expires=?,revoked=0''',
                 (sess_verifier, meal_id, participant_id, sess_expires, sess_verifier, sess_expires))
+            # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
+            # holder re-binds with the fresh guest session.
+            self._revoke_account_membership(meal_id, participant_id)
 
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
@@ -2405,6 +2556,12 @@ class Authority:
         state['calculation'] = _calculation_data(result)
         state['finalized_revision'] = state['revision'] + 1
 
+    def _revoke_account_membership(self, meal_id, participant_id):
+        # SPEC I6: an account must not keep a seat the organizer has revoked.
+        return self._db.execute(
+            'UPDATE account_meal_memberships SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0',
+            (meal_id, participant_id)).rowcount
+
     def _revoke(self, meal_id, data):
         now = self._now()
         if data['kind'] == 'RevokeSession':
@@ -2414,7 +2571,8 @@ class Authority:
                                       (meal_id, data['participant_id'], now)).rowcount
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
-            _require(sess_up + inv_up > 0, 'already_revoked')
+            mem_up = self._revoke_account_membership(meal_id, data['participant_id'])
+            _require(sess_up + inv_up + mem_up > 0, 'already_revoked')
         elif data['kind'] == 'RevokeMembership':
             part_up = self._db.execute('UPDATE participants SET active=0 WHERE meal_id=? AND id=? AND active=1',
                                        (meal_id, data['participant_id'])).rowcount
@@ -2424,6 +2582,7 @@ class Authority:
                              (meal_id, data['participant_id'], now))
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
+            self._revoke_account_membership(meal_id, data['participant_id'])
             _require(part_up == 1, 'already_revoked')
         elif data['kind'] == 'RevokeInvitation':
             inv_up = self._db.execute('UPDATE invitations SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0 AND consumed=0 AND expires>?',
@@ -3407,3 +3566,371 @@ class Authority:
         except Exception:
             self._rollback()
             raise AuthorityError('storage_error') from None
+
+    # ------------------------------------------------------------------
+    # Account identity (.scratch/account-identity/SPEC.md)
+    # ------------------------------------------------------------------
+
+    def _run_read(self, body):
+        try:
+            _require(self._db is not None, 'storage_error')
+            self._db.execute('BEGIN')
+            result = body()
+            self._db.execute('COMMIT')
+            return result
+        except AuthorityError:
+            self._rollback()
+            raise
+        except sqlite3.Error as error:
+            self._storage_failure(error)
+        except Exception:
+            self._rollback()
+            raise AuthorityError('storage_error') from None
+
+    def _run_write(self, body):
+        committed = False
+        commit_attempted = False
+        try:
+            _require(self._db is not None, 'storage_error')
+            self._db.execute('BEGIN IMMEDIATE')
+            result = body()
+            self._hook('before_commit')
+            commit_attempted = True
+            self._db.execute('COMMIT')
+            committed = True
+            self._hook('after_commit')
+            return result
+        except AuthorityError:
+            self._rollback()
+            if committed:
+                raise AuthorityError('commit_uncertain') from None
+            raise
+        except sqlite3.Error as error:
+            try:
+                transaction_open = self._db is not None and self._db.in_transaction
+            except Exception:
+                transaction_open = None
+            if committed or (commit_attempted and transaction_open is not True):
+                self._rollback()
+                raise AuthorityError('commit_uncertain') from None
+            self._storage_failure(error)
+        except Exception:
+            self._rollback()
+            raise AuthorityError('commit_uncertain' if committed else 'storage_error') from None
+
+    def _hash_password(self, password):
+        return _identity_call(self._password_hasher.hash, password)
+
+    def _account_for_session(self, verifier):
+        row = self._db.execute('''SELECT s.account_id FROM account_sessions s
+            JOIN accounts a ON a.id=s.account_id
+            WHERE s.verifier=? AND s.revoked=0 AND s.expires_at>? AND a.status='active' ''',
+            (verifier.digest, self._now())).fetchone()
+        _require(row is not None, 'invalid_session')
+        return row[0]
+
+    def _issue_account_session_in_tx(self, account_id, session_ttl, *, created=False):
+        token = identity.new_account_token()
+        digest = identity.account_session_verifier(token)
+        now = self._now()
+        self._db.execute('DELETE FROM account_sessions WHERE account_id=? AND (revoked=1 OR expires_at<=?)',
+                         (account_id, now))
+        active = self._db.execute('''SELECT verifier FROM account_sessions WHERE account_id=?
+            ORDER BY created_at, verifier''', (account_id,)).fetchall()
+        for (old,) in active[:max(0, len(active) - (_ACCOUNT_SESSION_CAP - 1))]:
+            self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=?', (old,))
+        expires = now + session_ttl
+        self._db.execute('''INSERT INTO account_sessions
+            (verifier,account_id,created_at,expires_at,revoked,last_active_at) VALUES (?,?,?,?,0,?)''',
+            (digest, account_id, now, expires, now))
+        return AccountSessionGrant(account_id, token, expires, created)
+
+    def _password_row(self, where, args):
+        row = self._db.execute(f'''SELECT i.account_id, i.provider_subject, pw.scheme, pw.n, pw.r, pw.p,
+                pw.salt, pw.hash, pw.version
+            FROM account_identities i
+            JOIN accounts a ON a.id=i.account_id
+            JOIN account_passwords pw ON pw.account_id=i.account_id
+            WHERE i.provider='password' AND a.status='active' AND {where}''', args).fetchone()
+        if row is None:
+            return None
+        return row[0], row[1], identity.PasswordHash(row[2], row[3], row[4], row[5], row[6], row[7]), row[8]
+
+    def _throttle_locked(self, key, now):
+        row = self._db.execute('SELECT locked_until FROM account_login_throttle WHERE key=?', (key,)).fetchone()
+        return row is not None and row[0] > now
+
+    def _record_login_failure(self, key, now):
+        row = self._db.execute('SELECT failures, window_start FROM account_login_throttle WHERE key=?',
+                               (key,)).fetchone()
+        if row is None or now - row[1] >= _LOGIN_WINDOW:
+            failures, window_start = 1, now
+        else:
+            failures, window_start = row[0] + 1, row[1]
+        locked_until = now + _LOGIN_LOCK if failures >= _LOGIN_MAX_FAILURES else 0
+        if locked_until:
+            failures, window_start = 0, now
+        self._db.execute('''INSERT INTO account_login_throttle (key,failures,window_start,locked_until)
+            VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET failures=?,window_start=?,locked_until=?''',
+            (key, failures, window_start, locked_until, failures, window_start, locked_until))
+        self._db.execute('DELETE FROM account_login_throttle WHERE locked_until<=? AND window_start<=?',
+                         (now, now - _LOGIN_WINDOW))
+
+    def register_password_account(self, email, password, display_name, *, session_ttl=ACCOUNT_SESSION_TTL):
+        email = _identity_call(identity.normalize_email, email)
+        password = _identity_call(identity.normalize_password, password)
+        _text(display_name, 80)
+        _session_ttl_ok(session_ttl)
+        _identity_call(identity.check_password_policy, password, email)
+        hashed = self._hash_password(password)
+
+        def body():
+            now = self._now()
+            taken = self._db.execute('''SELECT 1 FROM account_identities
+                WHERE provider='password' AND provider_subject=?''', (email,)).fetchone()
+            _require(taken is None, 'account_exists')
+            account_id = f'acct_{secrets.token_urlsafe(16)}'
+            self._db.execute('''INSERT INTO accounts (id,email,email_verified_at,display_name,created_at,status)
+                VALUES (?,?,NULL,?,?,'active')''', (account_id, email, display_name.strip(), now))
+            self._db.execute('''INSERT INTO account_identities
+                (id,account_id,provider,provider_subject,provider_email,created_at,last_used_at)
+                VALUES (?,?,'password',?,?,?,?)''',
+                (f'idn_{secrets.token_urlsafe(16)}', account_id, email, email, now, now))
+            self._db.execute('''INSERT INTO account_passwords (account_id,scheme,n,r,p,salt,hash,updated_at)
+                VALUES (?,?,?,?,?,?,?,?)''', (account_id, hashed.scheme, hashed.n, hashed.r, hashed.p,
+                                               hashed.salt, hashed.hash, now))
+            return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
+
+        return self._run_write(body)
+
+    def sign_in_with_password(self, email, password, *, session_ttl=ACCOUNT_SESSION_TTL):
+        try:
+            email = identity.normalize_email(email)
+            password = identity.normalize_password(password)
+        except identity.IdentityError:
+            raise AuthorityError('invalid_credentials') from None
+        _session_ttl_ok(session_ttl)
+        key = identity.login_throttle_key(email)
+
+        def read():
+            now = self._now()
+            return self._throttle_locked(key, now), self._password_row('i.provider_subject=?', (email,))
+
+        locked, found = self._run_read(read)
+        _require(not locked, 'login_throttled')
+        # SPEC I9: hashing happens outside any transaction; an unknown email spends
+        # the same work so the response time does not reveal which emails exist.
+        if found is None:
+            _identity_call(self._password_hasher.verify_dummy, password)
+            ok = False
+        else:
+            ok = _identity_call(self._password_hasher.verify, password, found[2])
+        upgraded = None
+        if ok and self._password_hasher.needs_rehash(found[2]):
+            upgraded = self._hash_password(password)
+
+        def write():
+            now = self._now()
+            if self._throttle_locked(key, now):
+                return 'locked'
+            if not ok:
+                self._record_login_failure(key, now)
+                return 'failed'
+            current = self._password_row('i.provider_subject=?', (email,))
+            # SPEC I9: only a password change (version bump) voids this login; a
+            # concurrent rehash of the same password does not.
+            if current is None or current[0] != found[0] or current[3] != found[3]:
+                return 'stale'
+            self._db.execute('DELETE FROM account_login_throttle WHERE key=?', (key,))
+            if upgraded is not None and self._password_hasher.needs_rehash(current[2]):
+                self._db.execute('''UPDATE account_passwords SET scheme=?,n=?,r=?,p=?,salt=?,hash=?,updated_at=?
+                    WHERE account_id=? AND version=?''', (upgraded.scheme, upgraded.n, upgraded.r, upgraded.p,
+                                                          upgraded.salt, upgraded.hash, now, found[0], found[3]))
+            self._db.execute('''UPDATE account_identities SET last_used_at=?
+                WHERE provider='password' AND provider_subject=?''', (now, email))
+            return self._issue_account_session_in_tx(found[0], session_ttl)
+
+        result = self._run_write(write)
+        _require(result != 'locked', 'login_throttled')
+        _require(isinstance(result, AccountSessionGrant), 'invalid_credentials')
+        return result
+
+    def sign_in_with_verified_identity(self, provider, subject, *, email, email_verified, display_name,
+                                       session_ttl=ACCOUNT_SESSION_TTL):
+        """Sign in with an identity the caller has already verified (SPEC §10).
+
+        Never links to an existing account by email (SPEC I8)."""
+        _require(provider in _EXTERNAL_PROVIDERS)
+        _require(type(subject) is str and 1 <= len(subject) <= 255
+                 and re.fullmatch(r'[\x21-\x7e]+', subject) is not None)
+        _require(type(email_verified) is bool)
+        if email is not None:
+            email = _identity_call(identity.normalize_email, email)
+        _text(display_name, 80)
+        _session_ttl_ok(session_ttl)
+
+        def body():
+            now = self._now()
+            row = self._db.execute('''SELECT i.account_id, a.status FROM account_identities i
+                JOIN accounts a ON a.id=i.account_id WHERE i.provider=? AND i.provider_subject=?''',
+                (provider, subject)).fetchone()
+            if row is not None:
+                _require(row[1] == 'active', 'invalid_credentials')
+                self._db.execute('''UPDATE account_identities SET last_used_at=?, provider_email=?
+                    WHERE provider=? AND provider_subject=?''', (now, email, provider, subject))
+                return self._issue_account_session_in_tx(row[0], session_ttl)
+            account_email = None
+            if email is not None and email_verified:
+                clash = self._db.execute('''SELECT 1 FROM accounts
+                    WHERE email=? AND email_verified_at IS NOT NULL''', (email,)).fetchone()
+                account_email = None if clash else email
+            account_id = f'acct_{secrets.token_urlsafe(16)}'
+            self._db.execute('''INSERT INTO accounts (id,email,email_verified_at,display_name,created_at,status)
+                VALUES (?,?,?,?,?,'active')''',
+                (account_id, account_email, now if account_email else None, display_name.strip(), now))
+            self._db.execute('''INSERT INTO account_identities
+                (id,account_id,provider,provider_subject,provider_email,created_at,last_used_at)
+                VALUES (?,?,?,?,?,?,?)''',
+                (f'idn_{secrets.token_urlsafe(16)}', account_id, provider, subject, email, now, now))
+            return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
+
+        return self._run_write(body)
+
+    def authenticate_account(self, credential):
+        verifier = _account_verifier(credential)
+
+        def read():
+            row = self._db.execute('''SELECT a.id, a.display_name, a.email, a.email_verified_at,
+                    s.last_active_at
+                FROM account_sessions s JOIN accounts a ON a.id=s.account_id
+                WHERE s.verifier=? AND s.revoked=0 AND s.expires_at>? AND a.status='active' ''',
+                (verifier.digest, self._now())).fetchone()
+            _require(row is not None, 'invalid_session')
+            providers = tuple(sorted(r[0] for r in self._db.execute(
+                'SELECT provider FROM account_identities WHERE account_id=?', (row[0],))))
+            return row, providers
+
+        row, providers = self._run_read(read)
+        now = self._now()
+        if now - row[4] >= _ACCOUNT_ACTIVITY_INTERVAL:
+            # Best effort and outside any transaction: activity is informational,
+            # so never wait on a contended write lock for it.
+            try:
+                self._db.execute('PRAGMA busy_timeout=0')
+                try:
+                    self._db.execute('UPDATE account_sessions SET last_active_at=? WHERE verifier=? AND revoked=0',
+                                     (now, verifier.digest))
+                finally:
+                    self._db.execute('PRAGMA busy_timeout=1000')
+            except sqlite3.Error:
+                pass
+        return AccountInfo(row[0], row[1], row[2], row[3] is not None, providers)
+
+    def revoke_account_session(self, credential):
+        verifier = _account_verifier(credential)
+
+        def body():
+            updated = self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=? AND revoked=0',
+                                       (verifier.digest,)).rowcount
+            _require(updated == 1, 'invalid_session')
+
+        self._run_write(body)
+
+    def revoke_all_account_sessions(self, credential):
+        verifier = _account_verifier(credential)
+
+        def body():
+            account_id = self._account_for_session(verifier)
+            return self._db.execute('UPDATE account_sessions SET revoked=1 WHERE account_id=? AND revoked=0',
+                                    (account_id,)).rowcount
+
+        return self._run_write(body)
+
+    def change_password(self, credential, current_password, new_password):
+        verifier = _account_verifier(credential)
+        try:
+            current_password = identity.normalize_password(current_password)
+        except identity.IdentityError:
+            raise AuthorityError('invalid_credentials') from None
+        new_password = _identity_call(identity.normalize_password, new_password)
+
+        def read():
+            now = self._now()
+            account_id = self._account_for_session(verifier)
+            found = self._password_row('i.account_id=?', (account_id,))
+            _require(found is not None, 'no_password')
+            key = identity.login_throttle_key(found[1])
+            return found, key, self._throttle_locked(key, now)
+
+        found, key, locked = self._run_read(read)
+        _require(not locked, 'login_throttled')
+        _identity_call(identity.check_password_policy, new_password, found[1])
+        ok = _identity_call(self._password_hasher.verify, current_password, found[2])
+        hashed = self._hash_password(new_password) if ok else None
+
+        def write():
+            now = self._now()
+            if self._throttle_locked(key, now):
+                return 'locked'
+            if not ok:
+                self._record_login_failure(key, now)
+                return 'failed'
+            account_id = self._account_for_session(verifier)
+            current = self._password_row('i.account_id=?', (account_id,))
+            if account_id != found[0] or current is None or current[3] != found[3]:
+                return 'stale'
+            self._db.execute('''UPDATE account_passwords SET scheme=?,n=?,r=?,p=?,salt=?,hash=?,updated_at=?,
+                version=version+1 WHERE account_id=?''', (hashed.scheme, hashed.n, hashed.r, hashed.p,
+                                                          hashed.salt, hashed.hash, now, account_id))
+            self._db.execute('''UPDATE account_sessions SET revoked=1
+                WHERE account_id=? AND revoked=0 AND verifier!=?''', (account_id, verifier.digest))
+            self._db.execute('DELETE FROM account_login_throttle WHERE key=?', (key,))
+            return 'ok'
+
+        result = self._run_write(write)
+        _require(result != 'locked', 'login_throttled')
+        _require(result == 'ok', 'invalid_credentials')
+
+    def bind_meal_membership(self, account_credential, meal_credential, meal_id):
+        """Attach the seat a guest session holds in ``meal_id`` to the account (SPEC I4).
+
+        Possession of a live meal session is the only proof accepted. The guest
+        session stays valid; the transport decides whether to clear its cookie."""
+        account_verifier = _account_verifier(account_credential)
+        _require(type(meal_credential) is str, 'invalid_session')
+        meal_verifier = _verifier(meal_credential)
+        _id(meal_id)
+
+        def body():
+            now = self._now()
+            account_id = self._account_for_session(account_verifier)
+            participant_id, organizer = self._authenticate(meal_verifier, meal_id)
+            seat = self._db.execute('''SELECT account_id, revoked FROM account_meal_memberships
+                WHERE meal_id=? AND participant_id=?''', (meal_id, participant_id)).fetchone()
+            if seat is not None and seat[0] != account_id:
+                # Another account holds this seat. Only a seat the organizer revoked
+                # (and has since re-issued to this guest session) may change hands.
+                _require(seat[1] == 1, 'membership_conflict')
+                self._db.execute('DELETE FROM account_meal_memberships WHERE meal_id=? AND participant_id=?',
+                                 (meal_id, participant_id))
+            held = self._db.execute('''SELECT participant_id, revoked FROM account_meal_memberships
+                WHERE account_id=? AND meal_id=?''', (account_id, meal_id)).fetchone()
+            if held is None:
+                self._db.execute('''INSERT INTO account_meal_memberships
+                    (account_id,meal_id,participant_id,associated_at,association_method,revoked)
+                    VALUES (?,?,?,?,'verified_link',0)''', (account_id, meal_id, participant_id, now))
+            elif held[0] == participant_id:
+                if held[1]:
+                    self._db.execute('''UPDATE account_meal_memberships
+                        SET revoked=0, associated_at=?, association_method='verified_link'
+                        WHERE account_id=? AND meal_id=?''', (now, account_id, meal_id))
+            else:
+                # One seat per account per meal (SPEC I5). A seat the organizer revoked
+                # may be replaced by the new seat the organizer has since issued.
+                _require(held[1] == 1, 'membership_conflict')
+                self._db.execute('''UPDATE account_meal_memberships
+                    SET participant_id=?, revoked=0, associated_at=?, association_method='verified_link'
+                    WHERE account_id=? AND meal_id=?''', (participant_id, now, account_id, meal_id))
+            return participant_id, bool(organizer)
+
+        return self._run_write(body)
