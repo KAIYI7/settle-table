@@ -280,6 +280,44 @@ class ListingContentTests(MyMealsAuthorityCase):
         self.assertIsNotNone(m1)
 
 
+class ListingIsolationTests(MyMealsAuthorityCase):
+    """Review F3: one meal whose figures cannot be computed must not hide the others."""
+
+    def test_unreadable_meal_is_listed_without_figures(self):
+        self.meal('good', self.alice)
+        for bad_state in ('{}', '{"calculation": {"consumption": []}, "receipt": null}', 'not json'):
+            with self.subTest(state=bad_state):
+                with self.db() as db, db:
+                    db.execute('DELETE FROM account_meal_memberships WHERE meal_id=?', ('bad',))
+                    db.execute('DELETE FROM organizer_claims WHERE meal_id=?', ('bad',))
+                    db.execute('DELETE FROM sessions WHERE meal_id=?', ('bad',))
+                    db.execute('DELETE FROM participants WHERE meal_id=?', ('bad',))
+                    db.execute('DELETE FROM meals WHERE id=?', ('bad',))
+                self.meal('bad', self.alice)
+                with self.db() as db, db:
+                    db.execute('UPDATE meals SET state=? WHERE id=?', (bad_state.encode('ascii'), 'bad'))
+                meals = {m.meal_id: m for m in self.listing(self.alice).meals}
+                self.assertEqual(set(meals), {'good', 'bad'})
+                self.assertEqual(meals['good'].status, 'setup')
+                self.assertEqual(meals['bad'].status, 'unavailable')
+                self.assertIsNone(meals['bad'].money)
+                self.assertTrue(meals['bad'].is_organizer)
+
+    def test_storage_errors_still_fail_the_whole_read(self):
+        self.meal('m1', self.alice)
+        original = self.authority._account_meal
+
+        def broken(row):
+            raise sqlite3.OperationalError('disk I/O error')
+
+        self.authority._account_meal = broken
+        try:
+            self.assertCode('storage_error', self.listing, self.alice)
+        finally:
+            self.authority._account_meal = original
+        self.assertEqual(self.ids(self.alice), ['m1'])
+
+
 class MyMealsRouteTests(AccountRouteCase):
     def signed_in(self, email='alice@example.com', name='Alice'):
         browser = self.browser()
@@ -309,6 +347,26 @@ class MyMealsRouteTests(AccountRouteCase):
         bearer = alice.get('/api/my-meals', headers={'HTTP_AUTHORIZATION': 'Bearer ' + 'y' * 43})
         self.assertEqual((bearer.status, bearer.error), (401, 'invalid_session'))
         self.assertEqual(alice.get('/api/my-meals').status, 200)
+
+    def test_valid_guest_bearer_with_valid_account_cookie_is_401(self):
+        alice = self.signed_in()
+        response = self.bootstrap(alice)
+        guest = response.json['sessions'][0]['credential']
+        self.assertIsNotNone(alice.account)
+        bearer = alice.get('/api/my-meals', headers={'HTTP_AUTHORIZATION': 'Bearer ' + guest})
+        self.assertEqual((bearer.status, bearer.error), (401, 'invalid_session'))
+        self.assertNotIn(accounts.ACCOUNT_COOKIE, bearer.set_cookies)
+        self.assertEqual(alice.get('/api/my-meals').status, 200)
+
+    def test_suspended_account_is_401_and_clears_cookie(self):
+        alice = self.signed_in()
+        self.bootstrap(alice)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("UPDATE accounts SET status='suspended'")
+        response = alice.get('/api/my-meals')
+        self.assertEqual((response.status, response.error), (401, 'invalid_session'))
+        self.assertIn('Max-Age=0', response.set_cookies[accounts.ACCOUNT_COOKIE])
+        self.assertIsNone(alice.account)
 
     def test_other_methods_are_not_found(self):
         alice = self.signed_in()

@@ -68,6 +68,7 @@ Invariants:
   - `splitting`: receipt entered, not finalized;
   - `settling`: finalized, the meal is not settled;
   - `settled`: finalized and settled (no unfunded amount and every outstanding balance is zero, as `compute_settlement().is_settled`).
+  - `unavailable`: the meal's figures could not be computed (malformed state). It is listed without `money`, so one bad meal never hides the others.
 - `receipt_total_sen`: the receipt total, or `null` before a receipt.
 - `money`: only when finalized, else `null`. Your own figures only:
   - `share_sen`: your consumption from the finalized calculation;

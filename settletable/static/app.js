@@ -1442,8 +1442,14 @@ const MY_MEAL_STATUS = {
   splitting: 'Splitting items',
   settling: 'Settling up',
   settled: 'Settled',
+  unavailable: 'Details unavailable',
 };
 let myMealsTicket = 0;
+
+/** A My meals load is stale once another load started or the person left the screen (review F1). */
+function myMealsStale(ticket) {
+  return ticket !== myMealsTicket || parseHashRoute(window.location.hash).hashPath !== MY_MEALS_ROUTE;
+}
 
 /** The title this device saved for the meal, else its id made readable. */
 function readableMealTitle(mealId) {
@@ -1472,7 +1478,7 @@ function myMealBalance(money) {
 function myMealRowHtml(meal) {
   const status = MY_MEAL_STATUS[meal.status] ? meal.status : 'setup';
   const role = meal.is_organizer ? 'Organizer' : `Diner as ${escapeHtml(meal.participant_name || '')}`;
-  const people = `${meal.people_count} ${meal.people_count === 1 ? 'person' : 'people'}`;
+  const people = meal.people_count > 0 ? `${meal.people_count} ${meal.people_count === 1 ? 'person' : 'people'}` : '';
   const date = myMealDate(meal.created_at ?? meal.saved_at);
   const meta = [role, people, date].filter(Boolean).join('<span class="my-meal-sep" aria-hidden="true"> · </span>');
   let money = '';
@@ -1549,10 +1555,10 @@ async function renderMyMeals() {
   try {
     data = await apiCall('/api/my-meals');
   } catch (err) {
-    if (ticket !== myMealsTicket) return;
+    if (myMealsStale(ticket)) return;
     if (err.status === 401) {
       await refreshAccountSession();
-      if (ticket !== myMealsTicket) return;
+      if (myMealsStale(ticket)) return;
       if (!isSignedIn()) {
         window.history.replaceState(null, '', `/${signinHref(MY_MEALS_ROUTE)}`);
         route();
@@ -1568,7 +1574,7 @@ async function renderMyMeals() {
     document.getElementById('my-meals-retry').addEventListener('click', () => renderMyMeals());
     return;
   }
-  if (ticket !== myMealsTicket) return;
+  if (myMealsStale(ticket)) return;
 
   const meals = Array.isArray(data?.meals) ? data.meals : [];
   if (!meals.length) {
@@ -1601,6 +1607,7 @@ function clearJoinPolling() {
 }
 
 function route() {
+  myMealsTicket += 1;
   clearAlerts();
   clearJoinPolling();
   const path = window.location.pathname;
@@ -2734,6 +2741,8 @@ async function loadMeal(mealId) {
 
   try {
     const snap = await apiCall(`/api/meals/${mealId}/snapshot`);
+    // The person may have left, or opened another meal, while this was loading.
+    if (state.mealId !== mealId) return;
     if (snap?.ok) {
       state.snapshot = snap;
       state.currentUserId = snap.current_participant_id;
@@ -2752,6 +2761,7 @@ async function loadMeal(mealId) {
         } catch {
           // Non-critical, ignore
         }
+        if (state.mealId !== mealId) return;
       }
 
       updateMealUI();
@@ -2765,6 +2775,7 @@ async function loadMeal(mealId) {
       }
     }
   } catch (err) {
+    if (state.mealId !== mealId) return;
     if (err.code === 'conflicting_credentials') {
       renderCredentialConflict(mealId);
       return;

@@ -162,7 +162,7 @@ class AccountMeal:
     people_count: int
     created_at: float | int | None
     saved_at: float | int
-    status: str  # 'setup' | 'splitting' | 'settling' | 'settled'
+    status: str  # 'setup' | 'splitting' | 'settling' | 'settled' | 'unavailable'
     receipt_total_sen: int | None
     money: AccountMealMoney | None
 
@@ -3987,9 +3987,23 @@ class Authority:
                 ORDER BY COALESCE(created_at, m.associated_at) DESC, m.meal_id ASC
                 LIMIT ?''', (account_id, limit + 1)).fetchall()
             truncated = len(rows) > limit
-            return AccountMealList(tuple(self._account_meal(row) for row in rows[:limit]), truncated)
+            return AccountMealList(tuple(self._account_meal_or_placeholder(row) for row in rows[:limit]), truncated)
 
         return self._run_read(body)
+
+    def _account_meal_or_placeholder(self, row):
+        """One meal whose stored state cannot be summarized must not hide the others.
+
+        Storage errors still fail the whole read; only a meal whose figures cannot be
+        computed (malformed state, a broken settlement invariant) is listed without them."""
+        try:
+            return self._account_meal(row)
+        except (sqlite3.Error, AuthorityError):
+            raise
+        except Exception:
+            meal_id, participant_id, participant_name, organizer, saved_at, created_at = row
+            return AccountMeal(meal_id, participant_id, participant_name, bool(organizer), None, 0,
+                               created_at, saved_at, 'unavailable', None, None)
 
     def _account_meal(self, row):
         meal_id, participant_id, participant_name, organizer, saved_at, created_at = row

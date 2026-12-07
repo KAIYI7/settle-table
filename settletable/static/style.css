@@ -3638,6 +3638,7 @@ input[type=number].ocr-edit-item-qty:focus {
 .my-meal-status--splitting { color: #a5b4fc; }
 .my-meal-status--settling { color: #fcd34d; }
 .my-meal-status--settled { color: #6ee7b7; }
+.my-meal-status--unavailable { color: #cbd5e1; }
 
 .my-meal-meta,
 .my-meal-money {

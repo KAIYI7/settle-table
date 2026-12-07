@@ -254,6 +254,21 @@ const PAGE_HELPERS = `
 const MEAL_ONE = 'friday-hotpot-a8f2e9b4c1';
 const MEAL_TWO = 'bob-brunch-0f1e2d3c4b';
 const ALICE_PRIVATE = 'alice-solo-9a8b7c6d5e';
+// A hostile diner name: it must render as text everywhere (review F7).
+const BEN = 'Ben<img src=x onerror="window.__xss=1">';
+
+const DELAY_HELPERS = `
+  window.__delays = window.__delays || {};
+  if (!window.__realFetch) {
+    window.__realFetch = window.fetch;
+    window.fetch = (u, o) => {
+      const key = Object.keys(window.__delays).find((k) => String(u).includes(k));
+      return key ? new Promise((r) => setTimeout(r, window.__delays[key])).then(() => window.__realFetch(u, o))
+        : window.__realFetch(u, o);
+    };
+  }
+  true;
+`;
 
 const MY_MEALS_PROBE = `(() => {
   const overflow = document.documentElement.scrollWidth - window.innerWidth;
@@ -351,7 +366,7 @@ async function main() {
       organizer_name: ${JSON.stringify(org)}, diners: ${JSON.stringify(diners)}, turnstile_token: null,
       idempotency_key: 'idemp-' + Math.random().toString(36).slice(2), custom_meal_id: ${JSON.stringify(id)} })
       .then((r) => JSON.stringify({ s: r.status, linked: r.body.account_linked }))`);
-    let made = await create(A, MEAL_ONE, 'Friday Hotpot', 'Alice', ['Ben', 'Cara']);
+    let made = await create(A, MEAL_ONE, 'Friday Hotpot', 'Alice', [BEN, 'Cara']);
     assert(made === JSON.stringify({ s: 201, linked: true }), `create meal 1: ${made}`);
     made = await create(A, ALICE_PRIVATE, 'Alice solo', 'Alice', []);
     assert(made === JSON.stringify({ s: 201, linked: true }), `create private meal: ${made}`);
@@ -367,7 +382,7 @@ async function main() {
     console.log('[4] Bob joins, creates and switches');
     const benToken = await A.ev(`(async () => {
       const snap = await __get('/api/meals/${MEAL_ONE}/snapshot');
-      const ben = snap.body.participants.find((p) => p.name === 'Ben');
+      const ben = snap.body.participants.find((p) => p.name === ${JSON.stringify(BEN)});
       const inv = await __post('/api/meals/${MEAL_ONE}/invitations', { participant_id: ben.id, invite_ttl: 3600 });
       return inv.body.token;
     })()`);
@@ -409,6 +424,43 @@ async function main() {
     assert(await B.ev("!document.getElementById('session-required-signin') && !document.querySelector('.auth-card')"), 'no sign-in prompt');
     console.log('    ✓ both meals listed with the right roles; four switches with no 401');
 
+    // 4b. Hostile names and device titles render as text (review F7).
+    console.log('[4b] Escaping');
+    await B.ev(`localStorage.setItem('settletable_recent_meals', JSON.stringify([{ meal_id: '${MEAL_TWO}',
+      title: '<img src=x onerror="window.__xss=2">', role: 'organizer' }])); true`);
+    await B.load(`${O}/#/my-meals`, `${myMealsReady} && document.querySelectorAll('.my-meal-link').length === 2`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert(await B.ev("window.__xss === undefined && !document.querySelector('.my-meals-card img')"), 'no markup injected');
+    const rowsText = (await B.list()).flatMap((x) => x.rows);
+    assert(rowsText.find((r) => r.id === MEAL_TWO).title === '<img src=x onerror="window.__xss=2">', 'device title shown as text');
+    assert(rowsText.find((r) => r.id === MEAL_ONE).meta.startsWith(`Diner as ${BEN}`), 'diner name shown as text');
+    await B.ev("localStorage.removeItem('settletable_recent_meals'); true");
+    console.log('    ✓ names and titles are escaped');
+
+    // 4c. A slow load never draws over the screen the person moved to (review F1, F2).
+    console.log('[4c] Stale loads');
+    await B.ev(DELAY_HELPERS);
+    await B.go('#/', "document.querySelector('.welcome-account-hint')");
+    await B.ev("window.__delays = { '/api/my-meals': 1200 }; location.hash = '#/my-meals'; true");
+    await B.wait("document.querySelector('.my-meals-loading')");
+    await B.go('#/account', "document.getElementById('account-signout')");
+    await new Promise((r) => setTimeout(r, 1800));
+    assert(await B.ev("location.hash === '#/account' && !!document.getElementById('account-signout') && !document.querySelector('.my-meals-card')"),
+      'late My meals response must not replace the account page');
+    await B.ev("window.__delays = {}; location.hash = '#/my-meals'; true");
+    await B.wait(`${myMealsReady} && document.querySelectorAll('.my-meal-link').length === 2`);
+    await B.ev(`window.__delays = { '/snapshot': 1200 }; document.querySelector('.my-meal-link[data-meal-id="${MEAL_TWO}"]').click(); true`);
+    await B.wait("document.querySelector('.loading-state') && !document.querySelector('.my-meals-card')");
+    await B.click('#header-account .account-meals-link');
+    await new Promise((r) => setTimeout(r, 1800));
+    // window.settletable only exists once updateMealUI has run on this page load; it must not have.
+    const late = await B.ev(`JSON.stringify({ hash: location.hash, card: !!document.querySelector('.my-meals-card'),
+      room: !!document.querySelector('.room-title'), drawn: !!window.settletable })`);
+    assert(late === JSON.stringify({ hash: '#/my-meals', card: true, room: false, drawn: false }),
+      `late snapshot must not draw the meal over My meals: ${late}`);
+    await B.ev("window.__delays = {}; true");
+    console.log('    ✓ late responses are dropped');
+
     // 5. Finalize meal 1, then settle it: statuses, money lines and the Past section.
     console.log('[5] Finalized and settled');
     const finalize = await A.ev(`(async () => {
@@ -416,7 +468,7 @@ async function main() {
       const apply = (body) => __post('/api/meals/' + M + '/apply', body);
       const snap = async () => (await __get('/api/meals/' + M + '/snapshot')).body;
       let s = await snap();
-      const ben = s.participants.find((p) => p.name === 'Ben').id;
+      const ben = s.participants.find((p) => p.name === ${JSON.stringify(BEN)}).id;
       let r = await apply({ kind: 'ReplaceReceipt', command_id: 'rc-1', expected_revision: s.revision,
         expected_financial_revision: s.financial_revision, receipt: { items: [
           { id: 'i1', label: 'Hotpot set', quantity: [1, 1], line_sen: 6000 }], adjustments: [],
