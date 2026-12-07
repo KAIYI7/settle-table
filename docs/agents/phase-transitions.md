@@ -1,5 +1,37 @@
 # Phase transition decisions
 
+## 2026-12-08 — Roadmap Phase 4 (admin recovery, hardening and UAT preparation): implementation complete
+
+**Orchestrator decision: CONDITIONAL PASS.** The implementation part of roadmap §12 Phase 4 is merged (PRs #75, #76 and #77). None of it is deployed.
+
+| Gate | Disposition |
+| --- | --- |
+| Offline recovery CLI, audit log | PASS (PR #75) |
+| Signed-in devices and sign out of other devices | PASS (PR #76) |
+| Failure injection during account linking, concurrent revocation (`threading.Barrier`), multi-context browser E2E in CI | PASS (PRs #75, #76 and #77) |
+| Everything behind `SETTLETABLE_ACCOUNTS_ENABLED` | PASS: guests and accounts-off behaviour unchanged; the full Python suite and all 16 browser tests run in CI |
+| Formal computer-use UAT | **Open, owner's decision.** The checklist [`.scratch/account-phase4/UAT_CHECKLIST.md`](../../.scratch/account-phase4/UAT_CHECKLIST.md) is ready. It can be rehearsed on a local copy, and nothing in it has been run against production |
+| Deployment | **Open, owner's decision.** Production still runs the PR #74 image. Deploying adds one additive column (`account_sessions.device_label`) and one table (`account_audit_events`); a quiet backup first, as usual |
+
+Blocking risks: none for the code. Accepted risk N1 (audit table-wide cap, spec §3.3) stands. Open product decisions, not taken here: audit and account retention by age (roadmap §15.2), and publishing the Google client out of Testing.
+
+## 2026-12-08 — Account hardening: concurrent revocation races and link failure injection, roadmap Phase 4 slice C (PR #77)
+
+**Orchestrator decision: PASS / MERGED.** [PR #77](https://github.com/KAIYI7/settle-table/pull/77) was merged autonomously under the owner's standing proceed permission. It contains tests and docs only, with no application code. Risk class **HIGH** (session concurrency). Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §6.
+
+| | |
+| --- | --- |
+| Reviewed head | `943934204b6af3141cc77e43f7702c91f5ec161f` |
+| Premerge main | `869dcc17ef04e636f3072122c1e048547757d7a8` |
+| Merge commit | `511e6b2` (merge commit, non-fast-forward); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after fixes. No problems in the tests. The reviewer checked the C3 invariant directly by forcing the dangerous interleaving: no order leaves both devices signed in or changes the password of a revoked changer. There were 2 MAJOR findings in the UAT checklist. Its local rehearsal could not sign anyone up: the server needs `--host localhost` for the origin check. Its recovery steps pointed at the runbook's docker commands, which act on production on this laptop. Both were fixed, along with 1 MINOR (step 12 wording) and 4 NIT (comments, daemon threads). The re-review returned PASS; its last wording nit was fixed too. The tests passed 46 consecutive and parallel runs with no flake. |
+| Races | PASS: sign out everywhere vs. meal reads; sign out other devices vs. a new sign-in (list and authentication agree); password change vs. sign out other devices (exactly one survives, and the password changed only if the changer won). Both orders are exercised and asserted each run. |
+| Failure injection | PASS: a failure before or after commit in the automatic account link after an invitation redemption keeps the redemption and the guest cookie, with membership and audit row both present or both absent. |
+| Tests | PASS: 799 Python tests locally on the exact head; hosted CI run 47871423200 (`tests`, `docker-smoke`) green on the exact head. |
+
 ## 2026-12-08 — Signed-in devices and sign out of other devices, roadmap Phase 4 slice B (PR #76)
 
 **Orchestrator decision: PASS / MERGED.** [PR #76](https://github.com/KAIYI7/settle-table/pull/76) was merged autonomously under the owner's standing proceed permission. It is not deployed; deploying is the owner's decision. Risk class **HIGH**: session management and an additive schema migration. Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §5–§6.
