@@ -1,5 +1,27 @@
 # Phase transition decisions
 
+## 2026-12-07 — Account identity foundation, roadmap Phases 0–1 (PR #70)
+
+**Orchestrator decision: PASS / MERGED.** [PR #70](https://github.com/KAIYI7/settle-table/pull/70) was merged with explicit owner approval. Risk class **HIGH**: authentication, session management, persistence and an additive schema migration.
+
+| | |
+| --- | --- |
+| Reviewed head | `0353b5e8f7188043164b483a7698ec4e0c33ec7b` |
+| Premerge main | `ba0e48839c4c4a71689a90a461b87b7c483e7458`, unchanged since the branch point |
+| Merge commit | `971c3f2828fa8967456d33bc9496125d9abb704f`; verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Product decisions | PASS: the owner delegated the provider choice and slice scope. The orchestrator chose Google Sign-In plus email + password on one account core ([ADR 0001](../adr/0001-account-identity-providers.md)) |
+| Security and authorization | PASS: possession-only seat binding; no linking by email; domain-separated, hashed-only tokens. Revocation and every seat re-key path cascade to account memberships, and the role is always read from `participants.organizer` |
+| Independent review | PASS WITH FIXES after an initial FAIL. Blocker: a bound account survived seat re-keys. That and six minor findings were fixed with regression tests; both re-review follow-ups were fixed |
+| Financial isolation | PASS: `calculation.py`, the ledgers and the command digests are byte-identical; a test asserts this |
+| Regression | PASS: 611 Python tests locally on the branch and on merged `main` |
+| Hosted CI | PASS: [run 47736258555](https://github.com/KAIYI7/settle-table/actions/runs/47736258555) on the exact head (`tests`, `docker-smoke`) |
+| Scope | PASS: no route, cookie, UI or deployment change. Production behaviour is unchanged until Phase 2 |
+
+**Next transition:** Phase 2 adds HTTP routes, the account cookie, CSRF, per-IP limits, and the Google OIDC code exchange with PKCE. It also auto-rebinds the seat on redeem and claim. It needs a new HIGH-risk PR and a Google OAuth client created by the owner. Before public exposure it also needs the owner's authorization under [governance](governance.md). This transition authorizes no deployment.
+
 ## 2026-11-20 — Editable & Deletable Receipt Items (`feat/editable-receipt-items`)
 
 **Orchestrator decision: PASS / MERGED AUTONOMOUSLY.** Risk class **MEDIUM** (ordinary feature development, frontend workflow affordances using existing `ReplaceReceipt` and `SetItemAllocations` authority commands; zero financial algorithm or database schema changes).
