@@ -132,6 +132,37 @@ class SessionListTests(AccountTestCase):
         devices = [s.device for s in self.authority.list_account_sessions(token)]
         self.assertEqual(devices, ['Firefox on Linux', None, 'Firefox on Linux'])
 
+    # Re-review of PR #76: server threads open their Authority lazily, so the first requests
+    # after a deploy may all migrate an old database at once. None of them may fail.
+    def test_concurrent_startup_migrates_an_old_database(self):
+        self.register()
+        self.authority.close()
+        for round_number in range(10):
+            with self.subTest(round=round_number):
+                with self.db() as db:
+                    db.execute('ALTER TABLE account_sessions DROP COLUMN device_label')
+                    db.commit()
+                barrier = threading.Barrier(4)
+                outcomes = []
+
+                def start():
+                    barrier.wait(timeout=10)
+                    try:
+                        Authority(self.path, clock=lambda: self.now, password_hasher=FAST).close()
+                        outcomes.append('ok')
+                    except AuthorityError as error:
+                        outcomes.append(error.code)
+
+                threads = [threading.Thread(target=start) for _ in range(4)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=30)
+                self.assertEqual(outcomes, ['ok'] * 4)
+                with self.db() as db:
+                    columns = {row[1] for row in db.execute('PRAGMA table_info(account_sessions)')}
+                self.assertIn('device_label', columns)
+
 
 class SignOutOthersTests(AccountTestCase):
     def test_keeps_current_and_revokes_the_rest(self):

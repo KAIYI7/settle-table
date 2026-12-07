@@ -1282,14 +1282,26 @@ class Authority:
                 self._db.execute('ALTER TABLE account_passwords ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
             except sqlite3.OperationalError:
                 pass
-            # Unlike the older columns above, only "already there" is ignored: a locked
-            # database must fail startup, not leave sign-in writing a missing column.
-            columns = {row[1] for row in self._db.execute('PRAGMA table_info(account_sessions)')}
-            if 'device_label' not in columns:
-                self._db.execute('ALTER TABLE account_sessions ADD COLUMN device_label TEXT')
+            self._add_column_once('account_sessions', 'device_label', 'TEXT')
         except sqlite3.Error:
             self.close()
             raise AuthorityError('storage_error') from None
+
+    def _add_column_once(self, table, column, definition):
+        """Add a column unless it exists. Another connection may add it at the same moment
+        (each server thread opens its own Authority), so a failed ALTER is fine exactly when
+        the column is there afterwards; any other failure (a locked database) still fails
+        startup rather than leaving writes aimed at a missing column."""
+        def present():
+            return column in {row[1] for row in self._db.execute(f'PRAGMA table_info({table})')}
+
+        if present():
+            return
+        try:
+            self._db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+        except sqlite3.OperationalError:
+            if not present():
+                raise
 
     def close(self):
         if self._db is not None:

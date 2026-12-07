@@ -1436,7 +1436,7 @@ async function loadAccountDevices({ message = '', tone = 'success', focus = fals
   if (message) document.getElementById('account-devices-status').focus({ preventScroll: true });
   else if (focus) document.getElementById('account-device-list').focus({ preventScroll: true });
   document.getElementById('account-signout-others')?.addEventListener('click', async (e) => {
-    const restore = setPending(e.currentTarget, 'Signing out other devices…');
+    setPending(e.currentTarget, 'Signing out other devices…');
     let result;
     try {
       result = await apiCall('/api/auth/logout-others', 'POST', {});
@@ -1445,7 +1445,7 @@ async function loadAccountDevices({ message = '', tone = 'success', focus = fals
       // still on screen always reloads the list to show what is true now.
       if (!devicesMounted()) return;
       if (err.code === 'invalid_session') return devicesSignedOut();
-      restore();
+      // The button stays disabled; the reload below replaces it.
       const message = err.code === 'commit_uncertain'
         ? "We couldn't confirm the sign-out finished. The list shows which devices are still signed in."
         : accountErrorMessage(err);
