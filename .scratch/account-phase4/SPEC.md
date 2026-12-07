@@ -49,7 +49,7 @@ No foreign keys: an audit row must never block a future account or meal deletion
 | `signin_failed` | wrong password (row written with the existing failure counter) | the account when the email has a password login, else NULL | — | `password` |
 | `signin_failed` | Google callback rejected after a valid pending sign-in was found, or the authority refused the identity (for example a suspended account) | NULL | — | `google_cancelled` \| `google_exchange_failed` \| `google_token_invalid` \| `signin_failed` |
 | `password_changed` | password change committed | yes | — | — |
-| `signed_out` | `POST /api/auth/logout` revoked a live session | yes | — | — |
+| `signed_out` | `POST /api/auth/logout` revoked a live (unexpired) session | yes | — | — |
 | `signed_out_everywhere` | `POST /api/auth/logout-all` | yes | — | — |
 | `signed_out_other_devices` | `POST /api/auth/logout-others` (§5) | yes | — | — |
 | `seat_linked` | a seat is bound to an account | yes | yes | `creator` \| `verified_link` |
@@ -69,7 +69,7 @@ Notes:
 - **A3 — bounded growth.** After each insert, in the same transaction:
   - each account keeps its newest 50 `signin_failed` rows and its newest 200 other rows;
   - rows with no account keep the newest 1,000 (an attacker hammering unknown emails or the callback can only churn this pool, never evict account history);
-  - the whole table keeps the newest 200,000 rows as a backstop.
+  - the whole table keeps the newest 200,000 rows as a backstop. It counts rows, not ids (pool pruning deletes rows, so ids grow faster than the table), and runs on every 1,000th insert because the count scans the primary key.
   All pruning uses the `(account_id, id)` index or the primary key.
 - **A4 — not exposed over HTTP.** No route reads the table. The owner reads it with the offline CLI (§4.3).
 
@@ -104,9 +104,10 @@ The plan is computed by one function used by both the dry run and the write (`pl
 | The account already holds a live **different** seat in this meal | refuse `account_holds_other_seat` |
 | Otherwise | `link`: insert the membership (method `admin_link`), replacing any revoked row for this seat or this account in this meal, and write `admin_linked_organizer` |
 
-- Refusals never change anything. Replacing a live binding is deliberately not offered: deciding between two accounts is a human judgement, and the owner can still revoke the seat in the app first.
+- `--confirm` first runs the read-only plan; a refusal exits before the database is opened for writing (the `Authority` constructor migrates the schema), so refusals never change anything, even on the wrong file.
+- Replacing a live binding is deliberately not offered: deciding between two accounts is a human judgement. The app cannot remove an organizer seat from an account; it changes hands only when a new organizer link is issued and redeemed.
 - The CLI does not touch guest sessions, organizer claim links or any financial table. The organizer's role still comes only from `participants.organizer` (I-role invariant).
-- `admin_link` joins the association methods accepted by the code; the column has no CHECK, so no table rebuild.
+- The membership's `association_method` is `admin_link`; the column has no CHECK constraint, so no table rebuild.
 - Printed plan: meal id, organizer participant id and name, account id, account display name and status, and the action. No email unless the owner searched by it, no tokens.
 
 ### 4.3 `find-account` and `audit`

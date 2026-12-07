@@ -27,6 +27,8 @@ docker compose exec settletable python -m settletable.admin find-account --db /d
 
 This prints each matching account id (`acct_…`), name, status and sign-in methods. It changes nothing.
 
+The read-only commands (`find-account`, `audit` and the dry run) open the file in SQLite read-only mode. SQLite may still create empty `settletable.sqlite-wal` and `-shm` files next to it if they are missing; that is normal and is not a write to the database.
+
 ## 2. Dry run
 
 ```powershell
@@ -39,9 +41,9 @@ Without `--confirm` nothing changes. Check the printed meal, organizer name and 
 
 Run the same command again with `--confirm` added. The account can then open the meal from My meals with full organizer controls. The command records an `admin_linked_organizer` audit event.
 
-The command refuses, and changes nothing, when:
+The command always plans read-only first, so it refuses, and changes nothing, when:
 - the meal or account does not exist, or the account is suspended;
-- the organizer seat is already linked to a different live account (unlink it in the app first if that link is wrong);
+- the organizer seat is already linked to a different live account. The app has no way to remove an organizer seat from an account; the seat changes hands only when the current organizer issues a new organizer link and someone redeems it. Deciding between two accounts is left to a person;
 - the account already holds a different seat in the same meal.
 
 Running it twice is safe: the second run reports `already linked`.

@@ -126,6 +126,47 @@ class AuditEventTests(AccountTestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM accounts').fetchone()[0], 0)
         self.assertEqual(events(self), [])
 
+    def failing(self, stage):
+        def hook(seen):
+            if seen == stage:
+                raise OSError('injected')
+
+        authority = authority_module.Authority(self.path, clock=lambda: self.now, password_hasher=self.hasher,
+                                               failure_hook=hook)
+        self.addCleanup(authority.close)
+        return authority
+
+    def seat_state(self):
+        with self.db() as db:
+            return (db.execute('SELECT account_id, meal_id, participant_id, revoked FROM account_meal_memberships '
+                               'ORDER BY meal_id').fetchall(),
+                    db.execute("SELECT meal_id, participant_id, detail FROM account_audit_events "
+                               "WHERE event='seat_linked' ORDER BY id").fetchall())
+
+    # SPEC §6: failure injection during account linking (review finding 6).
+    def test_bootstrap_link_failure_injection(self):
+        account = AccountCredential(self.register().token)
+        account_id = self.authority.authenticate_account(account).account_id
+        self.assertCode('storage_error', self.failing('before_commit').bootstrap, 'meal-1', self.PEOPLE,
+                        account=account)
+        self.assertFalse(self.authority.meal_exists('meal-1'))
+        self.assertEqual(self.seat_state(), ([], []))
+        self.assertCode('commit_uncertain', self.failing('after_commit').bootstrap, 'meal-1', self.PEOPLE,
+                        account=account)
+        self.assertEqual(self.seat_state(), ([(account_id, 'meal-1', 'O', 0)], [('meal-1', 'O', 'creator')]))
+
+    def test_bind_failure_injection(self):
+        boot = self.authority.bootstrap('meal-1', self.PEOPLE)
+        account = AccountCredential(self.register().token)
+        account_id = self.authority.authenticate_account(account).account_id
+        guest = boot.sessions[1].credential
+        self.assertCode('storage_error', self.failing('before_commit').bind_meal_membership, account, guest, 'meal-1')
+        self.assertEqual(self.seat_state(), ([], []))
+        self.assertCode('invalid_session', self.authority.snapshot, account, 'meal-1')
+        self.assertCode('commit_uncertain', self.failing('after_commit').bind_meal_membership, account, guest, 'meal-1')
+        self.assertEqual(self.seat_state(), ([(account_id, 'meal-1', 'B', 0)], [('meal-1', 'B', 'verified_link')]))
+        self.assertEqual(self.authority.authenticate(account, 'meal-1'), ('B', False))
+
     def test_audit_insert_failure_rolls_back_the_event(self):
         grant = self.register()
         account = AccountCredential(grant.token)
@@ -156,13 +197,40 @@ class AuditEventTests(AccountTestCase):
         self.assertEqual(rows.count(('signin_succeeded', 'password')), 4)
         self.assertEqual(len(events(self, None)), 2)
 
-    def test_total_cap(self):
-        with mock.patch.object(authority_module, 'AUDIT_KEEP_TOTAL', 5):
+    def test_total_cap_counts_rows(self):
+        with mock.patch.multiple(authority_module, AUDIT_KEEP_TOTAL=5, AUDIT_TOTAL_CHECK_EVERY=1):
             for _ in range(9):
                 self.authority.record_signin_failure('google_cancelled')
         with self.db() as db:
             self.assertEqual(db.execute('SELECT COUNT(*), MIN(id), MAX(id) FROM account_audit_events').fetchone(),
                              (5, 5, 9))
+
+    def test_anonymous_churn_never_evicts_account_history(self):
+        # Review finding 1: pool pruning burns ids, so an id-based backstop let a flood of
+        # anonymous failures delete every account's history while the table stayed small.
+        grant = self.register()
+        with mock.patch.multiple(authority_module, AUDIT_KEEP_TOTAL=50, AUDIT_KEEP_ANONYMOUS=5,
+                                 AUDIT_TOTAL_CHECK_EVERY=1):
+            for _ in range(200):
+                self.authority.record_signin_failure('google_token_invalid')
+        self.assertEqual(events(self, grant.account_id), [('account_created', 'password')])
+        self.assertEqual(len(events(self, None)), 5)
+
+    def test_total_cap_runs_only_every_nth_insert(self):
+        with mock.patch.multiple(authority_module, AUDIT_KEEP_TOTAL=3, AUDIT_KEEP_ANONYMOUS=100,
+                                 AUDIT_TOTAL_CHECK_EVERY=4):
+            for _ in range(6):
+                self.authority.record_signin_failure('google_cancelled')
+        with self.db() as db:
+            # Pruned to 3 at id 4, then ids 5 and 6 were added.
+            self.assertEqual([r[0] for r in db.execute('SELECT id FROM account_audit_events ORDER BY id')],
+                             [2, 3, 4, 5, 6])
+
+    def test_expired_session_logout_is_not_a_sign_out(self):
+        grant = self.register(session_ttl=300)
+        self.now += 301
+        self.authority.revoke_account_session(AccountCredential(grant.token))
+        self.assertEqual(events(self, grant.account_id), [('account_created', 'password')])
 
 
 class AuditRouteTests(AccountRouteCase):

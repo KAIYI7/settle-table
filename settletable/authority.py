@@ -873,6 +873,9 @@ AUDIT_KEEP_FAILURES_PER_ACCOUNT = 50
 AUDIT_KEEP_OTHER_PER_ACCOUNT = 200
 AUDIT_KEEP_ANONYMOUS = 1000
 AUDIT_KEEP_TOTAL = 200000
+# The total backstop counts rows (ids grow faster than the table, since pool pruning
+# deletes rows), and that count scans the primary key, so it runs every N inserts.
+AUDIT_TOTAL_CHECK_EVERY = 1000
 
 ACCOUNT_SESSION_TTL = 2592000
 _ACCOUNT_SESSION_TTL_RANGE = (300, 7776000)
@@ -3757,7 +3760,10 @@ class Authority:
             db.execute(f'''DELETE FROM account_audit_events WHERE account_id=? AND {pool} AND id <= COALESCE(
                 (SELECT id FROM account_audit_events WHERE account_id=? AND {pool}
                  ORDER BY id DESC LIMIT 1 OFFSET ?), -1)''', (account_id, account_id, keep))
-        db.execute('DELETE FROM account_audit_events WHERE id <= ?', (newest - AUDIT_KEEP_TOTAL,))
+        if newest % AUDIT_TOTAL_CHECK_EVERY == 0:
+            db.execute('''DELETE FROM account_audit_events WHERE id <= COALESCE(
+                (SELECT id FROM account_audit_events ORDER BY id DESC LIMIT 1 OFFSET ?), -1)''',
+                (AUDIT_KEEP_TOTAL,))
 
     def record_signin_failure(self, detail):
         """Record a Google sign-in failure that has no other write (SPEC phase4 §3.2, A1)."""
@@ -3992,11 +3998,12 @@ class Authority:
         verifier = _account_verifier(credential)
 
         def body():
-            row = self._db.execute('SELECT account_id FROM account_sessions WHERE verifier=? AND revoked=0',
+            row = self._db.execute('SELECT account_id, expires_at FROM account_sessions WHERE verifier=? AND revoked=0',
                                    (verifier.digest,)).fetchone()
             _require(row is not None, 'invalid_session')
             self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=?', (verifier.digest,))
-            if audit:
+            # Only ending a live session is a sign-out; an expired one is just tidied away.
+            if audit and row[1] > self._now():
                 self._audit('signed_out', row[0])
 
         self._run_write(body)

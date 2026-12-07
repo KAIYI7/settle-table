@@ -155,6 +155,29 @@ class LinkOrganizerTests(AdminCase):
         code, out, _ = self.run_cli('audit', '--db', legacy)
         self.assertEqual((code, out), (0, 'No audit events (the audit table does not exist yet).\n'))
 
+    def test_confirm_refusal_never_touches_the_file(self):
+        # Review finding 2: the wrong file, even with --confirm, must not be migrated.
+        legacy = Path(self.temp.name) / 'other-app.sqlite'
+        with closing(sqlite3.connect(legacy)) as db:
+            db.execute('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)')
+            db.commit()
+        before = legacy.read_bytes()
+        code, _, err = self.run_cli('link-organizer', '--db', legacy, '--meal', 'meal-1', '--account', 'acct_x',
+                                    '--confirm')
+        self.assertEqual(code, 1)
+        self.assertIn('accounts_not_initialized', err)
+        self.assertEqual(legacy.read_bytes(), before)
+        with closing(sqlite3.connect(legacy)) as db:
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
+        before = self.path.read_bytes()
+        self.assertEqual(self.link('--confirm', meal='meal-404')[0], 1)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_unreadable_path_is_a_clean_error(self):
+        code, out, err = self.run_cli('audit', '--db', Path(self.temp.name))
+        self.assertEqual((code, out), (1, ''))
+        self.assertTrue(err.startswith('Error: '), err)
+
     def test_dry_run_does_not_migrate_an_older_database(self):
         self.sql('DROP TABLE account_audit_events')
         self.assertEqual(self.link()[0], 0)

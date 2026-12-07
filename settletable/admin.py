@@ -29,8 +29,9 @@ _REFUSALS = {
     'no_active_organizer': 'the meal does not have exactly one active organizer',
     'account_not_found': 'no account with that id',
     'account_inactive': 'the account is not active',
-    'seat_held_by_other_account': 'the organizer seat is already linked to a different account; '
-                                  'revoke it in the app first if that link is wrong',
+    'seat_held_by_other_account': 'the organizer seat is already linked to a different account. The app '
+                                  'cannot remove an organizer seat from an account; it changes hands only '
+                                  'when someone redeems a new organizer link for this meal',
     'account_holds_other_seat': 'the account already holds a different seat in this meal',
     'invalid_input': 'the meal id or account id is not well formed',
     'busy': 'the database is busy; try again in a moment',
@@ -105,14 +106,20 @@ def _print_plan(plan, out, *, applied):
         out.write('Result:    would link (dry run; nothing changed). Re-run with --confirm to apply.\n')
 
 
+def _dry_run_plan(db, meal_id, account_id):
+    with closing(_read_only(db)) as connection:
+        connection.execute('BEGIN')
+        try:
+            return plan_organizer_link(connection, meal_id, account_id)
+        finally:
+            connection.execute('ROLLBACK')
+
+
 def link_organizer(db, meal_id, account_id, confirm, out):
-    if not confirm:
-        with closing(_read_only(db)) as connection:
-            connection.execute('BEGIN')
-            try:
-                plan = plan_organizer_link(connection, meal_id, account_id)
-            finally:
-                connection.execute('ROLLBACK')
+    # Always plan read-only first: a refusal (wrong file, unknown meal or account) must
+    # never reach Authority, whose constructor migrates the schema (SPEC phase4 §4.2).
+    plan = _dry_run_plan(db, meal_id, account_id)
+    if not confirm or plan.action == 'already_linked':
         _print_plan(plan, out, applied=False)
         return 0
     # Receipt photos are never touched; a scratch directory keeps Authority from
@@ -188,6 +195,9 @@ def main(argv=None, out=None, err=None):
         return 1
     except sqlite3.Error:
         err.write('Error: the database could not be read (is it busy, locked or not a SettleTable database?)\n')
+        return 1
+    except OSError as error:
+        err.write(f'Error: {error.strerror or "the file could not be opened"}\n')
         return 1
 
 
