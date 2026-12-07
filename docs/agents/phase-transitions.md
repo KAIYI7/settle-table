@@ -1,5 +1,22 @@
 # Phase transition decisions
 
+## 2026-12-07 — Static asset versioning for deploy cache busting (PR #74)
+
+**Orchestrator decision: PASS / MERGED and DEPLOYED.** [PR #74](https://github.com/KAIYI7/settle-table/pull/74) was merged and deployed after the owner said "Merge and deploy". Risk class **MEDIUM**: static serving and cache headers only, with no auth, data or schema change.
+
+| | |
+| --- | --- |
+| Reviewed head | `dd66c5102d23df57f38c6f06ba92f2996df4b4d0` |
+| Premerge main | `5e4b6448634ea3241753a0ac87d131913f3f5046` |
+| Merge commit | `efdbd7a3a8770dbfcb2367696e0f3da26fd22350` (`--no-ff`); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS: no BLOCKER or MAJOR. Finding 1 (a mismatched `v` with `no-cache` could be stretched to 4 hours by Cloudflare) was fixed with `no-store`. Finding 5 (test gaps) was fixed. A re-review reported no remaining issues. Nits 3 and 4 were accepted |
+| Tests | PASS: 728 Python tests and all 17 browser tests locally; hosted CI run 47847396606 (`tests`, `docker-smoke`) green on the exact head |
+| Deployment | PASS: rollback image `settletable:pre-assetver-20261207`, quiet backup first, the recreated container is healthy |
+| Live Cloudflare check (review finding 2) | PASS: the HTML shell stays `no-store` (DYNAMIC). `app.js?v=<hash>` is `immutable` with an edge MISS then HIT. A wrong `v` and the unversioned URL get `no-store` and BYPASS, so the edge cache keys on the query string and `no-store` is not rewritten. The browser loads `?v=` assets and `#/my-meals` routes to sign-in |
+
 ## 2026-12-07 — My Meals dashboard, roadmap Phase 3 (PR #73)
 
 **Orchestrator decision: PASS / MERGED.** [PR #73](https://github.com/KAIYI7/settle-table/pull/73) was merged autonomously under the owner's standing proceed permission. Risk class **HIGH**: authorization, and the route lists private meal data per account.
