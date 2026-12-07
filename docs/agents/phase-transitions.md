@@ -1,5 +1,29 @@
 # Phase transition decisions
 
+## 2026-12-07 — My Meals dashboard, roadmap Phase 3 (PR #73)
+
+**Orchestrator decision: PASS / MERGED.** [PR #73](https://github.com/KAIYI7/settle-table/pull/73) was merged autonomously under the owner's standing proceed permission. Risk class **HIGH**: authorization, and the route lists private meal data per account.
+
+| | |
+| --- | --- |
+| Reviewed head | `78dadcf50c5759400261a82b5b802ff68f2b7e34` |
+| Premerge main | `96d0158b54d9373df146db23b8835bb8bb1fa348`, unchanged since the branch point |
+| Merge commit | `7241983b0c022f4f480e6e384d284a63bcf4e589`; verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Product decisions | PASS: implements roadmap Phase 3 as written: the My Meals list, statuses, personal money summary and one-click switching. No product-owner decision was needed |
+| Security | PASS: the account comes only from the session verifier, in the same transaction as the membership query. Only live seats are listed, matching `_authenticate`. Bearer, signed-out, dead and suspended sessions get 401. Accounts off returns 404 without reading the cookie. No secrets in the response. Every interpolation is escaped |
+| Financial correctness | PASS: money and settled status use the snapshot's own funding and settlement functions, and tests cross-check them against `snapshot().settlement` (reversed contributions, transfers, unfunded bills) |
+| Independent review | PASS WITH FIXES. Fixed with regression tests: F1 and F2 (stale renders), F3 (one bad meal blanked the list) and F7 (test gaps). F4 (cost per request, no rate limit) is accepted as a known limitation |
+| Guest compatibility | PASS: accounts off is unchanged. All existing browser tests pass, and so does the account sign-in UI test |
+| Accessibility and mobile | PASS: no overflow, and touch targets of at least 44px at 320, 375, 390 and 430px. Focus moves to the heading, the current page is marked, reduced motion is respected. The detector reports no new findings |
+| Regression | PASS: 725 Python tests locally on the reviewed head. All 15 browser tests pass in hosted CI on the reviewed head, and locally on the first commit (the My Meals and account UI tests also locally on the reviewed head) |
+| Hosted CI | PASS: [run 47833429488](https://github.com/KAIYI7/settle-table/actions/runs/47833429488) on the exact head (`tests` including the My Meals browser test, and `docker-smoke`) |
+| Deployment | PASS: not deployed. Production still runs the image built from `681a179`. Redeploying is the owner's decision |
+
+**Next transition:** roadmap Phase 4 (admin recovery CLI, device/session list, account security audit logging, UAT). Putting Phase 3 live needs the owner's go-ahead for a redeploy.
+
 ## 2026-12-07 — Account sign-in and sign-up UI, roadmap Phase 2 UI slice (PR #72)
 
 **Orchestrator decision: PASS / MERGED.** [PR #72](https://github.com/KAIYI7/settle-table/pull/72) was merged autonomously under the owner's standing proceed permission, after the owner asked for "Check and merge". Risk class **HIGH**: authentication UI and session cookies.
