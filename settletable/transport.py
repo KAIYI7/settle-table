@@ -5,6 +5,7 @@ CSRF mitigation, host-only secure cookies, and unauthenticated landing separatio
 """
 from dataclasses import asdict, is_dataclass
 from fractions import Fraction
+import hashlib
 import hmac
 import http.cookies
 import json
@@ -199,6 +200,42 @@ STATIC_FILES = {
     'app.js': 'application/javascript; charset=utf-8',
     'favicon.svg': 'image/svg+xml',
 }
+# Cache busting: index.html references these assets as /static/<name>?v=<content hash>.
+# Cloudflare rewrites the origin's `no-cache` on /static/* to a 4-hour browser cache,
+# so a new URL per content change is what makes a deploy reach returning browsers.
+_ASSET_REF_RE = re.compile(rb'(["\'])/static/(style\.css|app\.js|favicon\.svg)\1')
+_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+_asset_version_cache = {}
+
+
+def content_version(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()[:16]
+
+
+def static_asset_version(filename):
+    """Content hash of a ``STATIC_FILES`` entry, cached per (mtime_ns, size)."""
+    fpath = STATIC_DIR / filename
+    st = fpath.stat()
+    key = (st.st_mtime_ns, st.st_size)
+    cached = _asset_version_cache.get(filename)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    version = content_version(fpath.read_bytes())
+    _asset_version_cache[filename] = (key, version)
+    return version
+
+
+def versioned_index_html(raw: bytes) -> bytes:
+    """Append ``?v=<content hash>`` to the shell's own asset references."""
+    def repl(m):
+        name = m.group(2).decode('ascii')
+        try:
+            version = static_asset_version(name)
+        except OSError:
+            return m.group(0)
+        quote = m.group(1)
+        return quote + f'/static/{name}?v={version}'.encode('ascii') + quote
+    return _ASSET_REF_RE.sub(repl, raw)
 
 
 def redact_log_string(s: str) -> str:
@@ -475,6 +512,13 @@ class SettleTableApp:
         payload = {'ok': False, 'error': code, 'detail': None}
         return status_code, headers, serialize_json(payload)
 
+    def _index_response(self):
+        index_path = STATIC_DIR / 'index.html'
+        if not index_path.exists():
+            raise TransportError('not_found', 404)
+        body = versioned_index_html(index_path.read_bytes())
+        return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), body
+
     def _static_headers(self, content_type, cache_control='no-cache'):
         return [
             ('Content-Type', content_type),
@@ -639,34 +683,22 @@ class SettleTableApp:
         # Static asset serving (HTML shell and static files)
         if method == 'GET':
             if path == '/':
-                index_path = STATIC_DIR / 'index.html'
-                if index_path.exists():
-                    return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), index_path.read_bytes()
-                raise TransportError('not_found', 404)
+                return self._index_response()
 
             # GET /invite/{token} serves HTML shell for invitation landing
             m_inv_shell = re.fullmatch(r'/invite/([A-Za-z0-9_-]{43})', path)
             if m_inv_shell:
-                index_path = STATIC_DIR / 'index.html'
-                if index_path.exists():
-                    return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), index_path.read_bytes()
-                raise TransportError('not_found', 404)
+                return self._index_response()
 
             # GET /join/{meal_id} serves HTML shell for general meal join landing
             m_join_shell = re.fullmatch(r'/join/([A-Za-z0-9_-]+)', path)
             if m_join_shell:
-                index_path = STATIC_DIR / 'index.html'
-                if index_path.exists():
-                    return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), index_path.read_bytes()
-                raise TransportError('not_found', 404)
+                return self._index_response()
 
             # GET /claim-organizer/{token} or /claim/{token} serves HTML shell for organizer claim landing
             m_claim_shell = re.fullmatch(r'/(?:claim-organizer|claim)/([A-Za-z0-9_-]{43})', path)
             if m_claim_shell:
-                index_path = STATIC_DIR / 'index.html'
-                if index_path.exists():
-                    return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), index_path.read_bytes()
-                raise TransportError('not_found', 404)
+                return self._index_response()
 
             # GET /static/{filename}
             m_stat = re.fullmatch(r'/static/([A-Za-z0-9_.-]+)', path)
@@ -675,7 +707,15 @@ class SettleTableApp:
                 if filename in STATIC_FILES:
                     fpath = STATIC_DIR / filename
                     if fpath.exists():
-                        return 200, self._static_headers(STATIC_FILES[filename], 'no-cache'), fpath.read_bytes()
+                        body = fpath.read_bytes()
+                        # Long-lived caching only when the request names this exact content.
+                        # An old, wrong or missing version gets the current file with no-store:
+                        # Cloudflare stretches no-cache to a 4-hour browser cache, which would
+                        # pin today's bytes under another build's URL (review finding 1).
+                        requested = parse_qs(environ.get('QUERY_STRING') or '').get('v', [None])[0]
+                        cache_control = (_IMMUTABLE_CACHE if requested == content_version(body)
+                                         else 'no-store')
+                        return 200, self._static_headers(STATIC_FILES[filename], cache_control), body
                 raise TransportError('not_found', 404)
 
             if path == '/favicon.ico':
