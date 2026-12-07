@@ -846,7 +846,36 @@ _ACCOUNT_SCHEMA = '''
     CREATE TABLE IF NOT EXISTS account_login_throttle (
         key BLOB PRIMARY KEY, failures INTEGER NOT NULL,
         window_start REAL NOT NULL, locked_until REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS account_audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, event TEXT NOT NULL,
+        account_id TEXT, meal_id TEXT, participant_id TEXT, detail TEXT);
+    CREATE INDEX IF NOT EXISTS idx_account_audit_account ON account_audit_events(account_id, id);
 '''
+
+# Account security audit log (.scratch/account-phase4/SPEC.md §3). Event and detail
+# values come only from this table, so request text can never reach a row (A2).
+_AUDIT_EVENTS = {
+    'account_created': frozenset({'password', 'google'}),
+    'signin_succeeded': frozenset({'password', 'google'}),
+    'signin_failed': frozenset({'password', 'google_cancelled', 'google_exchange_failed',
+                                'google_token_invalid', 'signin_failed'}),
+    'password_changed': frozenset({None}),
+    'signed_out': frozenset({None}),
+    'signed_out_everywhere': frozenset({None}),
+    'signed_out_other_devices': frozenset({None}),
+    'seat_linked': frozenset({'creator', 'verified_link'}),
+    'seat_unlinked': frozenset({'seat_revoked', 'seat_rekeyed'}),
+    'admin_linked_organizer': frozenset({'cli'}),
+}
+# A3: newest rows kept per account (failures pooled separately so a password-guessing
+# burst cannot evict the account's other history), for rows with no account, and overall.
+AUDIT_KEEP_FAILURES_PER_ACCOUNT = 50
+AUDIT_KEEP_OTHER_PER_ACCOUNT = 200
+AUDIT_KEEP_ANONYMOUS = 1000
+AUDIT_KEEP_TOTAL = 200000
+# The total backstop counts rows (ids grow faster than the table, since pool pruning
+# deletes rows), and that count scans the primary key, so it runs every N inserts.
+AUDIT_TOTAL_CHECK_EVERY = 1000
 
 ACCOUNT_SESSION_TTL = 2592000
 _ACCOUNT_SESSION_TTL_RANGE = (300, 7776000)
@@ -862,6 +891,48 @@ _EXTERNAL_PROVIDERS = ('google',)
 def _session_ttl_ok(value):
     low, high = _ACCOUNT_SESSION_TTL_RANGE
     _require(type(value) is int and low <= value <= high)
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizerLinkPlan:
+    """What ``link-organizer`` would do (SPEC phase4 §4.2). Never holds secrets."""
+    action: str            # 'link' or 'already_linked'
+    meal_id: str
+    participant_id: str
+    participant_name: str
+    account_id: str
+    account_name: str
+
+
+def plan_organizer_link(db, meal_id, account_id):
+    """Decide the organizer link on an open connection, inside the caller's transaction.
+
+    Shared by the read-only dry run and the write, so both apply the same rules.
+    Refusals raise ``AuthorityError`` with a stable code and change nothing."""
+    _id(meal_id)
+    _id(account_id)
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('accounts','account_meal_memberships')")}
+    _require(tables == {'accounts', 'account_meal_memberships'}, 'accounts_not_initialized')
+    _require(db.execute('SELECT 1 FROM meals WHERE id=?', (meal_id,)).fetchone() is not None, 'meal_not_found')
+    organizers = db.execute('''SELECT id, name FROM participants
+        WHERE meal_id=? AND organizer=1 AND active=1''', (meal_id,)).fetchall()
+    _require(len(organizers) == 1, 'no_active_organizer')
+    participant_id, participant_name = organizers[0]
+    account = db.execute('SELECT display_name, status FROM accounts WHERE id=?', (account_id,)).fetchone()
+    _require(account is not None, 'account_not_found')
+    _require(account[1] == 'active', 'account_inactive')
+    seat = db.execute('''SELECT account_id FROM account_meal_memberships
+        WHERE meal_id=? AND participant_id=? AND revoked=0''', (meal_id, participant_id)).fetchone()
+    held = db.execute('''SELECT participant_id FROM account_meal_memberships
+        WHERE account_id=? AND meal_id=? AND revoked=0''', (account_id, meal_id)).fetchone()
+    if seat is not None and seat[0] == account_id:
+        action = 'already_linked'
+    else:
+        _require(seat is None, 'seat_held_by_other_account')
+        _require(held is None, 'account_holds_other_seat')
+        action = 'link'
+    return OrganizerLinkPlan(action, meal_id, participant_id, participant_name, account_id, account[0])
 
 
 def _identity_call(function, *args):
@@ -1322,6 +1393,8 @@ class Authority:
                 self._db.execute('''INSERT INTO account_meal_memberships
                     (account_id,meal_id,participant_id,associated_at,association_method,revoked)
                     VALUES (?,?,?,?,'creator',0)''', (account_id, meal_id, org_person.id, self._now()))
+                self._audit('seat_linked', account_id, meal_id=meal_id, participant_id=org_person.id,
+                            detail='creator')
             org_claim = self._issue_organizer_claim_in_tx(meal_id, org_person.id, claim_ttl=session_ttl)
             self._hook('after_state')
             self._hook('before_commit')
@@ -1861,7 +1934,7 @@ class Authority:
             ''', (sess_verifier, meal_id, organizer_id, sess_expires, sess_verifier, sess_expires))
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
-            self._revoke_account_membership(meal_id, organizer_id)
+            self._revoke_account_membership(meal_id, organizer_id, 'seat_rekeyed')
 
             # Bump meal revision
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
@@ -2027,7 +2100,7 @@ class Authority:
                 (sess_verifier, meal_id, participant_id, sess_expires, sess_verifier, sess_expires))
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
-            self._revoke_account_membership(meal_id, participant_id)
+            self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
             _revision(state['revision'])
@@ -2334,7 +2407,7 @@ class Authority:
                 (sess_verifier, meal_id, participant_id, sess_expires, sess_verifier, sess_expires))
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
-            self._revoke_account_membership(meal_id, participant_id)
+            self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
 
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
@@ -2588,11 +2661,16 @@ class Authority:
         state['calculation'] = _calculation_data(result)
         state['finalized_revision'] = state['revision'] + 1
 
-    def _revoke_account_membership(self, meal_id, participant_id):
+    def _revoke_account_membership(self, meal_id, participant_id, reason):
         # SPEC I6: an account must not keep a seat the organizer has revoked.
-        return self._db.execute(
-            'UPDATE account_meal_memberships SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0',
-            (meal_id, participant_id)).rowcount
+        row = self._db.execute('''SELECT account_id FROM account_meal_memberships
+            WHERE meal_id=? AND participant_id=? AND revoked=0''', (meal_id, participant_id)).fetchone()
+        if row is None:
+            return 0
+        self._db.execute('UPDATE account_meal_memberships SET revoked=1 WHERE meal_id=? AND participant_id=?',
+                         (meal_id, participant_id))
+        self._audit('seat_unlinked', row[0], meal_id=meal_id, participant_id=participant_id, detail=reason)
+        return 1
 
     def _revoke(self, meal_id, data):
         now = self._now()
@@ -2603,7 +2681,7 @@ class Authority:
                                       (meal_id, data['participant_id'], now)).rowcount
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
-            mem_up = self._revoke_account_membership(meal_id, data['participant_id'])
+            mem_up = self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
             _require(sess_up + inv_up + mem_up > 0, 'already_revoked')
         elif data['kind'] == 'RevokeMembership':
             part_up = self._db.execute('UPDATE participants SET active=0 WHERE meal_id=? AND id=? AND active=1',
@@ -2614,7 +2692,7 @@ class Authority:
                              (meal_id, data['participant_id'], now))
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
-            self._revoke_account_membership(meal_id, data['participant_id'])
+            self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
             _require(part_up == 1, 'already_revoked')
         elif data['kind'] == 'RevokeInvitation':
             inv_up = self._db.execute('UPDATE invitations SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0 AND consumed=0 AND expires>?',
@@ -3661,6 +3739,57 @@ class Authority:
         _require(row is not None, 'invalid_session')
         return row[0]
 
+    def _audit(self, event, account_id=None, *, meal_id=None, participant_id=None, detail=None):
+        """Append one audit row inside the caller's write transaction (SPEC phase4 A1–A3)."""
+        allowed = _AUDIT_EVENTS.get(event)
+        if allowed is None or detail not in allowed:
+            raise AuthorityError('storage_error')
+        db = self._db
+        db.execute('''INSERT INTO account_audit_events
+            (created_at,event,account_id,meal_id,participant_id,detail) VALUES (?,?,?,?,?,?)''',
+            (self._now(), event, account_id, meal_id, participant_id, detail))
+        newest = db.execute('SELECT last_insert_rowid()').fetchone()[0]
+        if account_id is None:
+            db.execute('''DELETE FROM account_audit_events WHERE account_id IS NULL AND id <= COALESCE(
+                (SELECT id FROM account_audit_events WHERE account_id IS NULL
+                 ORDER BY id DESC LIMIT 1 OFFSET ?), -1)''', (AUDIT_KEEP_ANONYMOUS,))
+        else:
+            failures = event == 'signin_failed'
+            keep = AUDIT_KEEP_FAILURES_PER_ACCOUNT if failures else AUDIT_KEEP_OTHER_PER_ACCOUNT
+            pool = "event='signin_failed'" if failures else "event!='signin_failed'"
+            db.execute(f'''DELETE FROM account_audit_events WHERE account_id=? AND {pool} AND id <= COALESCE(
+                (SELECT id FROM account_audit_events WHERE account_id=? AND {pool}
+                 ORDER BY id DESC LIMIT 1 OFFSET ?), -1)''', (account_id, account_id, keep))
+        if newest % AUDIT_TOTAL_CHECK_EVERY == 0:
+            db.execute('''DELETE FROM account_audit_events WHERE id <= COALESCE(
+                (SELECT id FROM account_audit_events ORDER BY id DESC LIMIT 1 OFFSET ?), -1)''',
+                (AUDIT_KEEP_TOTAL,))
+
+    def record_signin_failure(self, detail):
+        """Record a Google sign-in failure that has no other write (SPEC phase4 §3.2, A1)."""
+        _require(detail in _AUDIT_EVENTS['signin_failed'] and detail != 'password')
+        self._run_write(lambda: self._audit('signin_failed', detail=detail))
+
+    def admin_link_organizer(self, meal_id, account_id):
+        """Bind a meal's organizer seat to an account; host CLI only (SPEC phase4 §4).
+
+        The plan is recomputed inside the write transaction, so it cannot act on a
+        state the dry run saw but that has since changed."""
+        def body():
+            plan = plan_organizer_link(self._db, meal_id, account_id)
+            if plan.action == 'link':
+                self._db.execute('''DELETE FROM account_meal_memberships
+                    WHERE revoked=1 AND ((meal_id=? AND participant_id=?) OR (account_id=? AND meal_id=?))''',
+                    (meal_id, plan.participant_id, account_id, meal_id))
+                self._db.execute('''INSERT INTO account_meal_memberships
+                    (account_id,meal_id,participant_id,associated_at,association_method,revoked)
+                    VALUES (?,?,?,?,'admin_link',0)''', (account_id, meal_id, plan.participant_id, self._now()))
+                self._audit('admin_linked_organizer', account_id, meal_id=meal_id,
+                            participant_id=plan.participant_id, detail='cli')
+            return plan
+
+        return self._run_write(body)
+
     def _issue_account_session_in_tx(self, account_id, session_ttl, *, created=False):
         token = identity.new_account_token()
         digest = identity.account_session_verifier(token)
@@ -3731,6 +3860,7 @@ class Authority:
             self._db.execute('''INSERT INTO account_passwords (account_id,scheme,n,r,p,salt,hash,updated_at)
                 VALUES (?,?,?,?,?,?,?,?)''', (account_id, hashed.scheme, hashed.n, hashed.r, hashed.p,
                                                hashed.salt, hashed.hash, now))
+            self._audit('account_created', account_id, detail='password')
             return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
 
         return self._run_write(body)
@@ -3767,6 +3897,7 @@ class Authority:
                 return 'locked'
             if not ok:
                 self._record_login_failure(key, now)
+                self._audit('signin_failed', found[0] if found is not None else None, detail='password')
                 return 'failed'
             current = self._password_row('i.provider_subject=?', (email,))
             # SPEC I9: only a password change (version bump) voids this login; a
@@ -3780,6 +3911,7 @@ class Authority:
                                                           upgraded.salt, upgraded.hash, now, found[0], found[3]))
             self._db.execute('''UPDATE account_identities SET last_used_at=?
                 WHERE provider='password' AND provider_subject=?''', (now, email))
+            self._audit('signin_succeeded', found[0], detail='password')
             return self._issue_account_session_in_tx(found[0], session_ttl)
 
         result = self._run_write(write)
@@ -3810,6 +3942,7 @@ class Authority:
                 _require(row[1] == 'active', 'invalid_credentials')
                 self._db.execute('''UPDATE account_identities SET last_used_at=?, provider_email=?
                     WHERE provider=? AND provider_subject=?''', (now, email, provider, subject))
+                self._audit('signin_succeeded', row[0], detail=provider)
                 return self._issue_account_session_in_tx(row[0], session_ttl)
             account_email = None
             if email is not None and email_verified:
@@ -3824,6 +3957,7 @@ class Authority:
                 (id,account_id,provider,provider_subject,provider_email,created_at,last_used_at)
                 VALUES (?,?,?,?,?,?,?)''',
                 (f'idn_{secrets.token_urlsafe(16)}', account_id, provider, subject, email, now, now))
+            self._audit('account_created', account_id, detail=provider)
             return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
 
         return self._run_write(body)
@@ -3858,13 +3992,19 @@ class Authority:
                 pass
         return AccountInfo(row[0], row[1], row[2], row[3] is not None, providers)
 
-    def revoke_account_session(self, credential):
+    def revoke_account_session(self, credential, *, audit=True):
+        """Revoke one session. ``audit=False`` for the silent revocation of a token
+        replaced by a fresh sign-in, which is not a sign-out (SPEC phase4 §3.2)."""
         verifier = _account_verifier(credential)
 
         def body():
-            updated = self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=? AND revoked=0',
-                                       (verifier.digest,)).rowcount
-            _require(updated == 1, 'invalid_session')
+            row = self._db.execute('SELECT account_id, expires_at FROM account_sessions WHERE verifier=? AND revoked=0',
+                                   (verifier.digest,)).fetchone()
+            _require(row is not None, 'invalid_session')
+            self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=?', (verifier.digest,))
+            # Only ending a live session is a sign-out; an expired one is just tidied away.
+            if audit and row[1] > self._now():
+                self._audit('signed_out', row[0])
 
         self._run_write(body)
 
@@ -3873,8 +4013,10 @@ class Authority:
 
         def body():
             account_id = self._account_for_session(verifier)
-            return self._db.execute('UPDATE account_sessions SET revoked=1 WHERE account_id=? AND revoked=0',
-                                    (account_id,)).rowcount
+            revoked = self._db.execute('UPDATE account_sessions SET revoked=1 WHERE account_id=? AND revoked=0',
+                                       (account_id,)).rowcount
+            self._audit('signed_out_everywhere', account_id)
+            return revoked
 
         return self._run_write(body)
 
@@ -3917,6 +4059,7 @@ class Authority:
             self._db.execute('''UPDATE account_sessions SET revoked=1
                 WHERE account_id=? AND revoked=0 AND verifier!=?''', (account_id, verifier.digest))
             self._db.execute('DELETE FROM account_login_throttle WHERE key=?', (key,))
+            self._audit('password_changed', account_id)
             return 'ok'
 
         result = self._run_write(write)
@@ -3951,11 +4094,15 @@ class Authority:
                 self._db.execute('''INSERT INTO account_meal_memberships
                     (account_id,meal_id,participant_id,associated_at,association_method,revoked)
                     VALUES (?,?,?,?,'verified_link',0)''', (account_id, meal_id, participant_id, now))
+                self._audit('seat_linked', account_id, meal_id=meal_id, participant_id=participant_id,
+                            detail='verified_link')
             elif held[0] == participant_id:
                 if held[1]:
                     self._db.execute('''UPDATE account_meal_memberships
                         SET revoked=0, associated_at=?, association_method='verified_link'
                         WHERE account_id=? AND meal_id=?''', (now, account_id, meal_id))
+                    self._audit('seat_linked', account_id, meal_id=meal_id, participant_id=participant_id,
+                                detail='verified_link')
             else:
                 # One seat per account per meal (SPEC I5). A seat the organizer revoked
                 # may be replaced by the new seat the organizer has since issued.
@@ -3963,6 +4110,8 @@ class Authority:
                 self._db.execute('''UPDATE account_meal_memberships
                     SET participant_id=?, revoked=0, associated_at=?, association_method='verified_link'
                     WHERE account_id=? AND meal_id=?''', (participant_id, now, account_id, meal_id))
+                self._audit('seat_linked', account_id, meal_id=meal_id, participant_id=participant_id,
+                            detail='verified_link')
             return participant_id, bool(organizer)
 
         return self._run_write(body)
