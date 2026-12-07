@@ -48,6 +48,8 @@ const state = {
   turnstileWidgetId: undefined,
   emergencyRecoveryUrl: null,
   emergencyRecoveryMealId: null,
+  account: null,
+  credentialConflict: false,
 };
 
 // The allocation sheet is rebuilt on each snapshot, so retain descriptors rather
@@ -776,12 +778,658 @@ async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {})
       const err = new Error(data?.error || `HTTP ${res.status}`);
       err.status = res.status;
       err.code = data?.error || 'unknown_error';
+      if (data?.retry_after) err.retryAfter = data.retry_after;
       throw err;
     }
     return data;
   } catch (err) {
     throw err;
   }
+}
+
+// --- Accounts (SPEC account-login-ui) ---
+// Everything here is inert unless /api/public-config reports accounts_enabled.
+const SIGNIN_NEXT_KEY = 'settletable_signin_next';
+const SAFE_NEXT_RE = /^#\/(?:|meal\/[A-Za-z0-9_-]+|invite\/[A-Za-z0-9_-]+|claim\/[A-Za-z0-9_-]+|join\/[A-Za-z0-9_-]+)$/;
+const ACCOUNT_ROUTES = ['#/signin', '#/signup', '#/account'];
+
+const GOOGLE_REDIRECT_ERRORS = {
+  google_unavailable: "Google sign-in isn't available right now. Use your email and password instead.",
+  google_cancelled: 'Google sign-in was cancelled. Nothing was changed.',
+  google_state_mismatch: 'That sign-in attempt expired or was started in another tab. Start again.',
+  google_exchange_failed: "We couldn't reach Google to finish signing in. Try again.",
+  google_token_invalid: "Google's reply couldn't be verified. Try again.",
+  rate_limited: 'Too many sign-in attempts from this network. Wait a few minutes and try again.',
+  signin_failed: "Sign-in couldn't be completed. Try again, or use your email and password.",
+};
+
+const ACCOUNT_ERROR_COPY = {
+  invalid_credentials: "That email and password don't match an account.",
+  account_exists: 'An account with this email already exists.',
+  weak_password: "Use at least 12 characters, avoid common passwords and don't base it on your email.",
+  invalid_email: 'Enter a valid email address.',
+  invalid_password: "Password can't be empty or longer than 128 characters.",
+  invalid_input: 'Check the form and try again.',
+  login_throttled: 'Too many attempts for this account. Wait a few minutes and try again.',
+  busy: 'The server is busy. Try again in a moment.',
+  no_password: 'This account signs in with Google, so it has no password to change.',
+  invalid_session: 'Your sign-in expired. Sign in again.',
+};
+
+const GOOGLE_MARK_SVG = `<svg class="google-mark" viewBox="0 0 48 48" width="18" height="18" aria-hidden="true" focusable="false"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
+
+function safeNextHash(value) {
+  return typeof value === 'string' && SAFE_NEXT_RE.test(value) ? value : null;
+}
+
+function accountsEnabled() {
+  return Boolean(state.publicConfig?.accounts_enabled);
+}
+
+function isSignedIn() {
+  return accountsEnabled() && Boolean(state.account?.signed_in);
+}
+
+function accountName() {
+  const acct = state.account?.account;
+  return (acct?.display_name || acct?.email || 'your account').trim();
+}
+
+function parseHashRoute(hash) {
+  const index = hash.indexOf('?');
+  if (index < 0) return { hashPath: hash, params: new URLSearchParams() };
+  return { hashPath: hash.slice(0, index), params: new URLSearchParams(hash.slice(index + 1)) };
+}
+
+function accountErrorMessage(err) {
+  if (err?.code === 'rate_limit_exceeded') {
+    const minutes = Math.max(1, Math.ceil(Number(err.retryAfter || 60) / 60));
+    return `Too many attempts from this network. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+  }
+  if (err?.status === 503) return ACCOUNT_ERROR_COPY.busy;
+  return ACCOUNT_ERROR_COPY[err?.code] || "Something went wrong. Check your connection and try again.";
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function ensurePublicConfig() {
+  if (state.publicConfig) return state.publicConfig;
+  try {
+    const cfg = await withTimeout(apiCall('/api/public-config'), 5000);
+    state.publicConfig = cfg?.ok ? cfg : { public_creation_enabled: false };
+  } catch {
+    state.publicConfig = { public_creation_enabled: false };
+  }
+  return state.publicConfig;
+}
+
+async function refreshAccountSession() {
+  if (!accountsEnabled()) {
+    state.account = null;
+    renderHeaderAccount();
+    return null;
+  }
+  try {
+    const res = await withTimeout(apiCall('/api/auth/session'), 5000);
+    state.account = {
+      signed_in: Boolean(res?.signed_in),
+      account: res?.account || null,
+      google_enabled: Boolean(res?.google_enabled),
+    };
+  } catch {
+    // Keep what we knew; a failed read must not sign the person out of the UI.
+    state.account = state.account || {
+      signed_in: false, account: null, google_enabled: Boolean(state.publicConfig?.google_signin_enabled),
+    };
+  }
+  renderHeaderAccount();
+  return state.account;
+}
+
+function setSignedOut() {
+  if (state.account) {
+    state.account = { signed_in: false, account: null, google_enabled: state.account.google_enabled };
+  }
+  renderHeaderAccount();
+}
+
+/** The current screen as a hash route, including landings opened by path (/invite/<token>). */
+function currentLandingHash() {
+  if (window.location.hash) return window.location.hash;
+  const m = window.location.pathname.match(/^\/(invite|claim-organizer|claim|join)\/([A-Za-z0-9_-]+)$/);
+  if (!m) return '#/';
+  return `#/${m[1] === 'claim-organizer' ? 'claim' : m[1]}/${m[2]}`;
+}
+
+function signinHref(next) {
+  const safe = safeNextHash(next);
+  return safe && safe !== '#/' ? `#/signin?next=${encodeURIComponent(safe)}` : '#/signin';
+}
+
+function renderHeaderAccount() {
+  const el = document.getElementById('header-account');
+  if (!el) return;
+  if (!accountsEnabled() || !state.account) {
+    el.innerHTML = '';
+    syncHeaderHeight();
+    return;
+  }
+  if (state.account.signed_in) {
+    const name = accountName();
+    const initial = (Array.from(name)[0] || '?').toUpperCase();
+    el.innerHTML = `
+      <a href="#/account" class="account-chip" title="Your account" aria-label="Your account, signed in as ${escapeHtml(name)}">
+        <span class="account-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+        <span class="account-chip-name" aria-hidden="true">${escapeHtml(name)}</span>
+      </a>`;
+  } else {
+    const { hashPath } = parseHashRoute(window.location.hash);
+    if (ACCOUNT_ROUTES.includes(hashPath)) {
+      el.innerHTML = '';
+    } else {
+      el.innerHTML = `<a href="${escapeHtml(signinHref(currentLandingHash()))}" class="account-signin-link">Sign in</a>`;
+    }
+  }
+  syncHeaderHeight();
+}
+
+/** After a Google round trip the server lands on "/": finish the pending sign-in once. */
+function consumePendingSignin() {
+  let pending = null;
+  try {
+    pending = sessionStorage.getItem(SIGNIN_NEXT_KEY);
+    sessionStorage.removeItem(SIGNIN_NEXT_KEY);
+  } catch {
+    return;
+  }
+  if (pending === null) return;
+  const hash = window.location.hash;
+  if (!isSignedIn()) {
+    // A failed or cancelled Google attempt: carry the destination into the retry.
+    const safe = safeNextHash(pending);
+    const { hashPath, params } = parseHashRoute(hash);
+    if (safe && safe !== '#/' && hashPath === '#/signin' && !params.has('next')) {
+      params.set('next', safe);
+      window.history.replaceState(null, '', `/#/signin?${params.toString()}`);
+    }
+    return;
+  }
+  if (hash && hash !== '#' && hash !== '#/') return;
+  const target = safeNextHash(pending) || '#/';
+  window.history.replaceState(null, '', `/${target}`);
+  const name = accountName();
+  setTimeout(() => showAlert(`Signed in as ${name}.`, 'success'), 50);
+}
+
+function rememberSigninNext(next) {
+  try {
+    sessionStorage.setItem(SIGNIN_NEXT_KEY, safeNextHash(next) || '#/');
+  } catch {
+    // Without storage the person simply lands on the home page after Google.
+  }
+}
+
+function resetToStandaloneView() {
+  stopPolling();
+  clearJoinPolling();
+  state.mealId = null;
+  state.snapshot = null;
+  state.currentUserId = null;
+  state.isOrganizer = false;
+  const headerStatus = document.getElementById('header-user-status');
+  if (headerStatus) headerStatus.innerHTML = '';
+  renderHeaderAccount();
+}
+
+function accountLandingHint(nextHash) {
+  if (!accountsEnabled() || !state.account) return '';
+  if (state.account.signed_in) {
+    return `<p class="account-landing-hint">Signed in as <strong>${escapeHtml(accountName())}</strong>. This meal will be saved to your account.</p>`;
+  }
+  return `<p class="account-landing-hint">Have an account? <a href="${escapeHtml(signinHref(nextHash))}">Sign in first</a> and this meal is saved to it.</p>`;
+}
+
+function googleButtonHtml(label) {
+  if (!state.account?.google_enabled) return '';
+  return `
+    <a href="/api/auth/google/start" class="btn btn-google btn-block" id="google-signin-btn">
+      ${GOOGLE_MARK_SVG}<span>${escapeHtml(label)}</span>
+    </a>
+    <div class="auth-divider" role="presentation"><span>or</span></div>`;
+}
+
+function passwordFieldHtml(id, autocomplete, describedBy = '') {
+  return `
+    <div class="password-field">
+      <input type="password" id="${id}" autocomplete="${autocomplete}" required
+        autocapitalize="none" spellcheck="false"${describedBy ? ` aria-describedby="${describedBy}"` : ''}>
+      <button type="button" class="btn btn-secondary password-toggle" aria-controls="${id}" aria-pressed="false">Show</button>
+    </div>`;
+}
+
+function bindPasswordToggles(root) {
+  root.querySelectorAll('.password-toggle').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.getAttribute('aria-controls'));
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'Hide' : 'Show';
+      btn.setAttribute('aria-pressed', String(show));
+    });
+  });
+}
+
+function showFormError(id, message, focusEl = null) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+  if (message && focusEl) focusEl.focus();
+}
+
+function setPending(btn, pendingLabel) {
+  if (!btn) return () => {};
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  btn.textContent = pendingLabel;
+  return () => {
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    btn.textContent = label;
+  };
+}
+
+function goAfterSignin(next) {
+  const target = safeNextHash(next) || '#/';
+  if (window.location.hash === target) {
+    route();
+  } else {
+    window.location.hash = target;
+  }
+}
+
+function renderAccountRoute(hashPath, params) {
+  resetToStandaloneView();
+  const next = safeNextHash(params.get('next'));
+  const signedIn = isSignedIn();
+  if ((hashPath === '#/signin' || hashPath === '#/signup') && signedIn) {
+    window.history.replaceState(null, '', '/#/account');
+    hashPath = '#/account';
+  } else if (hashPath === '#/account' && !signedIn) {
+    window.history.replaceState(null, '', '/#/signin');
+    hashPath = '#/signin';
+  }
+  renderHeaderAccount();
+  if (hashPath === '#/signin') renderSignin(next, params.get('error'));
+  else if (hashPath === '#/signup') renderSignup(next);
+  else renderAccountPage();
+  const heading = document.getElementById('auth-title');
+  if (heading && !document.getElementById('app').contains(document.activeElement)) {
+    heading.setAttribute('tabindex', '-1');
+    heading.focus({ preventScroll: true });
+  }
+}
+
+function renderSignin(next, errorCode) {
+  const app = document.getElementById('app');
+  const nextQuery = next ? `?next=${encodeURIComponent(next)}` : '';
+  if (errorCode !== null) {
+    // Drop the code from the address so a refresh does not repeat it.
+    window.history.replaceState(null, '', `/#/signin${nextQuery}`);
+  }
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title">Sign in</h2>
+      <p class="card-desc">Keep your meals with you on any device. You can still join any meal as a guest without an account.</p>
+      <p class="auth-form-error" id="google-error" role="alert" hidden></p>
+      ${googleButtonHtml('Continue with Google')}
+      <form id="signin-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="signin-email">Email</label>
+          <input type="email" id="signin-email" autocomplete="email" inputmode="email" maxlength="254" required
+            autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="form-group">
+          <label for="signin-password">Password</label>
+          ${passwordFieldHtml('signin-password', 'current-password')}
+        </div>
+        <p class="auth-form-error" id="signin-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="signin-submit">Sign in</button>
+      </form>
+      <p class="auth-switch">New to SettleTable? <a href="#/signup${nextQuery}">Create an account</a></p>
+    </section>`;
+  bindPasswordToggles(app);
+  document.getElementById('google-signin-btn')?.addEventListener('click', () => rememberSigninNext(next));
+  if (errorCode !== null) {
+    showFormError('google-error', GOOGLE_REDIRECT_ERRORS[errorCode] || GOOGLE_REDIRECT_ERRORS.signin_failed);
+  }
+
+  const form = document.getElementById('signin-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const emailEl = document.getElementById('signin-email');
+    const passwordEl = document.getElementById('signin-password');
+    const email = emailEl.value.trim();
+    const password = passwordEl.value;
+    if (!email) return showFormError('signin-error', 'Enter your email address.', emailEl);
+    if (!password) return showFormError('signin-error', 'Enter your password.', passwordEl);
+    showFormError('signin-error', '');
+    showFormError('google-error', '');
+    const restore = setPending(document.getElementById('signin-submit'), 'Signing in…');
+    try {
+      const res = await apiCall('/api/auth/login', 'POST', { email, password });
+      state.account = { signed_in: true, account: res.account, google_enabled: Boolean(state.account?.google_enabled) };
+      renderHeaderAccount();
+      goAfterSignin(next);
+      setTimeout(() => showAlert(`Signed in as ${accountName()}.`, 'success'), 50);
+    } catch (err) {
+      restore();
+      passwordEl.value = '';
+      showFormError('signin-error', accountErrorMessage(err), err.code === 'invalid_email' ? emailEl : passwordEl);
+    }
+  });
+}
+
+function renderSignup(next) {
+  const app = document.getElementById('app');
+  const nextQuery = next ? `?next=${encodeURIComponent(next)}` : '';
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title">Create an account</h2>
+      <p class="card-desc">Save the meals you join or organize and open them again on any device.</p>
+      ${googleButtonHtml('Sign up with Google')}
+      <form id="signup-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="signup-name">Your name</label>
+          <input type="text" id="signup-name" autocomplete="name" maxlength="80" required>
+        </div>
+        <div class="form-group">
+          <label for="signup-email">Email</label>
+          <input type="email" id="signup-email" autocomplete="email" inputmode="email" maxlength="254" required
+            autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="form-group">
+          <label for="signup-password">Password</label>
+          ${passwordFieldHtml('signup-password', 'new-password', 'signup-password-hint')}
+          <p class="field-hint" id="signup-password-hint">At least 12 characters. A short phrase is easier to remember than symbols.</p>
+        </div>
+        <p class="auth-form-error" id="signup-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="signup-submit">Create account</button>
+      </form>
+      <p class="auth-switch">Already have an account? <a href="#/signin${nextQuery}">Sign in</a></p>
+    </section>`;
+  bindPasswordToggles(app);
+  document.getElementById('google-signin-btn')?.addEventListener('click', () => rememberSigninNext(next));
+
+  document.getElementById('signup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nameEl = document.getElementById('signup-name');
+    const emailEl = document.getElementById('signup-email');
+    const passwordEl = document.getElementById('signup-password');
+    const displayName = nameEl.value.trim();
+    const email = emailEl.value.trim();
+    const password = passwordEl.value;
+    if (!displayName) return showFormError('signup-error', 'Enter your name.', nameEl);
+    if (!email) return showFormError('signup-error', 'Enter your email address.', emailEl);
+    if (Array.from(password.normalize('NFKC')).length < 12) {
+      return showFormError('signup-error', ACCOUNT_ERROR_COPY.weak_password, passwordEl);
+    }
+    showFormError('signup-error', '');
+    const restore = setPending(document.getElementById('signup-submit'), 'Creating account…');
+    try {
+      const res = await apiCall('/api/auth/register', 'POST', { email, password, display_name: displayName });
+      state.account = { signed_in: true, account: res.account, google_enabled: Boolean(state.account?.google_enabled) };
+      renderHeaderAccount();
+      goAfterSignin(next);
+      setTimeout(() => showAlert(`Account created. You're signed in as ${accountName()}.`, 'success'), 50);
+    } catch (err) {
+      restore();
+      const errorEl = document.getElementById('signup-error');
+      if (err.code === 'account_exists') {
+        errorEl.innerHTML = `${escapeHtml(ACCOUNT_ERROR_COPY.account_exists)} <a href="#/signin${nextQuery}">Sign in instead</a>.`;
+        errorEl.hidden = false;
+        emailEl.focus();
+        return;
+      }
+      const focusEl = err.code === 'invalid_email' ? emailEl
+        : (err.code === 'weak_password' || err.code === 'invalid_password') ? passwordEl
+          : err.code === 'invalid_input' ? nameEl : null;
+      showFormError('signup-error', accountErrorMessage(err), focusEl);
+    }
+  });
+}
+
+function providerLabel(provider) {
+  if (provider === 'google') return 'Google';
+  if (provider === 'password') return 'Email and password';
+  return provider;
+}
+
+function renderAccountPage() {
+  const app = document.getElementById('app');
+  const acct = state.account?.account || {};
+  const providers = Array.isArray(acct.providers) ? acct.providers : [];
+  const hasPassword = providers.includes('password');
+  const emailLine = acct.email
+    ? `${escapeHtml(acct.email)}${acct.email_verified ? ' <span class="account-verified">Verified</span>' : ''}`
+    : '<span class="account-muted">No email on this account</span>';
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title">Your account</h2>
+      <dl class="account-facts">
+        <div><dt>Name</dt><dd>${escapeHtml(acct.display_name || '')}</dd></div>
+        <div><dt>Email</dt><dd>${emailLine}</dd></div>
+        <div><dt>Signs in with</dt><dd>${escapeHtml(providers.map(providerLabel).join(', ') || '—')}</dd></div>
+      </dl>
+      <div class="account-actions">
+        <button type="button" class="btn btn-secondary btn-block" id="account-signout">Sign out</button>
+        <button type="button" class="btn btn-secondary btn-block" id="account-signout-all" aria-expanded="false" aria-controls="account-signout-all-confirm">Sign out everywhere</button>
+      </div>
+      <div class="account-confirm" id="account-signout-all-confirm" hidden>
+        <p>This signs you out on every device, including this one. Meals saved to your account stay saved.</p>
+        <div class="account-confirm-actions">
+          <button type="button" class="btn btn-danger account-danger-btn" id="account-signout-all-confirm-btn">Sign out on all devices</button>
+          <button type="button" class="btn btn-secondary" id="account-signout-all-cancel">Cancel</button>
+        </div>
+      </div>
+      <p class="auth-form-error" id="account-error" role="alert" hidden></p>
+    </section>
+    ${hasPassword ? `
+    <section class="card auth-card" aria-labelledby="password-title">
+      <h2 class="auth-title auth-title-sm" id="password-title">Change password</h2>
+      <p class="card-desc">Other devices are signed out when your password changes. This one stays signed in.</p>
+      <form id="password-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="current-password">Current password</label>
+          ${passwordFieldHtml('current-password', 'current-password')}
+        </div>
+        <div class="form-group">
+          <label for="new-password">New password</label>
+          ${passwordFieldHtml('new-password', 'new-password', 'new-password-hint')}
+          <p class="field-hint" id="new-password-hint">At least 12 characters.</p>
+        </div>
+        <p class="auth-form-error" id="password-error" role="alert" hidden></p>
+        <p class="auth-form-success" id="password-success" role="status" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="password-submit">Change password</button>
+      </form>
+    </section>` : ''}`;
+  bindPasswordToggles(app);
+
+  document.getElementById('account-signout').addEventListener('click', async (e) => {
+    const restore = setPending(e.currentTarget, 'Signing out…');
+    try {
+      await apiCall('/api/auth/logout', 'POST', {});
+      setSignedOut();
+      window.location.hash = '#/';
+      setTimeout(() => showAlert('Signed out.', 'info'), 50);
+    } catch (err) {
+      restore();
+      showFormError('account-error', accountErrorMessage(err));
+    }
+  });
+
+  const allBtn = document.getElementById('account-signout-all');
+  const confirmBox = document.getElementById('account-signout-all-confirm');
+  allBtn.addEventListener('click', () => {
+    confirmBox.hidden = false;
+    allBtn.setAttribute('aria-expanded', 'true');
+    document.getElementById('account-signout-all-confirm-btn').focus();
+  });
+  document.getElementById('account-signout-all-cancel').addEventListener('click', () => {
+    confirmBox.hidden = true;
+    allBtn.setAttribute('aria-expanded', 'false');
+    allBtn.focus();
+  });
+  document.getElementById('account-signout-all-confirm-btn').addEventListener('click', async (e) => {
+    const restore = setPending(e.currentTarget, 'Signing out everywhere…');
+    try {
+      await apiCall('/api/auth/logout-all', 'POST', {});
+      setSignedOut();
+      window.location.hash = '#/';
+      setTimeout(() => showAlert('Signed out on every device.', 'info'), 50);
+    } catch (err) {
+      restore();
+      if (err.code === 'invalid_session') {
+        setSignedOut();
+        window.location.hash = '#/signin';
+        setTimeout(() => showAlert(ACCOUNT_ERROR_COPY.invalid_session, 'error'), 50);
+        return;
+      }
+      showFormError('account-error', accountErrorMessage(err));
+    }
+  });
+
+  document.getElementById('password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const currentEl = document.getElementById('current-password');
+    const newEl = document.getElementById('new-password');
+    showFormError('password-success', '');
+    if (!currentEl.value) return showFormError('password-error', 'Enter your current password.', currentEl);
+    if (Array.from(newEl.value.normalize('NFKC')).length < 12) return showFormError('password-error', ACCOUNT_ERROR_COPY.weak_password, newEl);
+    showFormError('password-error', '');
+    const restore = setPending(document.getElementById('password-submit'), 'Changing password…');
+    try {
+      await apiCall('/api/auth/password', 'POST', { current_password: currentEl.value, new_password: newEl.value });
+      restore();
+      currentEl.value = '';
+      newEl.value = '';
+      showFormError('password-success', 'Password changed. Other devices were signed out.');
+    } catch (err) {
+      restore();
+      if (err.code === 'invalid_session') {
+        setSignedOut();
+        window.location.hash = '#/signin';
+        setTimeout(() => showAlert(ACCOUNT_ERROR_COPY.invalid_session, 'error'), 50);
+        return;
+      }
+      const focusEl = err.code === 'invalid_credentials' ? currentEl : newEl;
+      const message = err.code === 'invalid_credentials' ? 'Your current password is incorrect.' : accountErrorMessage(err);
+      showFormError('password-error', message, focusEl);
+    }
+  });
+}
+
+function renderAccountSaveCard(snap) {
+  if (!isSignedIn() || snap.account_seat !== false) return '';
+  return `
+    <section class="card account-save-card" aria-labelledby="account-save-title">
+      <h3 class="account-save-title" id="account-save-title">Save this meal to your account</h3>
+      <p class="card-desc">You're in this meal as a guest on this browser. Save it to your account to open it after signing in on any device.</p>
+      <p class="auth-form-error" id="account-save-error" role="alert" hidden></p>
+      <button type="button" class="btn btn-primary" id="account-save-btn">Save to my account</button>
+    </section>`;
+}
+
+function bindAccountSaveCard() {
+  const btn = document.getElementById('account-save-btn');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    const mealId = state.mealId;
+    const restore = setPending(btn, 'Saving…');
+    try {
+      await apiCall(`/api/meals/${encodeURIComponent(mealId)}/associate-account`, 'POST', {});
+      document.querySelector('.account-save-card')?.remove();
+      showAlert('Saved to your account.', 'success');
+      await fetchSnapshot(true);
+    } catch (err) {
+      restore();
+      if (err.code === 'invalid_session') {
+        await refreshAccountSession();
+        if (!isSignedIn()) {
+          document.querySelector('.account-save-card')?.remove();
+          showAlert('Your sign-in expired. Sign in again to save this meal.', 'error');
+          return;
+        }
+      }
+      const message = err.code === 'membership_conflict'
+        ? 'This seat is already saved to a different account, or your account holds another seat in this meal.'
+        : accountErrorMessage(err);
+      showFormError('account-save-error', message);
+    }
+  });
+}
+
+function renderCredentialConflict(mealId) {
+  stopPolling();
+  clearAlerts();
+  state.mutationActive = false;
+  state.allocationConflictPending = false;
+  state.credentialConflict = true;
+  // Which seat this browser acts as is undecided until the person chooses.
+  state.snapshot = null;
+  state.currentUserId = null;
+  state.isOrganizer = false;
+  const headerStatus = document.getElementById('header-user-status');
+  if (headerStatus) headerStatus.innerHTML = '';
+  syncHeaderHeight();
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="conflict-title">
+      <h2 class="auth-title" id="conflict-title" tabindex="-1">Two seats for this meal</h2>
+      <p class="card-desc">This browser holds two different seats in <strong>${escapeHtml(mealId)}</strong>: one saved to your account (${escapeHtml(accountName())}) and one from a guest link. Choose the seat to use. Nothing in the meal changes.</p>
+      <div class="conflict-choices">
+        <div>
+          <button type="button" class="btn btn-primary btn-block" id="conflict-use-account">Use my account's seat</button>
+          <p class="field-hint">Removes the guest seat from this browser. You'd need a new invite to get it back.</p>
+        </div>
+        <div>
+          <button type="button" class="btn btn-secondary btn-block" id="conflict-use-guest">Use the guest seat and sign out</button>
+          <p class="field-hint">Your account stays as it is. Sign in again later to use its seat.</p>
+        </div>
+        <a href="#/" class="btn btn-secondary btn-block">Back to Home</a>
+      </div>
+      <p class="auth-form-error" id="conflict-error" role="alert" hidden></p>
+    </section>`;
+  document.getElementById('conflict-title').focus({ preventScroll: true });
+  document.getElementById('conflict-use-account').addEventListener('click', async (e) => {
+    const restore = setPending(e.currentTarget, 'Switching…');
+    try {
+      await apiCall('/api/session/clear', 'POST', {});
+      loadMeal(mealId);
+    } catch (err) {
+      restore();
+      showFormError('conflict-error', accountErrorMessage(err));
+    }
+  });
+  document.getElementById('conflict-use-guest').addEventListener('click', async (e) => {
+    const restore = setPending(e.currentTarget, 'Signing out…');
+    try {
+      await apiCall('/api/auth/logout', 'POST', {});
+      setSignedOut();
+      loadMeal(mealId);
+    } catch (err) {
+      restore();
+      showFormError('conflict-error', accountErrorMessage(err));
+    }
+  });
 }
 
 // --- Router ---
@@ -799,6 +1447,17 @@ function route() {
   clearJoinPolling();
   const path = window.location.pathname;
   const hash = window.location.hash;
+  renderHeaderAccount();
+
+  // 0a. Account screens (SPEC account-login-ui); only while accounts are enabled.
+  const { hashPath, params: hashParams } = parseHashRoute(hash);
+  if (accountsEnabled() && ACCOUNT_ROUTES.includes(hashPath)) {
+    if (path !== '/') {
+      window.history.replaceState(null, '', `/${hash}`);
+    }
+    renderAccountRoute(hashPath, hashParams);
+    return;
+  }
 
   // 0. If user explicitly requested home hash (#/ or #/welcome), prioritize home over path-based landing
   if (hash === '#/' || hash === '#/welcome') {
@@ -882,7 +1541,7 @@ window.addEventListener('hashchange', () => {
   syncHeaderHeight();
   route();
 });
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
   syncHeaderHeight();
   document.querySelectorAll('.brand-link, #nav-home-btn').forEach((link) => {
     link.addEventListener('click', (e) => {
@@ -894,6 +1553,13 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+  // The account cookie is SameSite=Strict, so it is not sent on the navigation back from
+  // Google; this same-origin read after load is what sees it.
+  await ensurePublicConfig();
+  if (accountsEnabled()) {
+    await refreshAccountSession();
+    consumePendingSignin();
+  }
   route();
 });
 window.addEventListener('beforeunload', () => {
@@ -941,7 +1607,7 @@ document.addEventListener('visibilitychange', () => {
     stopPolling();
     clearSimulationTimers();
     clearCheckoutDemoTimers();
-  } else if (state.mealId && !state.pollTimer) {
+  } else if (state.mealId && !state.pollTimer && !state.credentialConflict) {
     startPolling();
     for (const [id, value] of state.paymentSimulations) {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
@@ -1011,11 +1677,12 @@ function pollNotionExportStatus(onDone) {
 }
 
 async function fetchSnapshot(force = false) {
-  if (!state.mealId) return;
+  if (!state.mealId || state.credentialConflict) return;
   if (!force && state.mutationActive) return;
   const seq = ++state.pollSeq;
+  const requestMealId = state.mealId;
   try {
-    const snap = await apiCall(`/api/meals/${state.mealId}/snapshot`);
+    const snap = await apiCall(`/api/meals/${requestMealId}/snapshot`);
     if (seq >= state.pollSeq && snap?.ok) {
       const prevSnap = state.snapshot;
       const prevRev = prevSnap ? prevSnap.revision : -1;
@@ -1040,7 +1707,8 @@ async function fetchSnapshot(force = false) {
         || snap.current_participant_id !== prevUser
         || snap.is_organizer !== prevIsOrg
         || prevJrJson !== currJrJson
-        || prevInvJson !== currInvJson;
+        || prevInvJson !== currInvJson
+        || snap.account_seat !== prevSnap?.account_seat;
 
       if (force || hasChanged) {
         updateMealUI();
@@ -1066,6 +1734,11 @@ async function fetchSnapshot(force = false) {
     }
     return false;
   } catch (err) {
+    if (err.code === 'conflicting_credentials') {
+      // Only for the meal this request was about, and only if no newer read superseded it.
+      if (seq === state.pollSeq && requestMealId === state.mealId) renderCredentialConflict(requestMealId);
+      return false;
+    }
     if (seq === state.pollSeq) {
       if (err.status === 401) stopPolling();
       if (state.allocationConflictPending) {
@@ -1085,10 +1758,16 @@ function pollSnapshot() {
 // --- View 1: Welcome Screen ---
 async function handleLeaveRoom() {
   const mealId = state.mealId || 'the room';
-  try {
-    await apiCall('/api/session/clear', 'POST', {});
-  } catch (err) {
-    console.warn('Session clear error:', err);
+  // An account seat is not held by the guest cookie: clearing it would not remove access
+  // and could drop an unrelated guest seat for another meal.
+  const accountSeat = isSignedIn() && Boolean(state.mealId)
+    && state.snapshot?.meal_id === state.mealId && state.snapshot?.account_seat === true;
+  if (!accountSeat) {
+    try {
+      await apiCall('/api/session/clear', 'POST', {});
+    } catch (err) {
+      console.warn('Session clear error:', err);
+    }
   }
   stopPolling();
   resetSimulationView();
@@ -1119,7 +1798,9 @@ async function handleLeaveRoom() {
     window.location.hash = '#/';
   }
   setTimeout(() => {
-    showAlert(`You have left ${mealId} and exited your session. Session cookie cleared.`, 'info');
+    showAlert(accountSeat
+      ? `You left ${mealId}. It stays saved to your account.`
+      : `You have left ${mealId} and exited your session. Session cookie cleared.`, 'info');
   }, 50);
 }
 
@@ -1184,17 +1865,8 @@ async function renderWelcome() {
   if (headerStatus) headerStatus.innerHTML = '';
   syncHeaderHeight();
 
-  // Load public config
-  if (!state.publicConfig) {
-    try {
-      const cfg = await apiCall('/api/public-config');
-      if (cfg?.ok) {
-        state.publicConfig = cfg;
-      }
-    } catch {
-      state.publicConfig = { public_creation_enabled: false };
-    }
-  }
+  await ensurePublicConfig();
+  renderHeaderAccount();
 
   const isCreationEnabled = Boolean(state.publicConfig?.public_creation_enabled);
   const sitekey = state.publicConfig?.turnstile_sitekey;
@@ -1486,6 +2158,8 @@ async function renderInviteLanding(token) {
           </div>
         </div>
 
+        ${accountLandingHint(`#/invite/${token}`)}
+
         <button id="redeem-btn" class="btn btn-success btn-block" style="font-size: 1.05rem; margin-bottom: 10px;">
           Accept & Join Meal
         </button>
@@ -1577,6 +2251,8 @@ async function renderOrganizerClaimLanding(token) {
           </div>
         </div>
 
+        ${accountLandingHint(`#/claim/${token}`)}
+
         <button id="claim-org-btn" class="btn btn-success btn-block" style="font-size: 1.05rem; margin-bottom: 10px;">
           Activate Organizer Session
         </button>
@@ -1643,6 +2319,8 @@ async function renderGeneralJoinLanding(mealId, infoMessage = null) {
       </div>
 
       <div id="join-error-box" style="display: none; margin-bottom: 16px;"></div>
+
+      ${accountLandingHint(`#/join/${mealId}`)}
 
       <button id="submit-join-req-btn" class="btn btn-primary btn-block" style="font-size: 1.05rem; margin-bottom: 10px; min-height: 44px;">
         Request to Join
@@ -1873,6 +2551,9 @@ async function loadMeal(mealId) {
   state.expandedHybridItemIds.clear();
   state.activeMobileSheetItemId = null;
   state.selectedSplitDiners.clear();
+  state.snapshot = null;
+  state.credentialConflict = false;
+  renderHeaderAccount();
   const app = document.getElementById('app');
   app.innerHTML = `
     <div class="loading-state">
@@ -1914,7 +2595,12 @@ async function loadMeal(mealId) {
       }
     }
   } catch (err) {
+    if (err.code === 'conflicting_credentials') {
+      renderCredentialConflict(mealId);
+      return;
+    }
     if (err.status === 401) {
+      if (accountsEnabled() && state.account?.signed_in) refreshAccountSession();
       const recent = getRecentMeals().find(m => m.meal_id === mealId);
       const isKnownOrg = recent?.role === 'organizer';
       const desc = isKnownOrg
@@ -1925,6 +2611,7 @@ async function loadMeal(mealId) {
         <div class="card">
           <h2 class="card-title" style="color: var(--accent-rose)">Session Required</h2>
           <p class="card-desc">${desc}</p>
+          ${accountsEnabled() && !isSignedIn() ? `<a href="${escapeHtml(signinHref(`#/meal/${mealId}`))}" class="btn btn-primary btn-block" id="session-required-signin" style="margin-bottom: 10px;">Sign in to open this meal</a>` : ''}
           <a href="#/" class="btn btn-secondary btn-block">Back to Home</a>
           <button id="clear-invalid-session-btn" class="btn btn-secondary btn-block" style="margin-top: 10px;">Clear Active Session</button>
         </div>
@@ -2098,6 +2785,8 @@ function updateMealUI() {
     `;
   }
 
+  html += renderAccountSaveCard(snap);
+
   // Quick navigation for organizers
   if (state.isOrganizer) {
     html += `
@@ -2120,6 +2809,7 @@ function updateMealUI() {
     }
     app.innerHTML = html;
     bindEvents(snap);
+    bindAccountSaveCard();
     restoreFocus();
     syncAlertContainerPlacement();
     return;
@@ -2180,6 +2870,7 @@ function updateMealUI() {
 
   app.innerHTML = html;
   bindEvents(snap);
+  bindAccountSaveCard();
   restoreFocus();
   syncAlertContainerPlacement();
 }
@@ -2846,7 +3537,9 @@ async function executeSetItemAllocations(itemId, allocations, expectedItemRevisi
     await fetchSnapshot(true);
   } catch (err) {
     state.mutationActive = false;
-    if (err.status === 409 || err.code === 'item_revision_conflict' || err.code === 'financial_revision_conflict' || err.code === 'revision_conflict') {
+    if (err.code === 'conflicting_credentials') {
+      renderCredentialConflict(snap.meal_id);
+    } else if (err.status === 409 || err.code === 'item_revision_conflict' || err.code === 'financial_revision_conflict' || err.code === 'revision_conflict') {
       state.allocationConflictPending = true;
       showAlert('⚠️ Allocation Conflict: Another diner or organizer modified this item or receipt. Refreshing latest state…', 'conflict');
       await fetchSnapshot(true);
@@ -7836,6 +8529,10 @@ function bindEvents(snap) {
 // --- Error & Conflict Handling ---
 function handleApiError(err, itemId = null) {
   state.mutationActive = false;
+  if (err.code === 'conflicting_credentials' && state.mealId) {
+    renderCredentialConflict(state.mealId);
+    return;
+  }
   if (err.status === 409 || err.code === 'item_revision_conflict' || err.code === 'financial_revision_conflict' || err.code === 'revision_conflict') {
     showAlert('⚠️ Stale Claim Conflict: Another diner updated quantities. Refreshing latest data...', 'conflict');
     if (itemId) {

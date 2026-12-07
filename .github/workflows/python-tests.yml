@@ -55,6 +55,8 @@ jobs:
         run: node tools/verify_checkout_demo_observed.mjs
       - name: Experimental checkout demo (multi-diner observed) browser regression
         run: node tools/verify_checkout_demo_observed_multi.mjs
+      - name: Account sign-in and sign-up UI browser regression
+        run: node tools/verify_account_login_flow.mjs
 
   docker-smoke:
     runs-on: ubuntu-24.04

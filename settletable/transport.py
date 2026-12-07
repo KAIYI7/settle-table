@@ -190,6 +190,8 @@ _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
     r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-simulation|checkout-demo|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
     r'|receipt/photo/share|export/notion|export/notion/public-url)')
+_CLEAR_GUEST_COOKIE = ('settletable_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0; '
+                       'Expires=Thu, 01 Jan 1970 00:00:00 GMT')
 _ASSOCIATE_ROUTE = re.compile(r'/api/meals/([A-Za-z0-9_-]+)/associate-account')
 STATIC_DIR = Path(__file__).parent / 'static'
 STATIC_FILES = {
@@ -783,14 +785,14 @@ class SettleTableApp:
                     raise TransportError('invalid_invitation', 400)
             session_ttl = self._get_session_ttl()
             session_grant = authority.redeem_invitation(token, meal_id, session_ttl=session_ttl)
-            headers = self._default_headers()
-            headers.append(('Set-Cookie', f'settletable_session={session_grant.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
             out = {
                 'ok': True,
                 'meal_id': meal_id,
                 'participant_id': session_grant.participant_id,
             }
             out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
+            headers = self._default_headers()
+            headers.append(self._guest_cookie(session_grant.credential, session_ttl, out.get('account_linked') is True))
             return 200, headers, serialize_json(out)
 
         # Create Join Request POST /api/meals/{meal_id}/join-requests
@@ -845,8 +847,6 @@ class SettleTableApp:
                 raise TransportError('invalid_input', 400)
             session_ttl = self._get_session_ttl()
             session_grant = authority.claim_join_request(meal_id, request_id, claim_token, session_ttl=session_ttl)
-            headers = self._default_headers()
-            headers.append(('Set-Cookie', f'settletable_session={session_grant.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
             out = {
                 'ok': True,
                 'meal_id': meal_id,
@@ -854,6 +854,8 @@ class SettleTableApp:
                 'status': 'claimed',
             }
             out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
+            headers = self._default_headers()
+            headers.append(self._guest_cookie(session_grant.credential, session_ttl, out.get('account_linked') is True))
             return 200, headers, serialize_json(out)
 
         # Claim Organizer Session:
@@ -871,8 +873,6 @@ class SettleTableApp:
                     raise TransportError('invalid_organizer_claim', 400)
             session_ttl = self._get_session_ttl()
             session_grant = authority.claim_organizer_session(token, meal_id, session_ttl=session_ttl)
-            headers = self._default_headers()
-            headers.append(('Set-Cookie', f'settletable_session={session_grant.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
             out = {
                 'ok': True,
                 'meal_id': meal_id,
@@ -882,6 +882,8 @@ class SettleTableApp:
             # Claiming re-keys the organizer seat, which evicts any account bound to it
             # (Phase 1 I6); a signed-in claimer is re-bound here.
             out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
+            headers = self._default_headers()
+            headers.append(self._guest_cookie(session_grant.credential, session_ttl, out.get('account_linked') is True))
             return 200, headers, serialize_json(out)
 
         # Public Self-Service Meal Creation POST /api/meals/public-create
@@ -902,7 +904,11 @@ class SettleTableApp:
                     session_ttl = self._get_session_ttl()
                     org_cred = cached_res.get('sessions', [{}])[0].get('credential')
                     if org_cred:
-                        headers.append(('Set-Cookie', f'settletable_session={org_cred}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
+                        # Clear only when this request's own account holds the seat; a replay from
+                        # a signed-out or different browser gets the guest cookie as before.
+                        linked = (cached_res.get('account_linked') is True and account_cred is not None
+                                  and self._seat(authority, account_cred, cached_res.get('meal_id')) is not None)
+                        headers.append(self._guest_cookie(org_cred, session_ttl, linked))
                     return 201, headers, serialize_json(cached_res)
                 elif status == 'in_progress':
                     raise TransportError('creation_in_progress', 409)
@@ -985,7 +991,7 @@ class SettleTableApp:
             # 9. Format Response & Set-Cookie
             organizer_session = next(s for s, p in zip(b_res.sessions, parts) if p.organizer)
             headers = self._default_headers()
-            headers.append(('Set-Cookie', f'settletable_session={organizer_session.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
+            headers.append(self._guest_cookie(organizer_session.credential, session_ttl, creator_account is not None))
             out = {
                 'ok': True,
                 'meal_id': b_res.meal_id,
@@ -1040,7 +1046,7 @@ class SettleTableApp:
             b_res = authority.bootstrap(meal_id, tuple(parts), session_ttl=session_ttl, account=creator_account)
             organizer_session = next(s for s, p in zip(b_res.sessions, parts) if p.organizer)
             headers = self._default_headers()
-            headers.append(('Set-Cookie', f'settletable_session={organizer_session.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
+            headers.append(self._guest_cookie(organizer_session.credential, session_ttl, creator_account is not None))
             # Defense against credential exposure: Never return all participant credentials
             # to an untrusted client. Only the provisioned organizer session is returned.
             # Diners must join via explicit invitations (issue_invitation -> redeem_invitation).
@@ -1073,6 +1079,10 @@ class SettleTableApp:
             out['current_participant_id'] = part_id
             out['is_organizer'] = is_org
             out['payment_simulation_enabled'] = self.simulation_config is not None
+            if account_cred is not None:
+                # Only when an account cookie took part in resolution: did this request act
+                # through the account's seat (True) or the guest cookie (False)?
+                out['account_seat'] = active_cred is account_cred
             # A static, organizer-only flag. Demo status is never read on this 3 s path.
             out['checkout_demo_enabled'] = self.checkout_demo_config is not None and bool(is_org)
             if self.checkout_demo_config is not None and self.checkout_demo_config.observed and is_org:
@@ -1857,10 +1867,23 @@ class SettleTableApp:
         return account_cred
 
     @staticmethod
+    def _guest_cookie(credential, session_ttl, linked_to_account):
+        """Set-Cookie for a newly issued guest seat (SPEC account-login-ui §7).
+
+        When the seat was just linked to the signed-in account, the guest cookie is cleared
+        instead: a redundant copy would keep the meal open on this browser after the person
+        signs out of the account. The credential itself is unchanged and still valid."""
+        if linked_to_account:
+            return ('Set-Cookie', _CLEAR_GUEST_COOKIE)
+        return ('Set-Cookie', f'settletable_session={credential}; HttpOnly; Secure; SameSite=Strict; '
+                              f'Path=/; Max-Age={session_ttl}')
+
+    @staticmethod
     def _link_new_seat(authority, account_cred, guest_credential, meal_id):
         """Bind a just-issued guest seat to the signed-in account (SPEC §7).
 
-        A failed link never undoes the redemption: the guest session stays the fallback.
+        A failed link never undoes the redemption: the guest cookie is then kept as the
+        fallback (on success the caller clears it, see _guest_cookie).
         Requests without an account cookie get no extra fields."""
         if account_cred is None:
             return {}

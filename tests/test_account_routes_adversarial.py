@@ -222,13 +222,15 @@ class LinkingAttackTests(AccountRouteCase):
 
     def test_seat_held_by_another_account(self):
         first = self.browser()
-        first.register(email='first@example.com')
         token = self.invite(self.organizer, 'D1', meal_id='m2')
         self.redeem(first, token, meal_id='m2')
+        first.register(email='first@example.com')
+        copied = first.guest
+        self.assertEqual(first.post('/api/meals/m2/associate-account').status, 200)
         # A copy of first's guest cookie in a second account's browser cannot take the seat.
         thief = self.browser()
         thief.register(email='thief@example.com')
-        stolen = thief.post('/api/meals/m2/associate-account', cookies={'settletable_session': first.guest})
+        stolen = thief.post('/api/meals/m2/associate-account', cookies={'settletable_session': copied})
         self.assertEqual((stolen.status, stolen.error), (409, 'membership_conflict'))
 
     def test_bearer_cannot_associate_with_account_cookie(self):
@@ -284,7 +286,8 @@ class AccountOnlyRouteSweepTests(AccountRouteCase):
         self.bootstrap(organizer)
         diner = self.browser()
         self.redeem(diner, self.invite(organizer, 'D1'))
-        organizer.jar.pop('settletable_session')
+        # A signed-in bootstrap links the seat and leaves no guest cookie behind.
+        self.assertIsNone(organizer.guest)
         routes = (
             ('GET', '/api/meals/m1/snapshot', None),
             ('POST', '/api/meals/m1/invitations', {'participant_id': 'D2', 'invite_ttl': 600}),

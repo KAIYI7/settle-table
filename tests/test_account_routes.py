@@ -212,12 +212,15 @@ class ResolutionTests(AccountRouteCase):
 
     def setUp(self):
         super().setUp()
+        # Each browser holds an account seat plus an agreeing guest cookie for the same seat.
         self.organizer = self.browser()
-        self.organizer.register(email='olivia@example.com', name='Olivia')
         self.bootstrap(self.organizer)
+        self.organizer.register(email='olivia@example.com', name='Olivia')
+        self.link_keeping_guest(self.organizer)
         self.diner = self.browser()
-        self.diner.register(email='dan@example.com', name='Dan')
         self.redeem(self.diner, self.invite(self.organizer, 'D1'))
+        self.diner.register(email='dan@example.com', name='Dan')
+        self.link_keeping_guest(self.diner)
 
     def acts_as(self, browser, **kw):
         response = self.snapshot(browser, **kw)
@@ -378,6 +381,98 @@ class LinkingTests(AccountRouteCase):
         self.assertEqual((snap.status, snap.json['is_organizer']), (200, True))
 
 
+
+class SignOutEndsLinkedSeatsTests(AccountRouteCase):
+    """Review M1 (account-login-ui): a seat linked to the account leaves no guest cookie behind,
+    so signing out of the account ends access on a shared browser."""
+
+    def setUp(self):
+        super().setUp()
+        self.organizer = self.browser()
+        self.bootstrap(self.organizer)
+
+    def assert_cleared_and_signout_ends_access(self, browser, response, meal_id='m1'):
+        self.assertIs(response.json['account_linked'], True)
+        self.assertIn('Max-Age=0', response.set_cookies['settletable_session'])
+        self.assertIsNone(browser.guest)
+        self.assertEqual(self.snapshot(browser, meal_id=meal_id).status, 200)
+        self.assertEqual(browser.post('/api/auth/logout').status, 200)
+        self.assertEqual(self.snapshot(browser, meal_id=meal_id).status, 401)
+
+    def test_signed_in_redeem(self):
+        diner = self.browser()
+        diner.register(email='dan@example.com', name='Dan')
+        self.assert_cleared_and_signout_ends_access(diner, self.redeem(diner, self.invite(self.organizer, 'D1')))
+
+    def test_signed_in_join_request_claim(self):
+        joiner = self.browser()
+        joiner.register(email='jo@example.com', name='Jo')
+        created = joiner.post('/api/meals/m1/join-requests', {'display_name': 'Diner D2'})
+        request_id, claim_token = created.json['request_id'], created.json['claim_token']
+        self.organizer.post(f'/api/meals/m1/join-requests/{request_id}/review', {'action': 'approve'})
+        claimed = joiner.post(f'/api/meals/m1/join-requests/{request_id}/claim', {'claim_token': claim_token})
+        self.assertEqual(claimed.status, 200, claimed.json)
+        self.assert_cleared_and_signout_ends_access(joiner, claimed)
+
+    def test_signed_in_organizer_claim(self):
+        issued = self.organizer.post('/api/meals/m1/organizer-claims', {'claim_ttl': 600})
+        claimer = self.browser()
+        claimer.register(email='olivia@example.com', name='Olivia')
+        claimed = claimer.post('/api/meals/m1/organizer-claims/claim', {'claim_token': issued.json['token']})
+        self.assertEqual(claimed.status, 200, claimed.json)
+        self.assert_cleared_and_signout_ends_access(claimer, claimed)
+
+    def test_signed_in_bootstrap(self):
+        creator = self.browser()
+        creator.register(email='cy@example.com', name='Cy')
+        self.assert_cleared_and_signout_ends_access(creator, self.bootstrap(creator, meal_id='m2'), meal_id='m2')
+
+    def test_signed_in_public_creation_and_replay(self):
+        app = self.make_app(public_gate=public_gate(self.clock))
+        b = self.browser(app)
+        b.register(email='pub@example.com', name='Pub')
+        body = {'meal_title': 'Team lunch', 'organizer_name': 'Pub', 'diners': ['Ann'], 'idempotency_key': 'idem-1'}
+        first = b.post('/api/meals/public-create', body)
+        self.assertEqual(first.status, 201, first.json)
+        replay = b.post('/api/meals/public-create', body)
+        self.assertEqual((replay.status, replay.json['meal_id']), (201, first.json['meal_id']))
+        self.assertIn('Max-Age=0', replay.set_cookies['settletable_session'])
+        # A replay from a browser whose account does not hold the seat still gets the guest cookie.
+        other = self.browser(app)
+        other_replay = other.post('/api/meals/public-create', body)
+        self.assertEqual(other_replay.status, 201)
+        self.assertIsNotNone(other.guest)
+        self.assertEqual(self.snapshot(other, meal_id=first.json['meal_id']).status, 200)
+        self.assert_cleared_and_signout_ends_access(b, first, meal_id=first.json['meal_id'])
+
+    def test_guest_and_failed_link_keep_the_cookie(self):
+        guest = self.browser()
+        response = self.redeem(guest, self.invite(self.organizer, 'D1'))
+        self.assertNotIn('account_linked', response.json)
+        self.assertIsNotNone(guest.guest)
+        signed_in = self.browser()
+        signed_in.register(email='dan@example.com', name='Dan')
+        self.redeem(signed_in, self.invite(self.organizer, 'D2'))
+        # A second seat in the same meal cannot join the account, so the guest cookie stays.
+        organizer3 = self.browser()
+        self.bootstrap(organizer3, meal_id='m3', diners=('D1', 'D2', 'D3'))
+        self.redeem(signed_in, self.invite(organizer3, 'D1', meal_id='m3'), meal_id='m3')
+        failed = self.redeem(signed_in, self.invite(organizer3, 'D2', meal_id='m3'), meal_id='m3')
+        self.assertIs(failed.json['account_linked'], False)
+        self.assertNotIn('Max-Age=0', failed.set_cookies['settletable_session'])
+        self.assertIsNotNone(signed_in.guest)
+
+    def test_revoked_account_cookie_still_reports_account_seat_false(self):
+        diner = self.browser()
+        self.redeem(diner, self.invite(self.organizer, 'D1'))
+        diner.register(email='dan@example.com', name='Dan')
+        token = diner.account
+        diner.post('/api/auth/logout')
+        snap = self.snapshot(diner, cookies={accounts.ACCOUNT_COOKIE: token})
+        self.assertEqual(snap.status, 200)
+        self.assertIs(snap.json['account_seat'], False)
+
+
 class GoogleFlowTests(AccountRouteCase):
     def test_start_redirect_and_pkce(self):
         b = self.browser()
@@ -434,3 +529,44 @@ class GoogleFlowTests(AccountRouteCase):
         self.assertEqual(response.location, '/#/signin?error=google_unavailable')
         self.assertIs(b.get('/api/public-config').json['google_signin_enabled'], False)
         self.assertIs(b.get('/api/auth/session').json['google_enabled'], False)
+
+
+class SnapshotSeatSourceTests(AccountRouteCase):
+    """SPEC account-login-ui §7: the snapshot says which credential it acted through."""
+
+    def setUp(self):
+        super().setUp()
+        self.organizer = self.browser()
+        self.bootstrap(self.organizer)
+
+    def test_account_seat_true_and_false(self):
+        diner = self.browser()
+        self.redeem(diner, self.invite(self.organizer, 'D1'))
+        diner.register(email='dan@example.com', name='Dan')
+        before = self.snapshot(diner).json
+        self.assertIs(before['account_seat'], False)
+        self.assertEqual(diner.post('/api/meals/m1/associate-account').status, 200)
+        after = self.snapshot(diner).json
+        self.assertIs(after['account_seat'], True)
+        self.assertEqual(after['current_participant_id'], 'D1')
+
+    def test_absent_without_account_cookie_or_for_bearer(self):
+        diner = self.browser()
+        self.redeem(diner, self.invite(self.organizer, 'D1'))
+        self.assertNotIn('account_seat', self.snapshot(diner).json)
+        signed_in = self.browser()
+        signed_in.register(email='sam@example.com', name='Sam')
+        bearer = self.snapshot(signed_in, headers={'HTTP_AUTHORIZATION': f'Bearer {diner.guest}'})
+        self.assertEqual(bearer.status, 200)
+        self.assertNotIn('account_seat', bearer.json)
+
+    def test_absent_with_accounts_off(self):
+        enabled = self.browser()
+        enabled.register()
+        token = enabled.account
+        app = self.make_app(account_config=None)
+        organizer = self.browser(app)
+        self.bootstrap(organizer, meal_id='m2')
+        response = self.snapshot(organizer, meal_id='m2', cookies={accounts.ACCOUNT_COOKIE: token})
+        self.assertEqual(response.status, 200)
+        self.assertNotIn('account_seat', response.json)

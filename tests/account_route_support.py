@@ -12,6 +12,7 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 
 from settletable import accounts
+from settletable.authority import AccountCredential
 from settletable.identity import ScryptHasher
 from settletable.public_creation import PublicCreationConfig, PublicCreationGate
 from settletable.transport import SettleTableApp
@@ -226,6 +227,13 @@ class AccountRouteCase(unittest.TestCase):
 
     def redeem(self, browser, token, meal_id='m1'):
         return browser.post(f'/api/meals/{meal_id}/invitations/redeem', {'invitation_token': token})
+
+    def link_keeping_guest(self, browser, meal_id='m1'):
+        """Link the browser's guest seat to its account while keeping the guest cookie.
+
+        The HTTP routes never leave both (SPEC account-login-ui §7); this builds the
+        agreeing-cookies state directly so resolution rules stay covered."""
+        self.app.get_authority().bind_meal_membership(AccountCredential(browser.account), browser.guest, meal_id)
 
     def snapshot(self, browser, meal_id='m1', **kw):
         return browser.get(f'/api/meals/{meal_id}/snapshot', **kw)
