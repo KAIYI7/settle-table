@@ -1282,10 +1282,11 @@ class Authority:
                 self._db.execute('ALTER TABLE account_passwords ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
             except sqlite3.OperationalError:
                 pass
-            try:
+            # Unlike the older columns above, only "already there" is ignored: a locked
+            # database must fail startup, not leave sign-in writing a missing column.
+            columns = {row[1] for row in self._db.execute('PRAGMA table_info(account_sessions)')}
+            if 'device_label' not in columns:
                 self._db.execute('ALTER TABLE account_sessions ADD COLUMN device_label TEXT')
-            except sqlite3.OperationalError:
-                pass
         except sqlite3.Error:
             self.close()
             raise AuthorityError('storage_error') from None
@@ -4052,8 +4053,8 @@ class Authority:
             account_id = self._account_for_session(verifier)
             return self._db.execute('''SELECT verifier, device_label, created_at, last_active_at, expires_at
                 FROM account_sessions WHERE account_id=? AND revoked=0 AND expires_at>?
-                ORDER BY last_active_at DESC, created_at DESC LIMIT ?''',
-                (account_id, self._now(), _ACCOUNT_SESSION_CAP)).fetchall()
+                ORDER BY verifier=? DESC, last_active_at DESC, created_at DESC LIMIT ?''',
+                (account_id, self._now(), verifier.digest, _ACCOUNT_SESSION_CAP)).fetchall()
 
         rows = self._run_read(read)
         sessions = [AccountSessionInfo(row[0] == verifier.digest,
@@ -4068,8 +4069,10 @@ class Authority:
 
         def body():
             account_id = self._account_for_session(verifier)
+            # Only live sessions count: an expired row is no signed-in device (review of PR #76).
             revoked = self._db.execute('''UPDATE account_sessions SET revoked=1
-                WHERE account_id=? AND revoked=0 AND verifier!=?''', (account_id, verifier.digest)).rowcount
+                WHERE account_id=? AND revoked=0 AND expires_at>? AND verifier!=?''',
+                (account_id, self._now(), verifier.digest)).rowcount
             if revoked:
                 self._audit('signed_out_other_devices', account_id)
             return revoked

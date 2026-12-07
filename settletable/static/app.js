@@ -1350,10 +1350,14 @@ function renderAccountPage() {
 // --- Signed-in devices (SPEC account-phase4 §5.3) ---
 let devicesTicket = 0;
 
+function devicesMounted() {
+  return parseHashRoute(window.location.hash).hashPath === '#/account'
+    && !!document.getElementById('account-devices');
+}
+
 /** A device-list load is stale once another started or the person left the account page. */
 function devicesStale(ticket) {
-  return ticket !== devicesTicket || parseHashRoute(window.location.hash).hashPath !== '#/account'
-    || !document.getElementById('account-devices');
+  return ticket !== devicesTicket || !devicesMounted();
 }
 
 /** Activity is stored at most every 5 minutes, so anything within 10 reads as "now". */
@@ -1385,13 +1389,19 @@ function devicesSignedOut() {
   setTimeout(() => showAlert(ACCOUNT_ERROR_COPY.invalid_session, 'error'), 50);
 }
 
-async function loadAccountDevices(message = '') {
+/**
+ * Load the device list. ``message`` is a result line shown under the list (``tone``
+ * 'error' for a failed sign-out); ``focus`` moves focus to the new content, for a
+ * retry whose button disappears.
+ */
+async function loadAccountDevices({ message = '', tone = 'success', focus = false } = {}) {
   const box = document.getElementById('account-devices');
   if (!box) return;
   const ticket = ++devicesTicket;
   box.setAttribute('aria-busy', 'true');
   if (!message) {
-    box.innerHTML = '<p class="device-loading" role="status">Loading devices…</p>';
+    box.innerHTML = '<p class="device-loading" role="status" tabindex="-1">Loading devices…</p>';
+    if (focus) box.firstElementChild.focus({ preventScroll: true });
   }
   let data;
   try {
@@ -1403,35 +1413,48 @@ async function loadAccountDevices(message = '') {
     box.innerHTML = `
       <p class="auth-form-error" role="alert">${escapeHtml(accountErrorMessage(err))}</p>
       <button type="button" class="btn btn-secondary btn-block" id="account-devices-retry">Try again</button>`;
-    document.getElementById('account-devices-retry').addEventListener('click', () => loadAccountDevices());
+    const retry = document.getElementById('account-devices-retry');
+    retry.addEventListener('click', () => loadAccountDevices({ focus: true }));
+    if (focus || message) retry.focus({ preventScroll: true });
     return;
   }
   if (devicesStale(ticket)) return;
   box.removeAttribute('aria-busy');
   const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
   const others = sessions.filter(s => !s.current).length;
+  const status = message
+    ? (tone === 'error'
+      ? `<p class="auth-form-error" id="account-devices-status" role="alert" tabindex="-1">${escapeHtml(message)}</p>`
+      : `<p class="auth-form-success" id="account-devices-status" role="status" tabindex="-1">${escapeHtml(message)}</p>`)
+    : '';
   box.innerHTML = `
-    <ul class="device-list">${sessions.map(deviceRowHtml).join('')}</ul>
-    ${message ? `<p class="auth-form-success" id="account-devices-status" role="status" tabindex="-1">${escapeHtml(message)}</p>` : ''}
+    <ul class="device-list" id="account-device-list" aria-label="Signed-in devices" tabindex="-1">${sessions.map(deviceRowHtml).join('')}</ul>
+    ${status}
     ${others
       ? '<button type="button" class="btn btn-secondary btn-block" id="account-signout-others">Sign out other devices</button>'
       : '<p class="field-hint device-alone">Only this device is signed in.</p>'}`;
   if (message) document.getElementById('account-devices-status').focus({ preventScroll: true });
+  else if (focus) document.getElementById('account-device-list').focus({ preventScroll: true });
   document.getElementById('account-signout-others')?.addEventListener('click', async (e) => {
     const restore = setPending(e.currentTarget, 'Signing out other devices…');
     let result;
     try {
       result = await apiCall('/api/auth/logout-others', 'POST', {});
     } catch (err) {
-      if (devicesStale(ticket)) return;
-      restore();
+      // Even a failed or uncertain sign-out may have signed devices out, so a card that is
+      // still on screen always reloads the list to show what is true now.
+      if (!devicesMounted()) return;
       if (err.code === 'invalid_session') return devicesSignedOut();
-      showFormError('account-error', accountErrorMessage(err));
+      restore();
+      const message = err.code === 'commit_uncertain'
+        ? "We couldn't confirm the sign-out finished. The list shows which devices are still signed in."
+        : accountErrorMessage(err);
+      loadAccountDevices({ message, tone: 'error' });
       return;
     }
-    if (devicesStale(ticket)) return;
+    if (!devicesMounted()) return;
     const n = Number(result?.revoked) || 0;
-    loadAccountDevices(n === 1 ? 'Signed out 1 other device.' : `Signed out ${n} other devices.`);
+    loadAccountDevices({ message: n === 1 ? 'Signed out 1 other device.' : `Signed out ${n} other devices.` });
   });
 }
 

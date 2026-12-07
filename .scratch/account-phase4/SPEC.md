@@ -131,7 +131,7 @@ The plan is computed by one function used by both the dry run and the write (`pl
 | `GET /api/auth/sessions` | — | `200 {ok, sessions:[{current, device, created_at, last_active_at, expires_at}]}` |
 | `POST /api/auth/logout-others` | `{}` | `200 {ok, revoked: <count>}`; the current session stays signed in |
 
-- Both: no account cookie, a dead, revoked, expired or suspended session, or a bearer header → `401 invalid_session` (the cookie is cleared when one was sent). Accounts off → `404`.
+- Both: no account cookie, a dead, revoked, expired or suspended session, or a bearer header → `401 invalid_session` (a dead account cookie is cleared; with a bearer header the cookie is not read, so it is left as it is, as for `logout-all`). Accounts off → `404`.
 - POST keeps the existing CSRF rules and the strict empty-object body.
 - `sessions` lists only live sessions of the caller's account (`revoked = 0`, not expired), at most 20 (the per-account cap), the current one first, then by `last_active_at` descending.
 - **D1 — no secrets.** Entries carry no verifier, token, hash, session id or account id. There is no per-session revoke handle, so no identifier is needed.

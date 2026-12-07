@@ -101,6 +101,37 @@ class SessionListTests(AccountTestCase):
         self.assertCode('invalid_session', self.authority.list_account_sessions, token)
         self.assertCode('invalid_session', self.authority.list_account_sessions, AccountCredential('x' * 43))
 
+    # Review of PR #76: the current session is never cut off by the list limit.
+    def test_current_session_survives_the_list_limit(self):
+        token = AccountCredential(self.register(device_label='Chrome on Windows').token)
+        with self.db() as db:
+            account_id, expires = db.execute('SELECT account_id, expires_at FROM account_sessions').fetchone()
+            for index in range(25):  # more than the cap, all more recently active than this device
+                db.execute('''INSERT INTO account_sessions (verifier, account_id, created_at, last_active_at,
+                    expires_at, revoked) VALUES (?, ?, ?, ?, ?, 0)''',
+                    (bytes([index]) * 32, account_id, self.now, self.now + 100 + index, expires))
+            db.commit()
+        listed = self.authority.list_account_sessions(token)
+        self.assertEqual(len(listed), 20)
+        self.assertEqual((listed[0].current, listed[0].device), (True, 'Chrome on Windows'))
+        self.assertEqual(sum(s.current for s in listed), 1)
+
+    # Review of PR #76: a database from before this change gains the column once.
+    def test_database_without_device_column_is_migrated(self):
+        self.register()
+        self.authority.close()
+        with self.db() as db:
+            db.execute('ALTER TABLE account_sessions DROP COLUMN device_label')
+            db.commit()
+        for _ in range(2):
+            self.authority = self.open()
+            token = AccountCredential(self.authority.sign_in_with_password(
+                'alice@example.com', PASSWORD, device_label='Firefox on Linux').token)
+            self.authority.close()
+        self.authority = self.open()
+        devices = [s.device for s in self.authority.list_account_sessions(token)]
+        self.assertEqual(devices, ['Firefox on Linux', None, 'Firefox on Linux'])
+
 
 class SignOutOthersTests(AccountTestCase):
     def test_keeps_current_and_revokes_the_rest(self):
@@ -138,6 +169,43 @@ class SignOutOthersTests(AccountTestCase):
         self.addCleanup(failing.close)
         self.assertCode('storage_error', failing.revoke_other_account_sessions, here)
         self.authority.authenticate_account(other)
+
+    def test_failure_after_commit_is_uncertain_but_applied(self):
+        here = AccountCredential(self.register().token)
+        other = AccountCredential(self.authority.sign_in_with_password('alice@example.com', PASSWORD).token)
+
+        def hook(stage):
+            if stage == 'after_commit':
+                raise OSError('injected')
+
+        failing = Authority(self.path, clock=lambda: self.now, password_hasher=FAST, failure_hook=hook)
+        self.addCleanup(failing.close)
+        self.assertCode('commit_uncertain', failing.revoke_other_account_sessions, here)
+        self.authority.authenticate_account(here)
+        self.assertCode('invalid_session', self.authority.authenticate_account, other)
+        with self.db() as db:
+            rows = db.execute("SELECT COUNT(*) FROM account_audit_events "
+                              "WHERE event='signed_out_other_devices'").fetchone()[0]
+        self.assertEqual(rows, 1)
+
+    # Review of PR #76: expired sessions are not signed-in devices, so they are not counted.
+    def test_expired_sessions_are_not_counted_or_audited(self):
+        here = AccountCredential(self.register().token)
+        for _ in range(2):
+            self.authority.sign_in_with_password('alice@example.com', PASSWORD, session_ttl=300)
+        self.now += 301  # both short sessions have expired but are still stored
+        self.assertEqual(len(self.authority.list_account_sessions(here)), 1)
+        self.assertEqual(self.authority.revoke_other_account_sessions(here), 0)
+        live = AccountCredential(self.authority.sign_in_with_password('alice@example.com', PASSWORD).token)
+        for _ in range(2):
+            self.authority.sign_in_with_password('alice@example.com', PASSWORD, session_ttl=300)
+        self.now += 301
+        self.assertEqual(self.authority.revoke_other_account_sessions(here), 1)
+        self.assertCode('invalid_session', self.authority.authenticate_account, live)
+        with self.db() as db:
+            rows = db.execute("SELECT COUNT(*) FROM account_audit_events "
+                              "WHERE event='signed_out_other_devices'").fetchone()[0]
+        self.assertEqual(rows, 1)  # only the call that ended a live session is recorded
 
     # D3 under concurrency: two devices press the button at the same moment.
     def test_two_devices_racing_leave_exactly_one(self):

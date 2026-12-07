@@ -314,6 +314,7 @@ async function screenshot(page, name) {
   const outDir = process.env.SETTLETABLE_SCREENSHOT_DIR;
   if (!outDir) return;
   const shot = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  await fs.promises.mkdir(outDir, { recursive: true });
   await fs.promises.writeFile(join(outDir, `${name}.png`), Buffer.from(shot.data, 'base64'));
 }
 
@@ -432,6 +433,12 @@ async function main() {
     assert(await C.ev("!document.getElementById('account-signout-others') && !!document.querySelector('.device-alone')"), 'nothing left to sign out');
     assert(await C.ev("document.activeElement.id === 'account-devices-status'"), 'focus moves to the result');
     await screenshot(chromeC.page, 'account-devices-after-390');
+    // The laptop still believes it is signed in; reopening its account page loads the
+    // device list with the dead session and is sent to sign-in with an explanation.
+    assert(await B.ev("location.hash === '#/account'"), `laptop still on its account page: ${await B.ev('location.hash')}`);
+    await B.ev("location.hash = '#/account?reload=1'; true");
+    await B.wait("location.hash.startsWith('#/signin') && !!document.getElementById('signin-form')"
+      + " && /Sign in again/.test(document.querySelector('#alert-container .alert-message')?.textContent || '')");
     await B.load(`${O}/#/my-meals`, "document.getElementById('signin-form')");
     assert(await B.ev(`location.hash.startsWith('#/signin')`), `laptop sent to sign-in: ${await B.ev('location.hash')}`);
     const laptopApi = await B.ev(`Promise.all([__get('/api/my-meals'), __get('/api/meals/${MEAL_ONE}/snapshot')]).then((r) => r.map((x) => x.status).join())`);

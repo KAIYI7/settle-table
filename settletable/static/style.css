@@ -3792,7 +3792,9 @@ input[type=number].ocr-edit-item-qty:focus {
   margin-top: 0;
 }
 
-#account-devices-status:focus {
+#account-devices-status:focus,
+#account-device-list:focus,
+.device-loading:focus {
   outline: none;
 }
 
