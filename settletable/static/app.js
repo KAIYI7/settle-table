@@ -790,7 +790,8 @@ async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {})
 // --- Accounts (SPEC account-login-ui) ---
 // Everything here is inert unless /api/public-config reports accounts_enabled.
 const SIGNIN_NEXT_KEY = 'settletable_signin_next';
-const SAFE_NEXT_RE = /^#\/(?:|meal\/[A-Za-z0-9_-]+|invite\/[A-Za-z0-9_-]+|claim\/[A-Za-z0-9_-]+|join\/[A-Za-z0-9_-]+)$/;
+const SAFE_NEXT_RE = /^#\/(?:|my-meals|meal\/[A-Za-z0-9_-]+|invite\/[A-Za-z0-9_-]+|claim\/[A-Za-z0-9_-]+|join\/[A-Za-z0-9_-]+)$/;
+const MY_MEALS_ROUTE = '#/my-meals';
 const ACCOUNT_ROUTES = ['#/signin', '#/signup', '#/account'];
 
 const GOOGLE_REDIRECT_ERRORS = {
@@ -923,7 +924,9 @@ function renderHeaderAccount() {
   if (state.account.signed_in) {
     const name = accountName();
     const initial = (Array.from(name)[0] || '?').toUpperCase();
+    const onMyMeals = parseHashRoute(window.location.hash).hashPath === MY_MEALS_ROUTE;
     el.innerHTML = `
+      <a href="${MY_MEALS_ROUTE}" class="account-meals-link"${onMyMeals ? ' aria-current="page"' : ''}>My meals</a>
       <a href="#/account" class="account-chip" title="Your account" aria-label="Your account, signed in as ${escapeHtml(name)}">
         <span class="account-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
         <span class="account-chip-name" aria-hidden="true">${escapeHtml(name)}</span>
@@ -1230,6 +1233,7 @@ function renderAccountPage() {
         <div><dt>Signs in with</dt><dd>${escapeHtml(providers.map(providerLabel).join(', ') || '—')}</dd></div>
       </dl>
       <div class="account-actions">
+        <a href="${MY_MEALS_ROUTE}" class="btn btn-primary btn-block" id="account-my-meals">My meals</a>
         <button type="button" class="btn btn-secondary btn-block" id="account-signout">Sign out</button>
         <button type="button" class="btn btn-secondary btn-block" id="account-signout-all" aria-expanded="false" aria-controls="account-signout-all-confirm">Sign out everywhere</button>
       </div>
@@ -1432,6 +1436,160 @@ function renderCredentialConflict(mealId) {
   });
 }
 
+// --- My Meals (SPEC my-meals) ---
+const MY_MEAL_STATUS = {
+  setup: 'Waiting for receipt',
+  splitting: 'Splitting items',
+  settling: 'Settling up',
+  settled: 'Settled',
+};
+let myMealsTicket = 0;
+
+/** The title this device saved for the meal, else its id made readable. */
+function readableMealTitle(mealId) {
+  const recent = getRecentMeals().find(m => m.meal_id === mealId);
+  if (typeof recent?.title === 'string' && recent.title.trim()) return recent.title.trim();
+  const base = mealId.replace(/-[0-9a-f]{10}$/, '').replace(/[-_]+/g, ' ').trim() || mealId;
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+
+function myMealDate(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return '';
+  try {
+    return new Date(seconds * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+function myMealBalance(money) {
+  const owed = money.outstanding_sen;
+  if (owed > 0) return { tone: 'owed', text: `You're owed ${formatSen(owed)}` };
+  if (owed < 0) return { tone: 'owe', text: `You owe ${formatSen(-owed)}` };
+  return { tone: 'square', text: 'All square' };
+}
+
+function myMealRowHtml(meal) {
+  const status = MY_MEAL_STATUS[meal.status] ? meal.status : 'setup';
+  const role = meal.is_organizer ? 'Organizer' : `Diner as ${escapeHtml(meal.participant_name || '')}`;
+  const people = `${meal.people_count} ${meal.people_count === 1 ? 'person' : 'people'}`;
+  const date = myMealDate(meal.created_at ?? meal.saved_at);
+  const meta = [role, people, date].filter(Boolean).join('<span class="my-meal-sep" aria-hidden="true"> · </span>');
+  let money = '';
+  if (meal.money) {
+    const balance = myMealBalance(meal.money);
+    money = `
+      <span class="my-meal-money">
+        <span>Your share <strong>${formatSen(meal.money.share_sen)}</strong></span>
+        <span>You paid <strong>${formatSen(meal.money.paid_sen)}</strong></span>
+      </span>
+      <span class="my-meal-balance my-meal-balance--${balance.tone}">${balance.text}</span>`;
+  } else if (typeof meal.receipt_total_sen === 'number') {
+    money = `<span class="my-meal-money"><span>Bill <strong>${formatSen(meal.receipt_total_sen)}</strong></span></span>`;
+  }
+  return `
+    <li class="my-meal">
+      <a class="my-meal-link" href="#/meal/${encodeURIComponent(meal.meal_id)}" data-meal-id="${escapeHtml(meal.meal_id)}">
+        <span class="my-meal-body">
+          <span class="my-meal-head">
+            <span class="my-meal-title">${escapeHtml(readableMealTitle(meal.meal_id))}</span>
+            <span class="my-meal-status my-meal-status--${status}">${MY_MEAL_STATUS[status]}</span>
+          </span>
+          <span class="my-meal-meta">${meta}</span>
+          ${money}
+        </span>
+        <svg class="my-meal-chevron" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M7.5 4.5 13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+    </li>`;
+}
+
+function myMealsSectionHtml(id, title, meals) {
+  if (!meals.length) return '';
+  return `
+    <section class="my-meals-section" aria-labelledby="${id}">
+      <h3 class="my-meals-section-title" id="${id}">${title} <span class="my-meals-count">${meals.length}</span></h3>
+      <ul class="my-meals-list">${meals.map(myMealRowHtml).join('')}</ul>
+    </section>`;
+}
+
+function myMealsShell(inner) {
+  return `
+    <section class="card my-meals-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title" tabindex="-1">My meals</h2>
+      <p class="card-desc">Meals saved to ${escapeHtml(accountName())}. Open one to pick up where you left off.</p>
+      ${inner}
+      <p class="my-meals-footer"><a href="#/account">Account settings</a></p>
+    </section>`;
+}
+
+function focusMyMealsHeading() {
+  const heading = document.getElementById('auth-title');
+  if (heading && !document.getElementById('app').contains(document.activeElement)) {
+    heading.focus({ preventScroll: true });
+  }
+}
+
+async function renderMyMeals() {
+  resetToStandaloneView();
+  if (!isSignedIn()) {
+    window.history.replaceState(null, '', `/${signinHref(MY_MEALS_ROUTE)}`);
+    route();
+    return;
+  }
+  const ticket = ++myMealsTicket;
+  const app = document.getElementById('app');
+  app.innerHTML = myMealsShell(`
+    <div class="loading-state my-meals-loading" role="status">
+      <div class="spinner"></div>
+      <p>Loading your meals…</p>
+    </div>`);
+  focusMyMealsHeading();
+
+  let data;
+  try {
+    data = await apiCall('/api/my-meals');
+  } catch (err) {
+    if (ticket !== myMealsTicket) return;
+    if (err.status === 401) {
+      await refreshAccountSession();
+      if (ticket !== myMealsTicket) return;
+      if (!isSignedIn()) {
+        window.history.replaceState(null, '', `/${signinHref(MY_MEALS_ROUTE)}`);
+        route();
+        setTimeout(() => showAlert(ACCOUNT_ERROR_COPY.invalid_session, 'error'), 50);
+        return;
+      }
+    }
+    app.innerHTML = myMealsShell(`
+      <div class="my-meals-empty">
+        <p class="auth-form-error" role="alert">${escapeHtml(accountErrorMessage(err))}</p>
+        <button type="button" class="btn btn-secondary btn-block" id="my-meals-retry">Try again</button>
+      </div>`);
+    document.getElementById('my-meals-retry').addEventListener('click', () => renderMyMeals());
+    return;
+  }
+  if (ticket !== myMealsTicket) return;
+
+  const meals = Array.isArray(data?.meals) ? data.meals : [];
+  if (!meals.length) {
+    app.innerHTML = myMealsShell(`
+      <div class="my-meals-empty">
+        <p class="my-meals-empty-title">No meals saved yet.</p>
+        <p class="card-desc">A meal is saved here when you create it or join it from an invite while signed in. For a meal you joined as a guest, open it and choose <strong>Save to my account</strong>.</p>
+        <a href="#/" class="btn btn-primary btn-block">Go to Home</a>
+      </div>`);
+    focusMyMealsHeading();
+    return;
+  }
+  const active = meals.filter(m => m.status !== 'settled');
+  const past = meals.filter(m => m.status === 'settled');
+  app.innerHTML = myMealsShell(`
+    ${myMealsSectionHtml('my-meals-active', 'Active', active)}
+    ${myMealsSectionHtml('my-meals-past', 'Past', past)}
+    ${data.truncated ? `<p class="field-hint my-meals-truncated">Showing your ${meals.length} most recent meals.</p>` : ''}`);
+  focusMyMealsHeading();
+}
+
 // --- Router ---
 let joinPollTimer = null;
 
@@ -1456,6 +1614,13 @@ function route() {
       window.history.replaceState(null, '', `/${hash}`);
     }
     renderAccountRoute(hashPath, hashParams);
+    return;
+  }
+  if (accountsEnabled() && hashPath === MY_MEALS_ROUTE) {
+    if (path !== '/') {
+      window.history.replaceState(null, '', `/${MY_MEALS_ROUTE}`);
+    }
+    renderMyMeals();
     return;
   }
 
@@ -1952,7 +2117,12 @@ async function renderWelcome() {
     `;
   }
 
+  const myMealsHint = isSignedIn()
+    ? `<p class="account-landing-hint welcome-account-hint">Signed in as <strong>${escapeHtml(accountName())}</strong>. <a href="${MY_MEALS_ROUTE}">Open My meals</a></p>`
+    : '';
+
   app.innerHTML = `
+    ${myMealsHint}
     ${createSectionHtml}
     ${recentMealsHtml}
     <div class="card">
@@ -2750,9 +2920,13 @@ function updateMealUI() {
       <div class="room-status-inner">
         <div class="room-status-left">
           <div class="room-status-breadcrumbs">
+            ${isSignedIn() ? `
+            <a href="${MY_MEALS_ROUTE}" class="room-home-link room-my-meals-link" title="Back to My meals">
+              <span class="room-home-arrow" aria-hidden="true">←</span> My meals
+            </a>` : `
             <a href="#/" class="room-home-link" title="Return to Home Screen">
               <span class="room-home-arrow">←</span> Home
-            </a>
+            </a>`}
             <span class="room-breadcrumb-sep">/</span>
             <span class="room-badge-label">Room</span>
           </div>

@@ -1756,6 +1756,23 @@ class SettleTableApp:
         if path == accounts.CALLBACK_PATH and method == 'GET':
             return self._google_callback(authority, environ, account_token, oauth_value)
 
+        if path == '/api/my-meals' and method == 'GET':
+            # SPEC my-meals §3.1: the account comes only from the cookie's session; nothing
+            # in the request names an account or a meal. Bearer requests never get here
+            # with a token (they stay guest-only), so they are 401 too.
+            if not account_token:
+                raise TransportError('invalid_session', 401)
+            try:
+                listing = authority.list_account_meals(AccountCredential(account_token))
+            except AuthorityError as error:
+                if error.code not in ('invalid_session', 'invalid_input'):
+                    raise
+                status, headers, body = self._format_error('invalid_session', 401)
+                headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+                return status, headers, body
+            out = {'ok': True, 'truncated': listing.truncated, 'meals': [asdict(m) for m in listing.meals]}
+            return 200, self._default_headers(), serialize_json(out)
+
         m_assoc = _ASSOCIATE_ROUTE.fullmatch(path)
         if m_assoc and method == 'POST':
             self._account_fields(body_data, ())
