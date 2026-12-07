@@ -1,5 +1,23 @@
 # Phase transition decisions
 
+## 2026-12-08 — Account audit log and offline organizer recovery CLI, roadmap Phase 4 slice A (PR #75)
+
+**Orchestrator decision: PASS / MERGED.** [PR #75](https://github.com/KAIYI7/settle-table/pull/75) was merged autonomously under the owner's standing proceed permission. It is not deployed; deploying is the owner's decision. Risk class **HIGH**: authentication events, persistence, a privileged offline tool and an additive schema migration. Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §3–§4.
+
+| | |
+| --- | --- |
+| Reviewed head | `01f0715fc18005d1dd43d2024243b2441cc3c731` |
+| Premerge main | `a5e9ab923d3d9756ab3dec3e59df8aa565bf6034` |
+| Merge commit | `fbb1194d1bf1dd4af7fa2f225445fd088e970e36` (merge commit, non-fast-forward); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after fixes. The first pass returned PASS WITH FIXES: 1 MAJOR, 5 MINOR and 3 NIT. The MAJOR was the audit total cap counting ids instead of rows, which let a flood of anonymous failures evict account history. All nine were fixed with regression tests. The re-review returned PASS with two new nits (both fixed) and one accepted risk (N1, recorded in the spec): someone controlling about 800 accounts could push the table-wide count cap. |
+| Atomicity and failure injection | PASS: each audit row is written in the same transaction as its event. Before-commit failures leave no row; after-commit failures report `commit_uncertain` with both rows present. Covered for register, bootstrap with an account, seat binding and the admin link. |
+| Privacy | PASS: fixed event and detail vocabulary. Rows and CLI output hold no passwords, tokens, verifiers, emails or IP addresses. No HTTP route reads the log, and the web app never imports `settletable.admin`. |
+| Recovery CLI | PASS: the dry run is read-only (`mode=ro` and `query_only`); `--confirm` plans read-only first, then re-plans inside `BEGIN IMMEDIATE`. It refuses to take a live seat, never creates or migrates a database it refuses, and handles a busy database cleanly. |
+| Tests | PASS: 770 Python tests locally on the exact head; hosted CI run 47864418858 (`tests`, `docker-smoke`) green on the exact head. |
+
 ## 2026-12-07 — Static asset versioning for deploy cache busting (PR #74)
 
 **Orchestrator decision: PASS / MERGED and DEPLOYED.** [PR #74](https://github.com/KAIYI7/settle-table/pull/74) was merged and deployed after the owner said "Merge and deploy". Risk class **MEDIUM**: static serving and cache headers only, with no auth, data or schema change.
