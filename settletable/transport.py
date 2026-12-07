@@ -1748,7 +1748,7 @@ class SettleTableApp:
         if path == '/api/auth/logout' and method == 'POST':
             self._account_fields(body_data, ())
             if account_token:
-                self._revoke_quietly(authority, account_token)
+                self._revoke_quietly(authority, account_token, audit=True)
             headers = self._default_headers()
             headers.append(('Set-Cookie', accounts.clear_account_cookie()))
             return 200, headers, serialize_json({'ok': True, 'signed_in': False})
@@ -1852,10 +1852,12 @@ class SettleTableApp:
                 or not self._consume_oauth_state(pending, now)):
             return self._signin_error_redirect('google_state_mismatch', clear)
         if 'error' in query:
+            self._audit_signin_failure(authority, 'google_cancelled')
             return self._signin_error_redirect('google_cancelled', clear)
         try:
             claims = self.google_client.exchange(query.get('code'), pending)
         except accounts.OidcError as error:
+            self._audit_signin_failure(authority, error.code)
             return self._signin_error_redirect(error.code, clear)
         email, email_verified = claims['email'], claims['email_verified']
         try:
@@ -1868,6 +1870,7 @@ class SettleTableApp:
                 'google', claims['sub'], email=email, email_verified=email_verified,
                 display_name=claims['name'])
         except AuthorityError:
+            self._audit_signin_failure(authority, 'signin_failed')
             return self._signin_error_redirect('signin_failed', clear)
         if account_token:
             self._revoke_quietly(authority, account_token)
@@ -1979,9 +1982,20 @@ class SettleTableApp:
         return max(1, int(grant.expires - self.clock()))
 
     @staticmethod
-    def _revoke_quietly(authority, token):
+    def _revoke_quietly(authority, token, *, audit=False):
+        # audit=False: a token replaced by a fresh sign-in is not a sign-out (SPEC phase4 §3.2).
         try:
-            authority.revoke_account_session(AccountCredential(token))
+            authority.revoke_account_session(AccountCredential(token), audit=audit)
+        except AuthorityError:
+            pass
+
+    @staticmethod
+    def _audit_signin_failure(authority, code):
+        """Best effort (SPEC phase4 A1): recording never changes the sign-in redirect."""
+        if code not in ('google_cancelled', 'google_exchange_failed', 'google_token_invalid', 'signin_failed'):
+            return
+        try:
+            authority.record_signin_failure(code)
         except AuthorityError:
             pass
 
