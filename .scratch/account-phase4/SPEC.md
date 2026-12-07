@@ -156,7 +156,7 @@ The device list lives on the account page, which My Meals already links to as "A
   - two devices press "Sign out other devices" at once: exactly one survives;
   - "Sign out other devices" racing a new sign-in on a third device: the new session is either revoked or survives, but the list and authentication always agree;
   - log out everywhere racing meal reads through the account: after it commits, every later read is `invalid_session`;
-  - a password change racing "Sign out other devices": at most the changing device survives.
+  - a password change racing "Sign out other devices": exactly one of the two devices stays signed in, every other session is ended, and the password changed exactly when the changing device is the one left (if the sign-out commits first, the change is refused with `invalid_session` and the old password still works).
 - **Multi-context browser E2E** `tools/verify_account_and_my_meals_flow.mjs` (roadmap §13.3), in CI: Alice (profile A) creates meal 1; Bob (profile B) signs up, joins meal 1 by invitation, sees it in My meals, creates meal 2 and switches between them with no 401; Bob signs in on profile C, both devices appear on `#/account`, C signs out the other devices, B's next request is signed out while C keeps working; 44px and no overflow at 320, 375, 390 and 430px on `#/account` and `#/my-meals`.
 
 ## 7. Out of scope / owner decisions
