@@ -1731,7 +1731,8 @@ class SettleTableApp:
             limited = self._scrypt_budget()
             if limited:
                 return limited
-            grant = authority.register_password_account(email, password, display_name)
+            grant = authority.register_password_account(email, password, display_name,
+                                                        device_label=self._device_label(environ))
             return self._signed_in(authority, grant, account_token, 201)
 
         if path == '/api/auth/login' and method == 'POST':
@@ -1742,7 +1743,7 @@ class SettleTableApp:
             limited = self._scrypt_budget()
             if limited:
                 return limited
-            grant = authority.sign_in_with_password(email, password)
+            grant = authority.sign_in_with_password(email, password, device_label=self._device_label(environ))
             return self._signed_in(authority, grant, account_token, 200)
 
         if path == '/api/auth/logout' and method == 'POST':
@@ -1768,6 +1769,24 @@ class SettleTableApp:
             headers = self._default_headers()
             headers.append(('Set-Cookie', accounts.clear_account_cookie()))
             return 200, headers, serialize_json({'ok': True, 'signed_in': False, 'revoked': revoked})
+
+        if path == '/api/auth/sessions' and method == 'GET':
+            # SPEC phase4 §5.2: the account comes only from the cookie's session (D2), and
+            # entries carry no verifier, token or id (D1).
+            sessions, denied = self._account_or_401(account_token, authority.list_account_sessions)
+            if denied:
+                return denied
+            out = {'ok': True, 'sessions': [{
+                'current': s.current, 'device': s.device, 'created_at': s.created_at,
+                'last_active_at': s.last_active_at, 'expires_at': s.expires_at} for s in sessions]}
+            return 200, self._default_headers(), serialize_json(out)
+
+        if path == '/api/auth/logout-others' and method == 'POST':
+            self._account_fields(body_data, ())
+            revoked, denied = self._account_or_401(account_token, authority.revoke_other_account_sessions)
+            if denied:
+                return denied
+            return 200, self._default_headers(), serialize_json({'ok': True, 'revoked': revoked})
 
         if path == '/api/auth/password' and method == 'POST':
             limited = self._account_rate_limit('password', environ)
@@ -1868,7 +1887,7 @@ class SettleTableApp:
         try:
             grant = authority.sign_in_with_verified_identity(
                 'google', claims['sub'], email=email, email_verified=email_verified,
-                display_name=claims['name'])
+                display_name=claims['name'], device_label=self._device_label(environ))
         except AuthorityError:
             self._audit_signin_failure(authority, 'signin_failed')
             return self._signin_error_redirect('signin_failed', clear)
@@ -1989,6 +2008,23 @@ class SettleTableApp:
             authority.revoke_account_session(AccountCredential(token), audit=audit)
         except AuthorityError:
             pass
+
+    def _account_or_401(self, account_token, call):
+        """``(call(AccountCredential), None)``, or ``(None, 401 response)`` clearing a dead cookie."""
+        if not account_token:
+            raise TransportError('invalid_session', 401)
+        try:
+            return call(AccountCredential(account_token)), None
+        except AuthorityError as error:
+            if error.code not in ('invalid_session', 'invalid_input'):
+                raise
+        status, headers, body = self._format_error('invalid_session', 401)
+        headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+        return None, (status, headers, body)
+
+    @staticmethod
+    def _device_label(environ):
+        return identity.device_label(environ.get('HTTP_USER_AGENT'))
 
     @staticmethod
     def _audit_signin_failure(authority, code):

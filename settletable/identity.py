@@ -184,3 +184,47 @@ class ScryptHasher:
             return True
         return (stored.scheme != PASSWORD_SCHEME or stored.n < self.n
                 or stored.r < self.r or stored.p < self.p)
+
+
+# --- Device labels (.scratch/account-phase4/SPEC.md §5.1) -------------------
+# A coarse, fixed-vocabulary summary of the User-Agent. The raw header is never
+# stored; only one of these labels (or None) is.
+
+_BROWSERS = (  # checked in order: Edge, Opera and Samsung also say "Chrome"
+    ('Edge', ('Edg/', 'EdgA/', 'EdgiOS/')),
+    ('Opera', ('OPR/', 'OPiOS/')),
+    ('Samsung Internet', ('SamsungBrowser/',)),
+    ('Firefox', ('Firefox/', 'FxiOS/')),
+    ('Chrome', ('Chrome/', 'CriOS/')),
+    ('Safari', ('Safari/',)),
+)
+_SYSTEMS = (  # iPad before macOS; Android before Linux
+    ('iPadOS', ('iPad',)),
+    ('iOS', ('iPhone', 'iPod')),
+    ('Android', ('Android',)),
+    ('ChromeOS', ('CrOS',)),
+    ('Windows', ('Windows NT',)),
+    ('macOS', ('Macintosh', 'Mac OS X')),
+    ('Linux', ('Linux',)),
+)
+DEVICE_LABELS = frozenset(
+    [f'{b} on {s}' for b, _ in _BROWSERS for s, _ in _SYSTEMS]
+    + [b for b, _ in _BROWSERS] + [f'{s} device' for s, _ in _SYSTEMS])
+
+
+def device_label(user_agent):
+    """``"Chrome on Android"``-style label from a User-Agent, or None when unknown."""
+    if type(user_agent) is not str or not user_agent:
+        return None
+    text = user_agent[:512]
+    browser = next((name for name, marks in _BROWSERS if any(m in text for m in marks)), None)
+    if browser == 'Safari' and 'Version/' not in text:
+        browser = None  # other WebKit shells also say "Safari/"
+    system = next((name for name, marks in _SYSTEMS if any(m in text for m in marks)), None)
+    if browser and system:
+        return f'{browser} on {system}'
+    if browser:
+        return browser
+    if system:
+        return f'{system} device'
+    return None

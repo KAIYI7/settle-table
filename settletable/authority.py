@@ -145,6 +145,16 @@ class AccountInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class AccountSessionInfo:
+    """One signed-in device (SPEC phase4 §5.2). Deliberately has no verifier or id (D1)."""
+    current: bool
+    device: str | None
+    created_at: float
+    last_active_at: float
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
 class AccountMealMoney:
     """The account holder's own figures in a finalized meal (SPEC my-meals §3.2)."""
     share_sen: int
@@ -935,6 +945,10 @@ def plan_organizer_link(db, meal_id, account_id):
     return OrganizerLinkPlan(action, meal_id, participant_id, participant_name, account_id, account[0])
 
 
+def _device_label_ok(value):
+    _require(value is None or value in identity.DEVICE_LABELS)
+
+
 def _identity_call(function, *args):
     try:
         return function(*args)
@@ -1266,6 +1280,10 @@ class Authority:
             self._db.executescript(_ACCOUNT_SCHEMA)
             try:
                 self._db.execute('ALTER TABLE account_passwords ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
+            except sqlite3.OperationalError:
+                pass
+            try:
+                self._db.execute('ALTER TABLE account_sessions ADD COLUMN device_label TEXT')
             except sqlite3.OperationalError:
                 pass
         except sqlite3.Error:
@@ -3790,7 +3808,7 @@ class Authority:
 
         return self._run_write(body)
 
-    def _issue_account_session_in_tx(self, account_id, session_ttl, *, created=False):
+    def _issue_account_session_in_tx(self, account_id, session_ttl, *, created=False, device_label=None):
         token = identity.new_account_token()
         digest = identity.account_session_verifier(token)
         now = self._now()
@@ -3802,8 +3820,8 @@ class Authority:
             self._db.execute('UPDATE account_sessions SET revoked=1 WHERE verifier=?', (old,))
         expires = now + session_ttl
         self._db.execute('''INSERT INTO account_sessions
-            (verifier,account_id,created_at,expires_at,revoked,last_active_at) VALUES (?,?,?,?,0,?)''',
-            (digest, account_id, now, expires, now))
+            (verifier,account_id,created_at,expires_at,revoked,last_active_at,device_label) VALUES (?,?,?,?,0,?,?)''',
+            (digest, account_id, now, expires, now, device_label))
         return AccountSessionGrant(account_id, token, expires, created)
 
     def _password_row(self, where, args):
@@ -3837,7 +3855,9 @@ class Authority:
         self._db.execute('DELETE FROM account_login_throttle WHERE locked_until<=? AND window_start<=?',
                          (now, now - _LOGIN_WINDOW))
 
-    def register_password_account(self, email, password, display_name, *, session_ttl=ACCOUNT_SESSION_TTL):
+    def register_password_account(self, email, password, display_name, *, session_ttl=ACCOUNT_SESSION_TTL,
+                                  device_label=None):
+        _device_label_ok(device_label)
         email = _identity_call(identity.normalize_email, email)
         password = _identity_call(identity.normalize_password, password)
         _text(display_name, 80)
@@ -3861,11 +3881,13 @@ class Authority:
                 VALUES (?,?,?,?,?,?,?,?)''', (account_id, hashed.scheme, hashed.n, hashed.r, hashed.p,
                                                hashed.salt, hashed.hash, now))
             self._audit('account_created', account_id, detail='password')
-            return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
+            return self._issue_account_session_in_tx(account_id, session_ttl, created=True,
+                                                     device_label=device_label)
 
         return self._run_write(body)
 
-    def sign_in_with_password(self, email, password, *, session_ttl=ACCOUNT_SESSION_TTL):
+    def sign_in_with_password(self, email, password, *, session_ttl=ACCOUNT_SESSION_TTL, device_label=None):
+        _device_label_ok(device_label)
         try:
             email = identity.normalize_email(email)
             password = identity.normalize_password(password)
@@ -3912,7 +3934,7 @@ class Authority:
             self._db.execute('''UPDATE account_identities SET last_used_at=?
                 WHERE provider='password' AND provider_subject=?''', (now, email))
             self._audit('signin_succeeded', found[0], detail='password')
-            return self._issue_account_session_in_tx(found[0], session_ttl)
+            return self._issue_account_session_in_tx(found[0], session_ttl, device_label=device_label)
 
         result = self._run_write(write)
         _require(result != 'locked', 'login_throttled')
@@ -3920,10 +3942,11 @@ class Authority:
         return result
 
     def sign_in_with_verified_identity(self, provider, subject, *, email, email_verified, display_name,
-                                       session_ttl=ACCOUNT_SESSION_TTL):
+                                       session_ttl=ACCOUNT_SESSION_TTL, device_label=None):
         """Sign in with an identity the caller has already verified (SPEC §10).
 
         Never links to an existing account by email (SPEC I8)."""
+        _device_label_ok(device_label)
         _require(provider in _EXTERNAL_PROVIDERS)
         _require(type(subject) is str and 1 <= len(subject) <= 255
                  and re.fullmatch(r'[\x21-\x7e]+', subject) is not None)
@@ -3943,7 +3966,7 @@ class Authority:
                 self._db.execute('''UPDATE account_identities SET last_used_at=?, provider_email=?
                     WHERE provider=? AND provider_subject=?''', (now, email, provider, subject))
                 self._audit('signin_succeeded', row[0], detail=provider)
-                return self._issue_account_session_in_tx(row[0], session_ttl)
+                return self._issue_account_session_in_tx(row[0], session_ttl, device_label=device_label)
             account_email = None
             if email is not None and email_verified:
                 clash = self._db.execute('''SELECT 1 FROM accounts
@@ -3958,7 +3981,8 @@ class Authority:
                 VALUES (?,?,?,?,?,?,?)''',
                 (f'idn_{secrets.token_urlsafe(16)}', account_id, provider, subject, email, now, now))
             self._audit('account_created', account_id, detail=provider)
-            return self._issue_account_session_in_tx(account_id, session_ttl, created=True)
+            return self._issue_account_session_in_tx(account_id, session_ttl, created=True,
+                                                     device_label=device_label)
 
         return self._run_write(body)
 
@@ -4016,6 +4040,38 @@ class Authority:
             revoked = self._db.execute('UPDATE account_sessions SET revoked=1 WHERE account_id=? AND revoked=0',
                                        (account_id,)).rowcount
             self._audit('signed_out_everywhere', account_id)
+            return revoked
+
+        return self._run_write(body)
+
+    def list_account_sessions(self, credential):
+        """The account's live sessions, current first (SPEC phase4 §5.2, D1–D2)."""
+        verifier = _account_verifier(credential)
+
+        def read():
+            account_id = self._account_for_session(verifier)
+            return self._db.execute('''SELECT verifier, device_label, created_at, last_active_at, expires_at
+                FROM account_sessions WHERE account_id=? AND revoked=0 AND expires_at>?
+                ORDER BY last_active_at DESC, created_at DESC LIMIT ?''',
+                (account_id, self._now(), _ACCOUNT_SESSION_CAP)).fetchall()
+
+        rows = self._run_read(read)
+        sessions = [AccountSessionInfo(row[0] == verifier.digest,
+                                       row[1] if row[1] in identity.DEVICE_LABELS else None,
+                                       row[2], row[3], row[4]) for row in rows]
+        sessions.sort(key=lambda s: not s.current)
+        return tuple(sessions)
+
+    def revoke_other_account_sessions(self, credential):
+        """Sign out every other device; this session stays (SPEC phase4 §5.2, D3)."""
+        verifier = _account_verifier(credential)
+
+        def body():
+            account_id = self._account_for_session(verifier)
+            revoked = self._db.execute('''UPDATE account_sessions SET revoked=1
+                WHERE account_id=? AND revoked=0 AND verifier!=?''', (account_id, verifier.digest)).rowcount
+            if revoked:
+                self._audit('signed_out_other_devices', account_id)
             return revoked
 
         return self._run_write(body)
