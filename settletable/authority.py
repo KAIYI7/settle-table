@@ -145,6 +145,38 @@ class AccountInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class AccountMealMoney:
+    """The account holder's own figures in a finalized meal (SPEC my-meals §3.2)."""
+    share_sen: int
+    paid_sen: int
+    outstanding_sen: int
+
+
+@dataclass(frozen=True, slots=True)
+class AccountMeal:
+    meal_id: str
+    participant_id: str
+    participant_name: str
+    is_organizer: bool
+    organizer_name: str | None
+    people_count: int
+    created_at: float | int | None
+    saved_at: float | int
+    status: str  # 'setup' | 'splitting' | 'settling' | 'settled' | 'unavailable'
+    receipt_total_sen: int | None
+    money: AccountMealMoney | None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountMealList:
+    meals: tuple[AccountMeal, ...]
+    truncated: bool
+
+
+MY_MEALS_LIMIT = 100
+
+
+@dataclass(frozen=True, slots=True)
 class _AccountVerifier:
     digest: bytes = field(repr=False)
 
@@ -3934,3 +3966,95 @@ class Authority:
             return participant_id, bool(organizer)
 
         return self._run_write(body)
+
+    def list_account_meals(self, credential, *, limit=MY_MEALS_LIMIT):
+        """Meals saved to the signed-in account (SPEC my-meals §3).
+
+        The account comes only from the session verifier, inside the same read
+        transaction as the membership query (M1). Only live seats are listed: the
+        membership is not revoked and the participant is active (M2), which is exactly
+        what ``_authenticate`` accepts. The role is read from participants (M3)."""
+        verifier = _account_verifier(credential)
+        _require(type(limit) is int and 1 <= limit <= MY_MEALS_LIMIT, 'invalid_input')
+
+        def body():
+            account_id = self._account_for_session(verifier)
+            rows = self._db.execute('''SELECT m.meal_id, p.id, p.name, p.organizer, m.associated_at,
+                    (SELECT MIN(c.created_at) FROM organizer_claims c WHERE c.meal_id=m.meal_id) AS created_at
+                FROM account_meal_memberships m
+                JOIN participants p ON p.meal_id=m.meal_id AND p.id=m.participant_id
+                WHERE m.account_id=? AND m.revoked=0 AND p.active=1
+                ORDER BY COALESCE(created_at, m.associated_at) DESC, m.meal_id ASC
+                LIMIT ?''', (account_id, limit + 1)).fetchall()
+            truncated = len(rows) > limit
+            return AccountMealList(tuple(self._account_meal_or_placeholder(row) for row in rows[:limit]), truncated)
+
+        return self._run_read(body)
+
+    def _account_meal_or_placeholder(self, row):
+        """One meal whose stored state cannot be summarized must not hide the others.
+
+        Storage errors still fail the whole read; only a meal whose figures cannot be
+        computed (malformed state, a broken settlement invariant) is listed without them."""
+        try:
+            return self._account_meal(row)
+        except (sqlite3.Error, AuthorityError):
+            raise
+        except Exception:
+            meal_id, participant_id, participant_name, organizer, saved_at, created_at = row
+            return AccountMeal(meal_id, participant_id, participant_name, bool(organizer), None, 0,
+                               created_at, saved_at, 'unavailable', None, None)
+
+    def _account_meal(self, row):
+        meal_id, participant_id, participant_name, organizer, saved_at, created_at = row
+        state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
+        people = self._db.execute('SELECT id,name,organizer,active FROM participants WHERE meal_id=? ORDER BY id',
+                                  (meal_id,)).fetchall()
+        organizer_name = next((p[1] for p in people if p[2] and p[3]), None)
+        receipt = state.get('receipt')
+        receipt_total = receipt['total_sen'] if receipt is not None else None
+        money = None
+        if state['calculation'] is not None:
+            settlement, balances = self._settlement_for(meal_id, state, people)
+            mine = next((b for b in settlement.outstanding_net_balances if b.participant_id == participant_id), None)
+            base = next((b for b in balances if b.participant_id == participant_id), None)
+            money = AccountMealMoney(
+                share_sen=base.consumption_sen if base else 0,
+                paid_sen=base.contributed_sen if base else 0,
+                outstanding_sen=mine.outstanding_net_balance_sen if mine else 0)
+            status = 'settled' if settlement.is_settled else 'settling'
+        elif receipt is None:
+            status = 'setup'
+        else:
+            status = 'splitting'
+        return AccountMeal(meal_id, participant_id, participant_name, bool(organizer), organizer_name,
+                           sum(1 for p in people if p[3]), created_at, saved_at, status, receipt_total, money)
+
+    def _settlement_for(self, meal_id, state, people):
+        """The finalized meal's settlement, computed exactly as ``snapshot`` does."""
+        names = {p[0]: p[1] for p in people}
+        active = {p[0] for p in people if p[3]}
+        contributions = tuple(PayerContributionRecord(
+            contribution_id=r[0], command_id=r[1], participant_id=r[2],
+            participant_name=names.get(r[2], r[2]), amount_sen=r[3], payment_method=r[4],
+            created_at=r[5], created_by=r[6], status=r[7])
+            for r in self._db.execute('''SELECT contribution_id, command_id, participant_id, amount_sen,
+                    payment_method, created_at, created_by, status
+                FROM payer_contributions WHERE meal_id=? ORDER BY created_at ASC, contribution_id ASC''',
+                (meal_id,)))
+        funding, balances = compute_net_balances(
+            consumption_records=[(p['participant_id'], p['sen']) for p in state['calculation']['consumption']],
+            participant_names=names,
+            active_participants=active,
+            active_contributions=contributions,
+            receipt_total_sen=state['receipt']['total_sen'],
+        )
+        transfers = tuple(PeerTransferRecord(
+            transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3], amount_sen=r[4],
+            note=r[5], created_at=r[6], created_by=r[7], status=r[8])
+            for r in self._db.execute('''SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
+                    note, created_at, created_by, status
+                FROM peer_transfers WHERE meal_id=? ORDER BY created_at ASC, transfer_id ASC''', (meal_id,)))
+        settlement = compute_settlement(base_net_balances=balances, transfers=transfers,
+                                        unfunded_sen=funding.unfunded_sen)
+        return settlement, balances

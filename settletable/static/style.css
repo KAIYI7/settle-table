@@ -3482,3 +3482,260 @@ input[type=number].ocr-edit-item-qty:focus {
     font-size: 1.3rem;
   }
 }
+
+/* --- My Meals (SPEC my-meals) --- */
+.account-meals-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.account-meals-link:hover {
+  color: var(--text-main);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.account-meals-link[aria-current="page"] {
+  color: var(--text-main);
+  background-color: rgba(99, 102, 241, 0.18);
+}
+
+.account-meals-link:focus-visible,
+.my-meal-link:focus-visible,
+.my-meals-footer a:focus-visible,
+.welcome-account-hint a:focus-visible,
+.my-meals-card .btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
+}
+
+.welcome-account-hint {
+  margin: 4px 0 20px;
+}
+
+.my-meals-card {
+  max-width: 640px;
+  margin: 24px auto 20px;
+  padding: 28px 24px;
+}
+
+.my-meals-card .card-desc {
+  margin-bottom: 20px;
+  line-height: 1.5;
+}
+
+.my-meals-section + .my-meals-section {
+  margin-top: 28px;
+}
+
+.my-meals-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.my-meals-count {
+  min-width: 24px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: var(--bg-main);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.my-meals-list {
+  list-style: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.my-meal {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.my-meal-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  margin: 0 -12px;
+  padding: 14px 12px;
+  border-radius: var(--radius-md);
+  color: inherit;
+  text-decoration: none;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease;
+}
+
+.my-meal-link:hover {
+  background-color: var(--bg-card-hover);
+}
+
+.my-meal-body {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Phones: the status sits under the title on every row. Wider: a fixed right column. */
+.my-meal-head {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+@media (min-width: 640px) {
+  .my-meal-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 16px;
+  }
+}
+
+.my-meal-title {
+  min-width: 0;
+  color: var(--text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.my-meal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.my-meal-status::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.my-meal-status--setup { color: #cbd5e1; }
+.my-meal-status--splitting { color: #a5b4fc; }
+.my-meal-status--settling { color: #fcd34d; }
+.my-meal-status--settled { color: #6ee7b7; }
+.my-meal-status--unavailable { color: #cbd5e1; }
+
+.my-meal-meta,
+.my-meal-money {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.my-meal-money {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+}
+
+.my-meal-money strong {
+  color: var(--text-main);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.my-meal-balance {
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.my-meal-balance--owe { color: #fda4af; }
+.my-meal-balance--owed { color: #6ee7b7; }
+.my-meal-balance--square { color: var(--text-muted); }
+
+.my-meal-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.my-meal-link:hover .my-meal-chevron {
+  color: var(--text-main);
+  transform: translateX(2px);
+}
+
+.my-meals-empty-title {
+  margin-bottom: 6px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.my-meals-loading {
+  padding: 24px 0;
+}
+
+.my-meals-truncated {
+  margin-top: 16px;
+}
+
+.my-meals-footer {
+  margin-top: 20px;
+  text-align: center;
+}
+
+.my-meals-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  color: #a5b4fc;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .my-meal-chevron,
+  .my-meal-link {
+    transition: none;
+  }
+
+  .my-meal-link:hover .my-meal-chevron {
+    transform: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .account-meals-link {
+    padding: 0 10px;
+    font-size: 0.85rem;
+  }
+
+  .my-meals-card {
+    margin: 8px auto 16px;
+    padding: 20px 16px;
+  }
+
+  .my-meal-link {
+    margin: 0 -8px;
+    padding: 12px 8px;
+  }
+}
