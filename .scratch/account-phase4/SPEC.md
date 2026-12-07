@@ -8,8 +8,8 @@ Builds on: [Phase 1 spec](../account-identity/SPEC.md) (invariants I1–I10), [P
 | PR | Slice | Sections |
 | --- | --- | --- |
 | A | Account security audit log, plus the offline `link-organizer` recovery CLI that writes to it | §3, §4 |
-| B | Signed-in devices list and "Sign out other devices" | §5 |
-| C | Hardening: failure injection during linking, concurrent revocation races, the multi-context browser E2E in CI | §6 |
+| B | Signed-in devices list and "Sign out other devices", plus the multi-context browser E2E in CI (it exercises this UI) | §5, §6 |
+| C | Hardening: concurrent revocation races across the remaining account operations | §6 |
 
 Each PR is independently reviewed, CI-green on its exact head and merged with `--no-ff`.
 
@@ -121,7 +121,7 @@ The plan is computed by one function used by both the dry run and the write (`pl
 ### 5.1 Device label
 
 - `account_sessions` gains `device_label TEXT` (additive `ALTER TABLE`, NULL for existing sessions).
-- The label is computed server-side from `User-Agent` by `accounts.device_label()` into a fixed vocabulary: browser ∈ {Chrome, Edge, Firefox, Safari, Samsung Internet, Opera} and OS ∈ {Windows, macOS, Android, iOS, iPadOS, ChromeOS, Linux}, rendered as `"<browser> on <os>"`, `"<browser>"`, `"<os> device"` or NULL. The raw User-Agent is never stored, logged or returned. The authority rejects any label outside the vocabulary.
+- The label is computed server-side from `User-Agent` (first 512 characters) by `identity.device_label()` into a fixed vocabulary (`identity.DEVICE_LABELS`): browser ∈ {Chrome, Edge, Firefox, Safari, Samsung Internet, Opera} and OS ∈ {Windows, macOS, Android, iOS, iPadOS, ChromeOS, Linux}, rendered as `"<browser> on <os>"`, `"<browser>"`, `"<os> device"` or NULL. The raw User-Agent is never stored, logged or returned. The authority rejects any label outside the vocabulary.
 - Set when the session is issued (password sign-up, password sign-in, Google sign-in). IP addresses are not stored (privacy; roadmap's `ip_prefix` is dropped).
 
 ### 5.2 Routes (accounts on)
@@ -131,7 +131,7 @@ The plan is computed by one function used by both the dry run and the write (`pl
 | `GET /api/auth/sessions` | — | `200 {ok, sessions:[{current, device, created_at, last_active_at, expires_at}]}` |
 | `POST /api/auth/logout-others` | `{}` | `200 {ok, revoked: <count>}`; the current session stays signed in |
 
-- Both: no account cookie, a dead, revoked, expired or suspended session, or a bearer header → `401 invalid_session` (the cookie is cleared when one was sent). Accounts off → `404`.
+- Both: no account cookie, a dead, revoked, expired or suspended session, or a bearer header → `401 invalid_session` (a dead account cookie is cleared; with a bearer header the cookie is not read, so it is left as it is, as for `logout-all`). Accounts off → `404`.
 - POST keeps the existing CSRF rules and the strict empty-object body.
 - `sessions` lists only live sessions of the caller's account (`revoked = 0`, not expired), at most 20 (the per-account cap), the current one first, then by `last_active_at` descending.
 - **D1 — no secrets.** Entries carry no verifier, token, hash, session id or account id. There is no per-session revoke handle, so no identifier is needed.
@@ -142,8 +142,10 @@ The plan is computed by one function used by both the dry run and the write (`pl
 
 The device list lives on the account page, which My Meals already links to as "Account settings" (the roadmap's "in My Meals" is satisfied by that link without crowding the meal list).
 
-- Card "Signed-in devices": one row per session with the label ("Unknown device" when NULL), a "This device" tag on the current one, and "Active now" / "Active 5 min ago" / "Active 3 h ago" / "Active on 12 Dec" from `last_active_at` (updated at most every 5 minutes, so "now" means within 5 minutes).
-- "Sign out other devices" appears only when there is more than one session. One tap, no confirm (this device stays signed in, and others can sign in again); afterwards the list reloads and a status line says how many were signed out.
+- Card "Signed-in devices": one row per session with the label ("Unknown device" when NULL), a "This device" tag on the current one, "Active now" / "Active 25 min ago" / "Active 3 h ago" / "Active on 12 Dec 2026" from `last_active_at`, and "Signed in <date>". `last_active_at` is stored at most every 5 minutes, so anything within 10 minutes reads "Active now"; the current device always does.
+- Stored labels outside the vocabulary are shown as "Unknown device" (the authority filters them).
+- "Sign out other devices" appears only when there is more than one session. One tap, no confirm (this device stays signed in, and others can sign in again); afterwards the list reloads, a status line says how many were signed out and takes focus, and "Only this device is signed in." replaces the button.
+- `signed_out_other_devices` is audited only when at least one session was revoked, so repeated presses cannot churn the account's audit history.
 - Loading, error (with retry) and stale-response handling follow the My Meals pattern: a response arriving after the person left the page is dropped.
 - 44px targets and no horizontal overflow at 320, 375, 390 and 430px.
 

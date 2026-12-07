@@ -3739,3 +3739,66 @@ input[type=number].ocr-edit-item-qty:focus {
     padding: 12px 8px;
   }
 }
+
+/* --- Signed-in devices (SPEC account-phase4 §5.3) --- */
+.device-list {
+  list-style: none;
+  margin-bottom: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.device-row {
+  display: grid;
+  gap: 2px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.device-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  color: var(--text-main);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.device-current {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.device-meta {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-loading {
+  padding: 8px 0 4px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.device-alone {
+  margin-top: 0;
+}
+
+#account-devices-status:focus,
+#account-device-list:focus,
+.device-loading:focus {
+  outline: none;
+}
+
+.account-devices .btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
+}
