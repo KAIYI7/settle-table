@@ -1,5 +1,28 @@
 # Phase transition decisions
 
+## 2026-12-07 — Account sign-in routes and Google sign-in, roadmap Phase 2 (PR #71)
+
+**Orchestrator decision: PASS / MERGED.** [PR #71](https://github.com/KAIYI7/settle-table/pull/71) was merged with explicit owner approval. Risk class **HIGH**: authentication, session cookies, CSRF, an outbound OIDC exchange and authorization on every meal route.
+
+| | |
+| --- | --- |
+| Reviewed head | `08cdc2b41bfda1b6f991ff4997ee8743fc788c51` |
+| Premerge main | `279b08de3804ead9be13ac77f00c5d99fbbf8b80`, unchanged since the branch point |
+| Merge commit | `0add21290e9a43cc23233ada56eb1b3aa45508eb`; verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Product decisions | PASS: the owner asked for Phase 2 and created the Google OAuth client. The redirect URIs (`/api/auth/google/callback` on the production origin and on `localhost:8765`) were verified live. The secret stays with the owner |
+| Security and authorization | PASS: possession-only linking. Conflicting seats return `409` and the actor is never switched silently. Bearer requests stay guest-only. `__Host-` cookies (the account cookie is Strict). The Origin check runs whenever the account cookie is present. OIDC uses PKCE, a signed single-use state and full claim validation, with no linking by email |
+| Independent review | PASS after three rounds. Round 1: one major finding (limiter bypass leading to thread starvation) and six minor ones, all fixed. Round 2: two minor issues introduced by those fixes, fixed. Round 3: one remaining gap, fixed. Every finding has a regression test |
+| Guest compatibility | PASS: with accounts off, behaviour is byte-identical (tested). With accounts on, requests without an account cookie get unchanged responses |
+| Financial isolation | PASS: no change to the calculation, the ledgers or the command digests |
+| Regression | PASS: 685 Python tests locally on the branch and on merged `main` |
+| Hosted CI | PASS: [run 47791351367](https://github.com/KAIYI7/settle-table/actions/runs/47791351367) on the exact head (`tests`, `docker-smoke`) |
+| Deployment | PASS: the feature is off by default. No production change was made, and none is authorized by this transition |
+
+**Next transition:** the login and sign-up UI slice (MEDIUM/HIGH). It covers the sign-in screens, Google sign-in, the "save to account" prompt and the way out of a seat conflict, plus an end-to-end test of the real Google exchange. Enabling accounts in production needs the owner's go-ahead and the owner putting the client secret into the host `.env`.
+
 ## 2026-12-07 — Account identity foundation, roadmap Phases 0–1 (PR #70)
 
 **Orchestrator decision: PASS / MERGED.** [PR #70](https://github.com/KAIYI7/settle-table/pull/70) was merged with explicit owner approval. Risk class **HIGH**: authentication, session management, persistence and an additive schema migration.
