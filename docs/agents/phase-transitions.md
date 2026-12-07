@@ -1,5 +1,23 @@
 # Phase transition decisions
 
+## 2026-12-08 — Signed-in devices and sign out of other devices, roadmap Phase 4 slice B (PR #76)
+
+**Orchestrator decision: PASS / MERGED.** [PR #76](https://github.com/KAIYI7/settle-table/pull/76) was merged autonomously under the owner's standing proceed permission. It is not deployed; deploying is the owner's decision. Risk class **HIGH**: session management and an additive schema migration. Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §5–§6.
+
+| | |
+| --- | --- |
+| Reviewed head | `a200eb938dcc5efe96d2eea02c91750c9892b6a7` |
+| Premerge main | `3d6edc036651696dd6124b2c4b2e55b1103c845a` |
+| Merge commit | `edc857e33547dbff7f01f150ab1c4a7f8ebd2115` (merge commit, non-fast-forward); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after two fix rounds. The first pass found 1 MAJOR: "Sign out other devices" counted and audited expired sessions, so the UI could report devices that were not signed in. It also found 2 MINOR (devices-card error and focus handling, test gaps) and 4 NIT. All were fixed with regression tests. The re-review found 1 new MAJOR introduced by the migration fix: threads starting at once on a pre-PR database could race on `ALTER TABLE` and fail with `storage_error`, reproduced in 21 of 40 rounds. Fixed with `_add_column_once`, which re-checks the column after a failed ALTER. A Barrier regression test fails in 6 of 10 rounds on the earlier head and passes now. The final re-review returned PASS with no remaining issues; 100 rounds of the race script produced no failures. |
+| Secrets and isolation (D1–D3) | PASS: the device list carries only `current, device, created_at, last_active_at, expires_at`. There is no verifier, token, session id, account id, raw User-Agent or IP. The account comes only from the cookie session, inside the same transaction. "Sign out other devices" re-authenticates inside `BEGIN IMMEDIATE`, keeps exactly the current session, counts only live sessions and audits only when it ended one. |
+| Concurrency and failure injection | PASS: two devices pressing the button at once leaves exactly one session alive. `before_commit` revokes nothing; `after_commit` reports `commit_uncertain`, with the sessions revoked and one audit row. Concurrent startup migration of a pre-PR database is safe. |
+| UI | PASS: escaped server strings, stale-response guards, 401 sends the user to sign-in, and the list reloads after a failed or uncertain sign-out. Targets are at least 44px with no overflow at 320, 375, 390 and 430px. The Impeccable detector found nothing in the new code. |
+| Tests | PASS: 794 Python tests locally on the exact head, plus the account login, My Meals and new multi-context browser tests. The new `tools/verify_account_and_my_meals_flow.mjs` runs in CI. Hosted CI run 47869575041 (`tests`, `docker-smoke`) is green on the exact head. |
+
 ## 2026-12-08 — Account audit log and offline organizer recovery CLI, roadmap Phase 4 slice A (PR #75)
 
 **Orchestrator decision: PASS / MERGED.** [PR #75](https://github.com/KAIYI7/settle-table/pull/75) was merged autonomously under the owner's standing proceed permission. It is not deployed; deploying is the owner's decision. Risk class **HIGH**: authentication events, persistence, a privileged offline tool and an additive schema migration. Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §3–§4.
