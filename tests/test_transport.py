@@ -751,6 +751,86 @@ class TransportTests(unittest.TestCase):
         res_trav2 = self.client.get('/static/%2e%2e%2ftransport.py')
         self.assertEqual(res_trav2['status'], 404)
 
+    def test_html_shells_reference_content_versioned_assets(self):
+        # Cloudflare turns the origin's no-cache on /static/* into a 4-hour browser cache,
+        # so every HTML shell must name each asset by its current content hash.
+        from settletable.transport import STATIC_DIR, content_version
+        expected = {
+            name: content_version((STATIC_DIR / name).read_bytes())
+            for name in ('style.css', 'app.js', 'favicon.svg')
+        }
+        shells = ['/', '/invite/' + 'A' * 43, '/join/m1', '/claim/' + 'B' * 43,
+                  '/claim-organizer/' + 'C' * 43]
+        for shell in shells:
+            with self.subTest(shell=shell):
+                res = self.client.get(shell)
+                self.assertEqual(res['status'], 200)
+                self.assertEqual(res['headers']['Cache-Control'], 'no-store, no-cache, must-revalidate')
+                body = res['body'].decode('utf-8')
+                for name, version in expected.items():
+                    self.assertIn(f'"/static/{name}?v={version}"', body)
+                    self.assertNotIn(f'/static/{name}"', body)
+                    self.assertNotIn(f"/static/{name}'", body)
+
+    def test_versioned_asset_is_immutable_only_for_matching_hash(self):
+        from settletable.transport import STATIC_DIR, content_version
+        body = (STATIC_DIR / 'app.js').read_bytes()
+        current = content_version(body)
+
+        res = self.client.get(f'/static/app.js?v={current}')
+        self.assertEqual(res['status'], 200)
+        self.assertEqual(res['headers']['Cache-Control'], 'public, max-age=31536000, immutable')
+        self.assertEqual(res['body'], body)
+
+        # A stale or bogus version still gets the current file, but never a long cache:
+        # otherwise a cache could pin today's content under yesterday's URL.
+        for query in ('?v=0000000000000000', '?v=', '?v=' + current + 'x', '?x=1', ''):
+            with self.subTest(query=query):
+                other = self.client.get('/static/app.js' + query)
+                self.assertEqual(other['status'], 200)
+                self.assertEqual(other['headers']['Cache-Control'], 'no-store')
+                self.assertEqual(other['body'], body)
+        # Only the first v counts, and the hash comparison is exact (no case folding).
+        self.assertEqual(self.client.get(f'/static/app.js?v={current}&v=0')['headers']['Cache-Control'],
+                         'public, max-age=31536000, immutable')
+        self.assertEqual(self.client.get(f'/static/app.js?v=0&v={current}')['headers']['Cache-Control'],
+                         'no-store')
+        if current != current.upper():
+            self.assertEqual(self.client.get(f'/static/app.js?v={current.upper()}')['headers']['Cache-Control'],
+                             'no-store')
+        # The unversioned /favicon.ico alias keeps its revalidating cache.
+        self.assertEqual(self.client.get('/favicon.ico')['headers']['Cache-Control'], 'no-cache')
+
+        # Versioning never widens the static allow-list.
+        self.assertEqual(self.client.get(f'/static/unknown.txt?v={current}')['status'], 404)
+
+    def test_asset_version_follows_content_changes(self):
+        import os, shutil, tempfile
+        from unittest import mock
+        from settletable import transport
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for name in ('index.html', 'style.css', 'app.js', 'favicon.svg'):
+            shutil.copy(transport.STATIC_DIR / name, tmp / name)
+        with mock.patch.object(transport, 'STATIC_DIR', tmp), \
+                mock.patch.dict(transport._asset_version_cache, clear=True):
+            before = self.client.get('/')['body']
+            old_version = transport.content_version((tmp / 'app.js').read_bytes())
+            st = os.stat(tmp / 'app.js')
+            (tmp / 'app.js').write_bytes((tmp / 'app.js').read_bytes() + b'\n// changed\n')
+            os.utime(tmp / 'app.js', ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            after = self.client.get('/')['body']
+            new_version = transport.content_version((tmp / 'app.js').read_bytes())
+            # After a deploy, the old URL must not be cached; the new one is immutable.
+            stale = self.client.get(f'/static/app.js?v={old_version}')
+            fresh = self.client.get(f'/static/app.js?v={new_version}')
+        self.assertNotEqual(old_version, new_version)
+        self.assertEqual(stale['headers']['Cache-Control'], 'no-store')
+        self.assertTrue(stale['body'].endswith(b'// changed\n'))
+        self.assertEqual(fresh['headers']['Cache-Control'], 'public, max-age=31536000, immutable')
+        self.assertNotEqual(before, after)
+        self.assertIn(f'/static/app.js?v={new_version}'.encode(), after)
+
     def test_snapshot_returns_authenticated_participant_context(self):
         boot = self.client.post('/api/meals/m1/bootstrap', body={
             'participants': [
