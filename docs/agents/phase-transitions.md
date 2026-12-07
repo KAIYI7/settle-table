@@ -18,7 +18,7 @@
 | Independent review | PASS WITH FIXES. Fixed with regression tests: F1 and F2 (stale renders), F3 (one bad meal blanked the list) and F7 (test gaps). F4 (cost per request, no rate limit) is accepted as a known limitation |
 | Guest compatibility | PASS: accounts off is unchanged. All existing browser tests pass, and so does the account sign-in UI test |
 | Accessibility and mobile | PASS: no overflow, and touch targets of at least 44px at 320, 375, 390 and 430px. Focus moves to the heading, the current page is marked, reduced motion is respected. The detector reports no new findings |
-| Regression | PASS: 725 Python tests locally on the reviewed head. All 15 browser tests pass in hosted CI on the reviewed head, and locally on the first commit (the My Meals and account UI tests also locally on the reviewed head) |
+| Regression | PASS: 725 Python tests locally on the reviewed head. All 15 browser tests pass in hosted CI on the reviewed head, and locally on the first commit (the My Meals test also locally on the reviewed head) |
 | Hosted CI | PASS: [run 47833429488](https://github.com/KAIYI7/settle-table/actions/runs/47833429488) on the exact head (`tests` including the My Meals browser test, and `docker-smoke`) |
 | Deployment | PASS: not deployed. Production still runs the image built from `681a179`. Redeploying is the owner's decision |
 
