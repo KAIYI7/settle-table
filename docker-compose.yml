@@ -42,6 +42,12 @@ services:
       - SETTLETABLE_RATE_LIMIT_HOURLY=${SETTLETABLE_RATE_LIMIT_HOURLY:-5}
       - SETTLETABLE_RATE_LIMIT_DAILY=${SETTLETABLE_RATE_LIMIT_DAILY:-10}
       - SETTLETABLE_ALLOW_INSECURE_PUBLIC_CREATION=${SETTLETABLE_ALLOW_INSECURE_PUBLIC_CREATION:-0}
+      # Optional accounts and Google sign-in (disabled by default). The Google settings
+      # are ignored while accounts are off. Keep the client secret in the host .env only.
+      - SETTLETABLE_ACCOUNTS_ENABLED=${SETTLETABLE_ACCOUNTS_ENABLED:-0}
+      - SETTLETABLE_GOOGLE_CLIENT_ID=${SETTLETABLE_GOOGLE_CLIENT_ID:-}
+      - SETTLETABLE_GOOGLE_CLIENT_SECRET=${SETTLETABLE_GOOGLE_CLIENT_SECRET:-}
+      - SETTLETABLE_GOOGLE_REDIRECT_URI=${SETTLETABLE_GOOGLE_REDIRECT_URI:-}
     # Single instance: one SQLite authority (and a fixed container_name).
     # Restart behaviour comes from `restart: unless-stopped` above. Do not add
     # deploy.restart_policy here: Compose v5.7.1 applied it over `restart`.

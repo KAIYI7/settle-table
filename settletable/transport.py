@@ -5,11 +5,13 @@ CSRF mitigation, host-only secure cookies, and unauthenticated landing separatio
 """
 from dataclasses import asdict, is_dataclass
 from fractions import Fraction
+import hmac
 import http.cookies
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -24,9 +26,12 @@ from settletable.authority import (
     RecordTransfer, ReverseTransfer,
     ReportContribution, ConfirmContribution, DeclineContribution, CancelContribution,
     ReportTransfer, ConfirmTransfer, DeclineTransfer, CancelTransfer,
-    Receipt, ReceiptItem, ReceiptAdjustment,
+    Receipt, ReceiptItem, ReceiptAdjustment, AccountCredential,
 )
-from settletable.public_creation import PublicCreationConfig, PublicCreationGate
+from settletable import accounts
+from settletable import identity
+from settletable.identity import ScryptHasher
+from settletable.public_creation import PublicCreationConfig, PublicCreationGate, extract_client_ip
 
 # Status code mappings per Section 5 of SPEC.md
 STATUS_MAP = {
@@ -75,8 +80,17 @@ STATUS_MAP = {
     'amount_exceeds_unfunded': 400,
     'amount_exceeds_debt': 400,
     'amount_exceeds_credit': 400,
+    'invalid_email': 400,
+    'invalid_password': 400,
+    'weak_password': 400,
     # 401 Unauthorized
     'invalid_session': 401,
+    'invalid_credentials': 401,
+    # Account sign-in conflicts and throttling
+    'account_exists': 409,
+    'membership_conflict': 409,
+    'no_password': 409,
+    'login_throttled': 429,
     # 403 Forbidden
     'forbidden': 403,
     'origin_mismatch': 403,
@@ -168,6 +182,15 @@ MAX_TOTAL_HEADERS_BYTES = 16_384  # 16 KB
 MAX_JSON_DEPTH = 10
 MAX_INT_DIGITS = 19
 TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organizer-claims)/)[A-Za-z0-9_-]{43}')
+# Authenticated meal routes on which an account cookie is resolved against the guest
+# credential (SPEC account-auth-routes §6). session/rotate stays guest-only, and the
+# unauthenticated redeem/claim/inspect routes never resolve. POST join-requests (create)
+# is excluded at the call site.
+_ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
+    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-simulation|checkout-demo|organizer-claims'
+    r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
+    r'|receipt/photo/share|export/notion|export/notion/public-url)')
+_ASSOCIATE_ROUTE = re.compile(r'/api/meals/([A-Za-z0-9_-]+)/associate-account')
 STATIC_DIR = Path(__file__).parent / 'static'
 STATIC_FILES = {
     'style.css': 'text/css; charset=utf-8',
@@ -186,13 +209,13 @@ def redact_log_string(s: str) -> str:
     # 3. HTTP Authorization headers
     s = re.sub(r'(Bearer\s+)[A-Za-z0-9_-]+', r'\1[REDACTED]', s, flags=re.IGNORECASE)
     # 4. Cookies
-    s = re.sub(r'(settletable_session=)[A-Za-z0-9_-]+', r'\1[REDACTED]', s)
+    s = re.sub(r'((?:settletable_session|settletable_account|settletable_oauth)=)[A-Za-z0-9_.-]+', r'\1[REDACTED]', s)
     # 5. Notion and integration tokens
     s = re.sub(r'(secret_|ntn_)[A-Za-z0-9_-]{10,}', r'\1[REDACTED]', s)
-    # 6. Query strings: token, claim_token, cred, credential (matches start of query string or after ? / &)
-    s = re.sub(r'((?:^|[?&])(?:token|claim_token|invitation_token|cred|credential)=)[A-Za-z0-9_-]+', r'\1[REDACTED]', s, flags=re.IGNORECASE)
+    # 6. Query strings: token, claim_token, cred, credential, and the OAuth callback's code and state
+    s = re.sub(r'((?:^|[?&])(?:token|claim_token|invitation_token|cred|credential|code|state)=)[^&#\s]+', r'\1[REDACTED]', s, flags=re.IGNORECASE)
     # 7. JSON fields in logged request/response payloads or diagnostic messages
-    s = re.sub(r'"(?:token|claim_token|invitation_token|cred|credential|organizer_credential|settletable_session)"\s*:\s*"[^"]+"', r'"token":"[REDACTED]"', s)
+    s = re.sub(r'"(?:token|claim_token|invitation_token|cred|credential|organizer_credential|settletable_session|settletable_account|password|current_password|new_password)"\s*:\s*"[^"]+"', r'"token":"[REDACTED]"', s)
     return s
 
 
@@ -305,7 +328,8 @@ class SettleTableApp:
                  server_origin='http://localhost:8000', clock=None, logger=None, ocr_engine=None,
                  notion_client=None, allow_sync_export=False, simulation_config=None, simulation_client=None,
                  checkout_demo_config=None, checkout_demo_client=None,
-                 storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None):
+                 storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None,
+                 account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None):
         self.db_path = str(db_path)
         self.storage_dir = Path(storage_dir) if storage_dir is not None else None
         self.allowed_hosts = set(allowed_hosts)
@@ -335,6 +359,23 @@ class SettleTableApp:
         else:
             cfg = public_creation_config or PublicCreationConfig.from_env(self.server_origin)
             self.public_creation_gate = PublicCreationGate(cfg, clock=self.clock)
+        # Accounts are off unless configured (SPEC account-auth-routes §2); when off the
+        # account cookie is never read and every /api/auth route is 404.
+        self.account_config = (accounts.AccountConfig.from_env(self.server_origin)
+                               if account_config is accounts.FROM_ENV else account_config)
+        google = self.account_config.google if self.account_config is not None else None
+        self.google_client = (google_client or (accounts.GoogleOidcClient(google, clock=self.clock)
+                                                if google is not None else None))
+        if self.account_config is None:
+            self.google_client = None
+        # HTTP callers fail fast with 503 busy when both hashing slots are taken, so a
+        # burst of sign-ins can never park every server thread on the scrypt gate.
+        self.password_hasher = password_hasher or ScryptHasher(wait_seconds=0.5)
+        self.account_limiter = account_limiter or accounts.RateLimiter(clock=self.clock)
+        # Per-process key signing the pending-sign-in cookie; a restart voids pending sign-ins.
+        self._oauth_key = secrets.token_bytes(32)
+        self._used_oauth_states = {}
+        self._used_oauth_lock = threading.Lock()
 
     def _get_session_ttl(self):
         if getattr(self, 'session_ttl', None) is not None:
@@ -366,7 +407,8 @@ class SettleTableApp:
 
     def get_authority(self):
         if not hasattr(self._local, 'authority') or self._local.authority is None:
-            self._local.authority = Authority(self.db_path, clock=self.clock, storage_dir=self.storage_dir)
+            self._local.authority = Authority(self.db_path, clock=self.clock, storage_dir=self.storage_dir,
+                                              password_hasher=self.password_hasher)
         return self._local.authority
 
     def close(self):
@@ -406,7 +448,7 @@ class SettleTableApp:
 
     def _status_text(self, code):
         texts = {
-            200: 'OK', 201: 'Created',
+            200: 'OK', 201: 'Created', 302: 'Found',
             400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
             404: 'Not Found', 409: 'Conflict', 411: 'Length Required',
             413: 'Payload Too Large', 429: 'Too Many Requests',
@@ -485,6 +527,8 @@ class SettleTableApp:
 
         cookie_header = environ.get('HTTP_COOKIE', '')
         cookie_cred = None
+        account_token = None
+        oauth_value = None
         if cookie_header:
             cookie = http.cookies.SimpleCookie()
             try:
@@ -493,6 +537,9 @@ class SettleTableApp:
                     cookie_cred = cookie['settletable_session'].value
             except Exception:
                 pass
+            if self.account_config is not None:
+                account_token = accounts.single_cookie(cookie_header, accounts.ACCOUNT_COOKIE)
+                oauth_value = accounts.single_cookie(cookie_header, accounts.OAUTH_COOKIE)
 
         if bearer_cred and cookie_cred and bearer_cred != cookie_cred:
             raise TransportError('conflicting_credentials', 400)
@@ -519,8 +566,8 @@ class SettleTableApp:
             if action_hdr != '1':
                 raise TransportError('missing_action_header', 400)
 
-            # Origin check: required if cookie was used OR if unauthenticated browser request
-            if used_cookie or not bearer_cred:
+            # Origin check: required if any cookie was sent (guest or account) OR if unauthenticated browser request
+            if used_cookie or not bearer_cred or account_token is not None:
                 origin = environ.get('HTTP_ORIGIN')
                 if origin:
                     if origin == 'null' or origin.rstrip('/') != self.server_origin:
@@ -567,6 +614,25 @@ class SettleTableApp:
 
         # 4. Route matching
         authority = self.get_authority()
+
+        # Account sign-in (SPEC account-auth-routes). Only when accounts are on, and never
+        # for bearer requests, which keep their guest-only semantics exactly.
+        account_cred = None
+        if self.account_config is not None:
+            if bearer_cred:
+                account_token = None
+            if account_token:
+                account_cred = AccountCredential(account_token)
+            account_response = self._dispatch_accounts(
+                authority, environ, method, path, body_data, account_token, oauth_value,
+                account_cred, active_cred, used_cookie)
+            if account_response is not None:
+                return account_response
+            if account_cred is not None:
+                m_resolve = _ACCOUNT_RESOLVED_MEAL_ROUTE.fullmatch(path)
+                if m_resolve and not (method == 'POST' and m_resolve.group(2) == 'join-requests'):
+                    active_cred = self._resolve_meal_credential(
+                        authority, m_resolve.group(1), active_cred, account_cred)
 
         # Static asset serving (HTML shell and static files)
         if method == 'GET':
@@ -625,6 +691,9 @@ class SettleTableApp:
                     'turnstile_sitekey': cfg.turnstile_sitekey,
                     'max_diners': cfg.max_public_diners,
                 }
+                if self.account_config is not None:
+                    out['accounts_enabled'] = True
+                    out['google_signin_enabled'] = self.google_client is not None
                 return 200, self._default_headers(), serialize_json(out)
 
         # Unauthenticated invitation inspection:
@@ -721,6 +790,7 @@ class SettleTableApp:
                 'meal_id': meal_id,
                 'participant_id': session_grant.participant_id,
             }
+            out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
             return 200, headers, serialize_json(out)
 
         # Create Join Request POST /api/meals/{meal_id}/join-requests
@@ -783,6 +853,7 @@ class SettleTableApp:
                 'participant_id': session_grant.participant_id,
                 'status': 'claimed',
             }
+            out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
             return 200, headers, serialize_json(out)
 
         # Claim Organizer Session:
@@ -808,6 +879,9 @@ class SettleTableApp:
                 'participant_id': session_grant.participant_id,
                 'status': 'claimed',
             }
+            # Claiming re-keys the organizer seat, which evicts any account bound to it
+            # (Phase 1 I6); a signed-in claimer is re-bound here.
+            out.update(self._link_new_seat(authority, account_cred, session_grant.credential, meal_id))
             return 200, headers, serialize_json(out)
 
         # Public Self-Service Meal Creation POST /api/meals/public-create
@@ -892,12 +966,14 @@ class SettleTableApp:
 
             session_ttl = self._get_session_ttl()
             try:
+                creator_account = self._valid_account(authority, account_cred)
                 b_res = authority.bootstrap(
                     meal_id,
                     tuple(parts),
                     session_ttl=session_ttl,
                     max_total_meals=self.public_creation_gate.config.max_total_meals,
                     max_meals_per_day=self.public_creation_gate.config.max_meals_per_day,
+                    account=creator_account,
                 )
             except Exception:
                 self.public_creation_gate.clear_idempotency_entry(client_ip, idempotency_key)
@@ -924,6 +1000,8 @@ class SettleTableApp:
                     'expires': b_res.organizer_claim.expires,
                     'claim_url': f"{self.server_origin}/#/claim-organizer/{b_res.organizer_claim.token}",
                 }
+            if account_cred is not None:
+                out['account_linked'] = creator_account is not None
 
             self.public_creation_gate.store_idempotency_result(client_ip, idempotency_key, out)
             return 201, headers, serialize_json(out)
@@ -958,7 +1036,8 @@ class SettleTableApp:
             except (KeyError, TypeError):
                 raise TransportError('invalid_input', 400)
             session_ttl = self._get_session_ttl()
-            b_res = authority.bootstrap(meal_id, tuple(parts), session_ttl=session_ttl)
+            creator_account = self._valid_account(authority, account_cred)
+            b_res = authority.bootstrap(meal_id, tuple(parts), session_ttl=session_ttl, account=creator_account)
             organizer_session = next(s for s, p in zip(b_res.sessions, parts) if p.organizer)
             headers = self._default_headers()
             headers.append(('Set-Cookie', f'settletable_session={organizer_session.credential}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={session_ttl}'))
@@ -977,6 +1056,8 @@ class SettleTableApp:
                     'expires': b_res.organizer_claim.expires,
                     'claim_url': f"{self.server_origin}/#/claim-organizer/{b_res.organizer_claim.token}",
                 }
+            if account_cred is not None:
+                out['account_linked'] = creator_account is not None
             return 201, headers, serialize_json(out)
 
         # Snapshot GET /api/meals/{meal_id}/snapshot
@@ -1574,6 +1655,296 @@ class SettleTableApp:
                 return 202, self._default_headers(), serialize_json(out)
 
         raise TransportError('not_found', 404)
+
+    # --- Accounts (SPEC account-auth-routes) ------------------------------------
+
+    def _dispatch_accounts(self, authority, environ, method, path, body_data, account_token, oauth_value,
+                           account_cred, guest_cred, used_cookie):
+        """Handle /api/auth/* and associate-account, or return None for any other route."""
+        if path == '/api/auth/session' and method == 'GET':
+            out = {'ok': True, 'signed_in': False, 'google_enabled': self.google_client is not None}
+            headers = self._default_headers()
+            if account_token:
+                info = self._account_info(authority, account_token)
+                if info is None:
+                    headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+                else:
+                    out['signed_in'] = True
+                    out['account'] = info
+            return 200, headers, serialize_json(out)
+
+        if path == '/api/auth/register' and method == 'POST':
+            limited = self._account_rate_limit('register', environ)
+            if limited:
+                return limited
+            email, password, display_name = self._account_fields(body_data, ('email', 'password', 'display_name'))
+            limited = self._scrypt_budget()
+            if limited:
+                return limited
+            grant = authority.register_password_account(email, password, display_name)
+            return self._signed_in(authority, grant, account_token, 201)
+
+        if path == '/api/auth/login' and method == 'POST':
+            limited = self._account_rate_limit('login', environ)
+            if limited:
+                return limited
+            email, password = self._account_fields(body_data, ('email', 'password'))
+            limited = self._scrypt_budget()
+            if limited:
+                return limited
+            grant = authority.sign_in_with_password(email, password)
+            return self._signed_in(authority, grant, account_token, 200)
+
+        if path == '/api/auth/logout' and method == 'POST':
+            self._account_fields(body_data, ())
+            if account_token:
+                self._revoke_quietly(authority, account_token)
+            headers = self._default_headers()
+            headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+            return 200, headers, serialize_json({'ok': True, 'signed_in': False})
+
+        if path == '/api/auth/logout-all' and method == 'POST':
+            self._account_fields(body_data, ())
+            if not account_token:
+                raise TransportError('invalid_session', 401)
+            try:
+                revoked = authority.revoke_all_account_sessions(AccountCredential(account_token))
+            except AuthorityError as error:
+                if error.code not in ('invalid_session', 'invalid_input'):
+                    raise
+                status, headers, body = self._format_error('invalid_session', 401)
+                headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+                return status, headers, body
+            headers = self._default_headers()
+            headers.append(('Set-Cookie', accounts.clear_account_cookie()))
+            return 200, headers, serialize_json({'ok': True, 'signed_in': False, 'revoked': revoked})
+
+        if path == '/api/auth/password' and method == 'POST':
+            limited = self._account_rate_limit('password', environ)
+            if limited:
+                return limited
+            current, new = self._account_fields(body_data, ('current_password', 'new_password'))
+            if not account_token or self._valid_account(authority, AccountCredential(account_token)) is None:
+                # Checked before charging the shared hashing budget, so dead or junk
+                # cookies cannot drain it without any hash being run.
+                raise TransportError('invalid_session', 401)
+            limited = self._scrypt_budget()
+            if limited:
+                return limited
+            authority.change_password(AccountCredential(account_token), current, new)
+            return 200, self._default_headers(), serialize_json({'ok': True})
+
+        if path == '/api/auth/google/start' and method == 'GET':
+            if self.google_client is None:
+                return self._signin_error_redirect('google_unavailable')
+            if self._account_rate_limit('google_start', environ):
+                return self._signin_error_redirect('rate_limited')
+            oauth_request = accounts.OAuthRequest.new(self.clock())
+            return self._redirect(self.google_client.authorization_url(oauth_request),
+                                  [accounts.oauth_cookie(oauth_request.cookie_value(self._oauth_key))])
+
+        if path == accounts.CALLBACK_PATH and method == 'GET':
+            return self._google_callback(authority, environ, account_token, oauth_value)
+
+        m_assoc = _ASSOCIATE_ROUTE.fullmatch(path)
+        if m_assoc and method == 'POST':
+            self._account_fields(body_data, ())
+            limited = self._account_rate_limit('associate', environ)
+            if limited:
+                return limited
+            if account_cred is None or not guest_cred:
+                raise TransportError('invalid_session', 401)
+            meal_id = m_assoc.group(1)
+            participant_id, is_organizer = authority.bind_meal_membership(account_cred, guest_cred, meal_id)
+            headers = self._default_headers()
+            if used_cookie:
+                # The account now carries this seat, so the guest cookie is redundant.
+                headers.append(('Set-Cookie', 'settletable_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'))
+            out = {'ok': True, 'meal_id': meal_id, 'participant_id': participant_id, 'is_organizer': is_organizer}
+            return 200, headers, serialize_json(out)
+        return None
+
+    def _google_callback(self, authority, environ, account_token, oauth_value):
+        clear = [accounts.clear_oauth_cookie()]
+        if self.google_client is None:
+            return self._signin_error_redirect('google_unavailable', clear)
+        if self._account_rate_limit('google_callback', environ):
+            return self._signin_error_redirect('rate_limited', clear)
+        try:
+            params = parse_qs(environ.get('QUERY_STRING', ''), keep_blank_values=True, max_num_fields=10)
+        except ValueError:
+            return self._signin_error_redirect('google_state_mismatch', clear)
+        if any(len(v) != 1 for v in params.values()):
+            return self._signin_error_redirect('google_state_mismatch', clear)
+        query = {k: v[0] for k, v in params.items()}
+        now = self.clock()
+        pending = accounts.OAuthRequest.parse(oauth_value, now, self._oauth_key)
+        state = query.get('state', '')
+        if (pending is None or not isinstance(state, str) or not state.isascii()
+                or not hmac.compare_digest(state.encode('ascii'), pending.state.encode('ascii'))
+                or not self._consume_oauth_state(pending, now)):
+            return self._signin_error_redirect('google_state_mismatch', clear)
+        if 'error' in query:
+            return self._signin_error_redirect('google_cancelled', clear)
+        try:
+            claims = self.google_client.exchange(query.get('code'), pending)
+        except accounts.OidcError as error:
+            return self._signin_error_redirect(error.code, clear)
+        email, email_verified = claims['email'], claims['email_verified']
+        try:
+            email = identity.normalize_email(email) if email is not None else None
+        except identity.IdentityError:
+            # An address we cannot store is dropped, not fatal: the account still signs in.
+            email, email_verified = None, False
+        try:
+            grant = authority.sign_in_with_verified_identity(
+                'google', claims['sub'], email=email, email_verified=email_verified,
+                display_name=claims['name'])
+        except AuthorityError:
+            return self._signin_error_redirect('signin_failed', clear)
+        if account_token:
+            self._revoke_quietly(authority, account_token)
+        cookies = clear + [accounts.account_cookie(grant.token, self._account_cookie_age(grant))]
+        return self._redirect('/', cookies)
+
+    def _consume_oauth_state(self, pending, now):
+        """Each pending sign-in completes at most once in this process (replay guard)."""
+        with self._used_oauth_lock:
+            for state, expiry in list(self._used_oauth_states.items()):
+                if expiry <= now:
+                    del self._used_oauth_states[state]
+            if pending.state in self._used_oauth_states:
+                return False
+            while len(self._used_oauth_states) >= 10000:
+                # Only server-signed states get here (bounded by the start limiter); evict the oldest.
+                del self._used_oauth_states[next(iter(self._used_oauth_states))]
+            self._used_oauth_states[pending.state] = pending.issued + accounts.OAUTH_COOKIE_TTL + accounts.CLOCK_LEEWAY
+            return True
+
+    def _resolve_meal_credential(self, authority, meal_id, guest_cred, account_cred):
+        """Pick the credential a meal route acts as (SPEC account-auth-routes §6)."""
+        account_seat = self._seat(authority, account_cred, meal_id)
+        if account_seat is None:
+            return guest_cred
+        if not guest_cred:
+            return account_cred
+        guest_seat = self._seat(authority, guest_cred, meal_id)
+        if guest_seat is None or guest_seat == account_seat:
+            return account_cred
+        # Never switch actors silently.
+        raise TransportError('conflicting_credentials', 409)
+
+    @staticmethod
+    def _seat(authority, credential, meal_id):
+        try:
+            return authority.authenticate(credential, meal_id)[0]
+        except AuthorityError as error:
+            if error.code in ('invalid_session', 'invalid_input'):
+                return None
+            raise
+
+    @staticmethod
+    def _valid_account(authority, account_cred):
+        """The account credential when it is currently valid, else None."""
+        if account_cred is None:
+            return None
+        try:
+            authority.authenticate_account(account_cred)
+        except AuthorityError as error:
+            if error.code in ('invalid_session', 'invalid_input'):
+                return None
+            raise
+        return account_cred
+
+    @staticmethod
+    def _link_new_seat(authority, account_cred, guest_credential, meal_id):
+        """Bind a just-issued guest seat to the signed-in account (SPEC §7).
+
+        A failed link never undoes the redemption: the guest session stays the fallback.
+        Requests without an account cookie get no extra fields."""
+        if account_cred is None:
+            return {}
+        try:
+            authority.bind_meal_membership(account_cred, guest_credential, meal_id)
+        except AuthorityError as error:
+            return {'account_linked': False, 'account_link_error': error.code}
+        return {'account_linked': True}
+
+    @staticmethod
+    def _account_info(authority, account_token):
+        try:
+            info = authority.authenticate_account(AccountCredential(account_token))
+        except AuthorityError as error:
+            if error.code in ('invalid_session', 'invalid_input'):
+                return None
+            raise
+        return {
+            'display_name': info.display_name,
+            'email': info.email,
+            'email_verified': info.email_verified,
+            'providers': list(info.providers),
+        }
+
+    def _signed_in(self, authority, grant, previous_token, status):
+        # A fresh token on every sign-in; the one presented before is revoked (no fixation).
+        if previous_token:
+            self._revoke_quietly(authority, previous_token)
+        headers = self._default_headers()
+        headers.append(('Set-Cookie', accounts.account_cookie(grant.token, self._account_cookie_age(grant))))
+        out = {'ok': True, 'signed_in': True, 'created': bool(grant.created),
+               'account': self._account_info(authority, grant.token)}
+        return status, headers, serialize_json(out)
+
+    def _account_cookie_age(self, grant):
+        return max(1, int(grant.expires - self.clock()))
+
+    @staticmethod
+    def _revoke_quietly(authority, token):
+        try:
+            authority.revoke_account_session(AccountCredential(token))
+        except AuthorityError:
+            pass
+
+    @staticmethod
+    def _account_fields(body_data, keys):
+        if type(body_data) is not dict or set(body_data) != set(keys):
+            raise TransportError('invalid_input', 400)
+        values = tuple(body_data[k] for k in keys)
+        if any(type(v) is not str for v in values):
+            raise TransportError('invalid_input', 400)
+        return values
+
+    def _account_rate_limit(self, bucket, environ):
+        return self._limited(self.account_limiter.hit(bucket, accounts.limiter_key(extract_client_ip(environ))))
+
+    def _scrypt_budget(self):
+        """The shared, all-client budget, charged only once a request is about to hash."""
+        return self._limited(self.account_limiter.hit('scrypt_global', accounts.GLOBAL_KEY))
+
+    def _limited(self, retry_after):
+        if not retry_after:
+            return None
+        headers = self._default_headers()
+        headers.append(('Retry-After', str(retry_after)))
+        return 429, headers, serialize_json({'ok': False, 'error': 'rate_limit_exceeded', 'detail': None,
+                                             'retry_after': retry_after})
+
+    def _signin_error_redirect(self, code, cookies=()):
+        if code not in accounts.REDIRECT_ERRORS:
+            raise ValueError('unknown sign-in error code')
+        return self._redirect(f'/#/signin?error={code}', cookies)
+
+    @staticmethod
+    def _redirect(location, cookies=()):
+        headers = [
+            ('Location', location),
+            ('Cache-Control', 'no-store'),
+            ('X-Content-Type-Options', 'nosniff'),
+            ('Referrer-Policy', 'no-referrer'),
+            ('Content-Length', '0'),
+        ]
+        headers.extend(('Set-Cookie', c) for c in cookies)
+        return 302, headers, b''
 
     def _default_headers(self):
         return [
