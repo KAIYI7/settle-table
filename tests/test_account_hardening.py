@@ -103,8 +103,8 @@ class SignOutEverywhereVersusMealReads(ConcurrencyCase):
     """C1: once "sign out everywhere" commits, no read through the account succeeds.
 
     ``committed`` is set when the write call returns, just after the real COMMIT, so a
-    read starting in that short gap is classed as "before" and may still be refused;
-    every read started after the flag is checked."""
+    read starting in that short gap is classed as "before" and is not checked (it may
+    succeed or be refused); every read started after the flag is checked."""
 
     def test_reads_after_the_commit_are_refused(self):
         for round_number in range(ROUNDS):
