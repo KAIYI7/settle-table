@@ -182,8 +182,7 @@ class LinkOrganizerTests(AdminCase):
     def test_os_error_is_a_clean_error(self):
         with mock.patch.object(admin.tempfile, 'TemporaryDirectory', side_effect=PermissionError(13, 'Permission denied')):
             code, out, err = self.link('--confirm')
-        self.assertEqual((code, out, err), (1, '', 'Error: Permission denied
-'))
+        self.assertEqual((code, out, err), (1, '', 'Error: Permission denied\n'))
         self.assertEqual(self.memberships(), [])
 
     def test_dry_run_does_not_migrate_an_older_database(self):
