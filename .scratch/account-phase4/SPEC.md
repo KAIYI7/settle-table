@@ -71,6 +71,7 @@ Notes:
   - rows with no account keep the newest 1,000 (an attacker hammering unknown emails or the callback can only churn this pool, never evict account history);
   - the whole table keeps the newest 200,000 rows as a backstop. It counts rows, not ids (pool pruning deletes rows, so ids grow faster than the table), and runs on every 1,000th insert because the count scans the primary key.
   All pruning uses the `(account_id, id)` index or the primary key.
+- **Accepted risk (review N1).** Any table-wide count cap can be pushed by someone who controls many accounts: about 800 accounts with about 250 events each would start the total backstop and trim the oldest rows table-wide. Registration (5 per hour per IP), the global scrypt budget and per-IP limits make that days of multi-IP effort for no gain beyond trimming old history. Accepted; revisit with the retention decision (§15.2).
 - **A4 — not exposed over HTTP.** No route reads the table. The owner reads it with the offline CLI (§4.3).
 
 ## 4. Offline organizer recovery CLI (PR A)

@@ -124,7 +124,7 @@ def link_organizer(db, meal_id, account_id, confirm, out):
         return 0
     # Receipt photos are never touched; a scratch directory keeps Authority from
     # creating a photo folder next to the database.
-    with tempfile.TemporaryDirectory() as scratch:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         authority = Authority(str(db), storage_dir=scratch)
         try:
             plan = authority.admin_link_organizer(meal_id, account_id)

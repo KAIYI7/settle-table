@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from settletable import admin
 from settletable.authority import AccountCredential, Authority, Participant
@@ -177,6 +178,13 @@ class LinkOrganizerTests(AdminCase):
         code, out, err = self.run_cli('audit', '--db', Path(self.temp.name))
         self.assertEqual((code, out), (1, ''))
         self.assertTrue(err.startswith('Error: '), err)
+
+    def test_os_error_is_a_clean_error(self):
+        with mock.patch.object(admin.tempfile, 'TemporaryDirectory', side_effect=PermissionError(13, 'Permission denied')):
+            code, out, err = self.link('--confirm')
+        self.assertEqual((code, out, err), (1, '', 'Error: Permission denied
+'))
+        self.assertEqual(self.memberships(), [])
 
     def test_dry_run_does_not_migrate_an_older_database(self):
         self.sql('DROP TABLE account_audit_events')
