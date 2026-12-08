@@ -1,5 +1,39 @@
 # Phase transition decisions
 
+## 2026-12-08 — Roadmap Phase 4 deployed and owner UAT run
+
+**Orchestrator decision: PASS.** This closes the two open gates of the Phase 4 CONDITIONAL PASS below. The owner authorized the deploy and the live UAT in chat. The owner did every sign-in and the agent drove the rest.
+
+| Deploy | |
+| --- | --- |
+| Source | `main` at `e35fb08`, pulled fast-forward into the production checkout |
+| Rollback image | `settletable:pre-phase4-20261208` (`b70ef45e8665`, the PR #74 image); new image `ea88ef11eb2f` |
+| Backup | Quiet (app stopped) database and photo backup, `C:\Users\user\SettleTableBackups\pre-phase4-20261208`, manifest `manifest_20261208_132849Z.json`, 5 photos, success |
+| Scope | Only the `settletable` service was rebuilt and recreated; `cloudflared` and the data volume were left alone |
+| Live checks | PASS: `healthz` 200; `/api/public-config` reports accounts and Google sign-in on; `/api/auth/sessions` and `/api/auth/logout-others` return 401 signed out; asset versions changed (`app.js` `f6a47e3ef6e6b88b` to `be5b4735bcd69d5e`, `style.css` `5d9747efb002fc97` to `6b92e638f0454247`); a read-only check in the container found the `account_audit_events` table and the `account_sessions.device_label` column, `quick_check` ok |
+
+| UAT (checklist `.scratch/account-phase4/UAT_CHECKLIST.md`) | Result |
+| --- | --- |
+| Local rehearsal (`run_demo.py --host localhost`, test values only) | PASS: 16/16 scripted checks for C9, C10, C15, D17–D23, E24 and E25, plus the multi-context browser run with screenshots |
+| Live B5, B7, B8 | PASS: two meals created while signed in appear in My meals as Organizer on both devices; five switches between them with no "Session Required" |
+| Live C9–C14 | PASS: the devices list puts this device first with no codes, tokens or emails; "Sign out other devices" reported "Signed out 1 other device."; the signed-out device went to sign-in with "Your sign-in expired. Sign in again." and a saved meal showed "Session Required" with "Sign in to open this meal"; the surviving device kept opening meals; signing back in restored both meals |
+| Live C16 | PASS: Account page at 375 px wide has no horizontal overflow; its buttons are 44 px tall |
+| Live E24, E25 (read-only `admin audit` in the container) | PASS: the rows match the session (Google sign-in, two creator seat links, sign out of other devices) and contain no email, password, token or IP address |
+| Live C15 | Skipped by the owner, since it signs out the owner's own browser; passed in the local rehearsal and in CI |
+| Live D17–D23 | Not run on production (it writes to the live database); passed in the local rehearsal |
+| Live A1–A3, B4, B6 | Not run live; the guest flows are covered by the browser suite in CI |
+
+The second "device" was the desktop app's embedded browser, so it showed as "Chrome on Windows" rather than a phone. The two test meals (`uat-test-1-37ad5b37d7`, `uat-test-2-d30dcdc97d`) remain on the owner's account.
+
+Observations, none blocking:
+- Turnstile fails with error 600010 in the embedded, automation-driven browser; it passes in the owner's own Chrome. Not a defect.
+- Sessions signed in before this deploy have no device label and show as "Unknown device" until the next sign-in. Expected.
+- The organizer recovery banner still says "SettleTable uses private browser cookies instead of accounts" when the organizer is signed in. Copy follow-up.
+- On a device without the meal in its local recent list, My meals derives the title from the meal ID, so "UAT test 2" shows as "Uat test 2" (Phase 3 behaviour; the server does not store titles).
+- The CSP blocks Cloudflare's injected Web Analytics beacon (`static.cloudflareinsights.com`), which logs a console error. It was already there before this deploy.
+
+Still open, not decided here: accepted risk N1, audit and account retention by age (roadmap §15.2), and publishing the Google client out of Testing.
+
 ## 2026-12-08 — Roadmap Phase 4 (admin recovery, hardening and UAT preparation): implementation complete
 
 **Orchestrator decision: CONDITIONAL PASS.** The implementation part of roadmap §12 Phase 4 is merged (PRs #75, #76 and #77). None of it is deployed.
