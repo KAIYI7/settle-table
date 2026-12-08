@@ -28,7 +28,7 @@ The second "device" was the desktop app's embedded browser, so it showed as "Chr
 Observations, none blocking:
 - Turnstile fails with error 600010 in the embedded, automation-driven browser; it passes in the owner's own Chrome. Not a defect.
 - Sessions signed in before this deploy have no device label and show as "Unknown device" until the next sign-in. Expected.
-- The organizer recovery banner still says "SettleTable uses private browser cookies instead of accounts" when the organizer is signed in. Fixed by [PR #78](https://github.com/KAIYI7/settle-table/pull/78) (merge `274c31a`, risk LOW, CI run 48092811586 green on the exact head `0f5d79d`); not deployed yet.
+- The organizer recovery banner still says "SettleTable uses private browser cookies instead of accounts" when the organizer is signed in. Fixed by [PR #78](https://github.com/KAIYI7/settle-table/pull/78) (merge `274c31a`, risk LOW, CI run 48092811586 green on the exact head `0f5d79d`). Deployed on 2026-12-08 with the owner's go-ahead: image `67a04a2a5ffe` built from `9e1c9bc` (rollback `settletable:pre-bannerfix-20261208` = `ea88ef11eb2f`), after a quiet backup (`C:/Users/user/SettleTableBackups/pre-bannerfix-20261208`, manifest `manifest_20261208_154535Z.json`, 5 photos); container healthy, `healthz` 200, `app.js` version `be5b4735bcd69d5e` to `1ad19556761ce3f6`, and the served script carries the new wording.
 - On a device without the meal in its local recent list, My meals derives the title from the meal ID, so "UAT test 2" shows as "Uat test 2" (Phase 3 behaviour; the server does not store titles).
 - The CSP blocks Cloudflare's injected Web Analytics beacon (`static.cloudflareinsights.com`), which logs a console error. It was already there before this deploy.
 
