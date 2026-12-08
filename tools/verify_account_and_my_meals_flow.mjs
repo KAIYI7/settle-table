@@ -473,6 +473,25 @@ async function main() {
       console.log('    ✓ no overflow, targets ≥44px');
     }
 
+    // 9. The organizer recovery banner after creating a meal from Home matches the sign-in state.
+    console.log('[9] Recovery banner wording');
+    const bannerAfterCreate = async (title) => {
+      await A.load(`${O}/#/`, "document.getElementById('create-meal-form')");
+      await A.ev(`__setValue('create-meal-id', ${JSON.stringify(title)}); __setValue('create-org-name', 'Alice');
+        document.getElementById('create-meal-form').requestSubmit(); true`);
+      await A.wait("document.querySelector('#organizer-emergency-banner .recovery-banner-intro') && document.getElementById('emergency-claim-url-input').value");
+      return A.ev("document.querySelector('#organizer-emergency-banner .recovery-banner-intro').textContent.replace(/\\s+/g, ' ').trim()");
+    };
+    const signedInCopy = await bannerAfterCreate('Alice Signed In');
+    assert(signedInCopy.startsWith('This meal is saved to your account') && !signedInCopy.includes('instead of accounts'),
+      `signed-in banner: ${signedInCopy}`);
+    const out = await A.ev("__post('/api/auth/logout', {}).then((r) => r.status)");
+    assert(out === 200, `Alice signs out: ${out}`);
+    const guestCopy = await bannerAfterCreate('Alice Guest');
+    assert(guestCopy.startsWith('Your organizer access is kept in a private cookie') && !guestCopy.includes('instead of accounts'),
+      `signed-out banner: ${guestCopy}`);
+    console.log('    ✓ signed-in and guest organizers get matching recovery wording');
+
     console.log('\n=== ALL ACCOUNT AND MY MEALS SCENARIOS PASSED ===\n');
   } finally {
     for (const chrome of [chromeA, chromeB, chromeC]) {
