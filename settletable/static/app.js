@@ -1458,6 +1458,18 @@ async function loadAccountDevices({ message = '', tone = 'success', focus = fals
   });
 }
 
+// Why the organizer should keep the one-time recovery link. Static copy only.
+function recoveryBannerIntro(snap) {
+  const link = 'this <strong>one-time recovery link</strong>';
+  if (isSignedIn() && snap.account_seat === true) {
+    return `This meal is saved to your account, so you can open it from My meals on any device where you sign in. As a backup, save ${link} to restore organizer access without signing in:`;
+  }
+  if (accountsEnabled()) {
+    return `Your organizer access is kept in a private cookie on this browser. Save ${link} to restore it if you switch devices or clear browser data:`;
+  }
+  return `SettleTable uses private browser cookies instead of accounts. Save ${link} to restore organizer access if you switch devices or clear browser data:`;
+}
+
 function renderAccountSaveCard(snap) {
   if (!isSignedIn() || snap.account_seat !== false) return '';
   return `
@@ -3075,9 +3087,8 @@ function updateMealUI() {
           <div style="font-weight: 600;">⚠️ One-Time Organizer Recovery Link</div>
           <button type="button" id="dismiss-emergency-claim-btn" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.75rem;">Dismiss</button>
         </div>
-        <p style="margin: 0 0 8px 0; font-size: 0.85rem; line-height: 1.4;">
-          SettleTable uses private browser cookies instead of accounts.
-          Save this <strong>one-time recovery link</strong> to restore organizer access if you switch devices or clear browser data:
+        <p class="recovery-banner-intro" style="margin: 0 0 8px 0; font-size: 0.85rem; line-height: 1.4;">
+          ${recoveryBannerIntro(snap)}
         </p>
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
           <input type="text" readonly value="${escapeHtml(state.emergencyRecoveryUrl)}" id="emergency-claim-url-input" style="flex: 1; min-width: 220px; font-size: 0.8rem; background: var(--surface-bg); padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 4px;" />
