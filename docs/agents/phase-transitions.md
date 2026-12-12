@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-13 — Terms of service page and home page description (PR #84)
+
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #84](https://github.com/KAIYI7/settle-table/pull/84) was merged and deployed after the owner approved publishing the terms. Risk MEDIUM: a new public read-only route and public statements; no API, storage or authorization change. Reviewed head `c5c50d6cc5c01f4c1b4da1954a824ab84328318f`; premerge main `6802dd9`; merge `d0f4d553244ea3eb10fc54dd3766b2047d229a47` (`--no-ff`, tree identical to the reviewed head).
+
+| Gate | Disposition |
+| --- | --- |
+| Accuracy of public claims | PASS: independent review checked each claim against the code. No blocker or major; five minor wording and test findings fixed and checked again |
+| Routes | PASS: `HEAD` answers only on `/`, `/privacy` and `/terms`, also on gunicorn; no private route is reachable with it |
+| Local regression | PASS: 900 Python tests on the exact head; both account browser flows |
+| Hosted CI | PASS on the exact head ([run 48997596566](https://github.com/KAIYI7/settle-table/actions/runs/48997596566)) |
+| Deploy | PASS: image `cfb78e65c613` built from `d0f4d55`; backup taken with the app stopped; container healthy about 10 seconds after the stop began; the three pages answer `GET` and `HEAD` with 200; database integrity check ok |
+
+Rollback: image `settletable:pre-terms-20261213` (`0644626eab93`) and the backup folder of the same name. Owner's choices, left as they are: use counts as agreement, no governing law or minimum age is named, and removal has no promised notice. Open: Google brand verification.
+
 ## 2026-12-12 — Deletion request commands and runbook (PR #83)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #83](https://github.com/KAIYI7/settle-table/pull/83) was merged under the owner's standing proceed permission. Risk class **HIGH**: irreversible deletion of shared financial records and personal data. Host CLI only; no schema, route or UI change. Reviewed head `de7966f10e713ea535e698c92ff3fde515bfeaea`; premerge main `cd6ec58`; merge `11369de306fa2c4fea42f3502a682661526a05ee` (`--no-ff`, tree identical to the reviewed head).
