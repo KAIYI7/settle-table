@@ -310,7 +310,7 @@ For real dining events, backups contain sensitive receipts, participant names, a
    ```powershell
    py -3.14 tools\offsite_backup.py setup --dest "<GDRIVE_BACKUPS_DIR>" --confirm-drive-upload
    ```
-   Leave out `--confirm-drive-upload` for a USB drive or network share.
+   For a USB drive or network share use `--no-confirm-drive-upload`. `setup` refuses a folder on the laptop's own drive unless the upload check is on.
 3. Take the first backup, then prove that the passphrase in your password manager opens it:
    ```powershell
    py -3.14 tools\offsite_backup.py run
@@ -325,13 +325,13 @@ For real dining events, backups contain sensitive receipts, participant names, a
    ```powershell
    .\tools\Register-OffsiteBackupTask.ps1
    ```
-   The task runs only while you are logged on, because Docker Desktop, the Drive letter and the stored passphrase belong to your session. It does not wake the laptop. A start missed while asleep happens soon after it wakes, and the script waits up to 15 minutes for Docker and Drive to be ready.
+   The task runs only while you are logged on, because Docker Desktop, the Drive letter and the stored passphrase belong to your session. It does not wake the laptop. A start missed while asleep happens soon after it wakes, and the script waits up to 15 minutes for Docker and Drive to be ready. A console window is open while it runs; closing it cuts the backup off. If nobody was logged on at 04:00, for example after a Windows Update restart, check `status` and use `run` if needed.
 
 **Check that it is working (weekly, and before an event):**
 ```powershell
 py -3.14 tools\offsite_backup.py status
 ```
-It prints the last good backup and `OK`, or `FAILING` with the reason and exit code 1. It fails if the last run failed, if the last good backup is over 36 hours old, or if that archive is missing from the folder. Task Scheduler's own view is `Get-ScheduledTaskInfo -TaskName 'SettleTable Offsite Backup'`, where `LastTaskResult` is 0 after a success. Nothing sends an alert, so this check matters. Run `restore-test` monthly.
+It prints the last good backup and `OK`, or `FAILING` with the reason and exit code 1. It fails if the last run failed or was cut off, if the last good backup is over 36 hours old or dated in the future, if that archive is missing from the folder, or if unencrypted working files were left behind. Task Scheduler's own view is `Get-ScheduledTaskInfo -TaskName 'SettleTable Offsite Backup'`, where `LastTaskResult` is 0 after a success. Nothing sends an alert, so this check matters. Run `restore-test` monthly.
 
 Settings, the stored passphrase, the record of archives and `backup.log` are in `%USERPROFILE%\SettleTableBackups\offsite-automation`.
 
@@ -353,9 +353,9 @@ Section 6.2 remains the choice before an upgrade, when the app is stopped anyway
 | `Google Drive has not uploaded it` | Check that Drive is online, signed in and has space. The archive is kept and the next run counts it once it is uploaded |
 | `could not read the stored passphrase` | The Windows password was reset by an administrator, or another account ran it. Run `setup` again |
 | `snapshot failed: ... missing from disk` | A photo recorded in the live database is gone. This is a production fault to investigate, and no backup succeeds until it is resolved |
-| `UNENCRYPTED working files could not be removed` | Delete the folder named in the message |
+| `UNENCRYPTED working files could not be removed` | Close whatever has the files open, then `run` again, which removes them. Or delete the folder named in the message |
 
-Changing the passphrase (`setup` again) applies to new archives only. Keep the old one until its archives are gone.
+`setup` can be run again at any time. Options you leave out keep their value, and Enter keeps the stored passphrase. A new passphrase applies to new archives only. Keep the old one until its archives are gone.
 
 ### 6.2 Explicit Stopped-Container Backup (Recommended Gold Standard)
 
@@ -414,6 +414,9 @@ To guarantee 100% quiescence with zero in-flight uploads:
 #### 6.3.1 Restoring from an Encrypted Cloud Archive
 
 If restoring from Google Drive or offsite encrypted cloud storage:
+0. **Prepare the host**:
+   - *Same host*: stop the app first (section 6.3, steps 1 and 2).
+   - *New host*: install Docker Desktop and 7-Zip, clone the repository and run `docker compose build settletable`. Then recreate `.env`: the Cloudflare tunnel token, the Google and Turnstile secrets and the public origin are **not** in the backup, so keep them in your password manager.
 1. **Retrieve Cloud Archive**: Copy `settletable_backup_${timestamp}.7z` from `<GDRIVE_BACKUPS_DIR>` to a clean local staging directory: `$stagingDir`.
 2. **Decrypt with 7-Zip**:
    ```powershell
@@ -435,7 +438,7 @@ If restoring from Google Drive or offsite encrypted cloud storage:
    ```
 4. **Restart & Smoke Check**:
    ```powershell
-   docker compose start settletable
+   docker compose up -d settletable
    python tools/deployment_smoke_check.py --url http://127.0.0.1:8000
    ```
 

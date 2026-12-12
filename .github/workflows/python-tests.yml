@@ -62,6 +62,21 @@ jobs:
       - name: Accounts, My Meals and signed-in devices multi-context browser regression
         run: node tools/verify_account_and_my_meals_flow.mjs
 
+  offsite-backup-windows:
+    # The backup tool runs on the Windows host: stored passphrase, file locks and scheduled task.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.14'
+          allow-prereleases: false
+      - name: Off-host backup tests with 7-Zip and DPAPI
+        run: python -m unittest tests.test_offsite_backup -v
+
   docker-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

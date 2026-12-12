@@ -34,6 +34,9 @@ $script = Join-Path $PSScriptRoot 'offsite_backup.py'
 if ($script -like '*\.claude\worktrees\*') {
     throw "Run this from the main checkout. '$PSScriptRoot' is a temporary worktree, and the task would break when it is removed."
 }
+if (-not (Test-Path -LiteralPath $StateDir)) { throw "Setup has not been completed: $StateDir does not exist." }
+# Absolute and without a trailing backslash, which would escape the closing quote in the task's arguments.
+$StateDir = (Resolve-Path -LiteralPath $StateDir).ProviderPath.TrimEnd('\')
 foreach ($file in 'config.json', 'passphrase.dpapi') {
     if (-not (Test-Path -LiteralPath (Join-Path $StateDir $file))) {
         throw "Setup has not been completed: $file is missing from $StateDir. Run 'py -3.14 tools\offsite_backup.py setup' first."

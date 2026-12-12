@@ -133,7 +133,15 @@ def write_json(path, value):
         json.dump(value, handle, indent=2)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(temp, path)
+    # Windows refuses the swap while another process, such as `status`, has the file open.
+    for attempt in range(10):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
 
 
 def load_config(state_dir):
@@ -164,35 +172,61 @@ def load_state(state_dir):
 
 
 @contextlib.contextmanager
-def exclusive(state_dir):
-    """One backup or restore test at a time. The OS drops the lock if the process dies."""
+def exclusive(state_dir, wait=5):
+    """One backup, restore test or setup at a time. The OS drops the lock if the process dies."""
     with open(state_dir / 'lock', 'a+b') as handle:
-        try:
-            if os.name == 'nt':
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise BackupError('another backup or restore test is already running') from None
+        def acquired():
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                return False
+        # The short wait is for `status`, which takes the lock for a moment to see if it is free.
+        if not wait_for(acquired, wait, interval=0.5):
+            raise BackupError('another backup or restore test is already running')
         yield
 
 
+def plaintext_folders(state_dir):
+    """Work folders that exist now. Outside a run there should be none: they hold decrypted data."""
+    return [path for path in (state_dir / 'work', state_dir / 'restore-test') if path.exists()]
+
+
+def clear_plaintext(state_dir):
+    for path in plaintext_folders(state_dir):
+        # Antivirus may hold a new file open for a moment.
+        for attempt in range(5):
+            try:
+                shutil.rmtree(path)
+                break
+            except OSError as error:
+                if attempt == 4:
+                    raise BackupError(f'UNENCRYPTED working files could not be removed from {path}: {error}') from None
+                time.sleep(1)
+
+
 @contextlib.contextmanager
-def plaintext_dir(path):
-    """A work folder for decrypted data, removed before and after use."""
-    if path.exists():
-        shutil.rmtree(path)
-    path.mkdir(parents=True)
+def plaintext_dir(state_dir, name):
+    """A work folder for decrypted data, removed after use.
+
+    If it cannot be removed this only logs, so the caller can still record what it made.
+    The caller then has to call clear_plaintext, which fails the command.
+    """
+    path = state_dir / name
+    path.mkdir()
     try:
         yield path
     finally:
         try:
-            shutil.rmtree(path)
-        except OSError as error:
-            log.error('UNENCRYPTED working files could not be removed from %s: %s', path, error)
+            clear_plaintext(state_dir)
+        except BackupError as error:
+            log.error('%s', error)
 
 
 # --- steps ------------------------------------------------------------------
@@ -230,8 +264,12 @@ def docker_snapshot(config, snapshot_dir):
     folder, keeps that lock short. A plain `docker run` (not compose) keeps the app's
     secrets and network out of this container.
     """
-    if not wait_for(lambda: run_tool(['docker', 'version', '--format', '{{.Server.Version}}'],
-                                     timeout=60).returncode == 0, config.ready_timeout):
+    def docker_ready():
+        try:
+            return run_tool(['docker', 'version', '--format', '{{.Server.Version}}'], timeout=60).returncode == 0
+        except BackupError:  # It can hang while Docker Desktop starts.
+            return False
+    if not wait_for(docker_ready, config.ready_timeout):
         raise BackupError('Docker is not running')
     # `docker run -v` would silently create a missing volume and back up nothing.
     if run_tool(['docker', 'volume', 'inspect', config.volume], timeout=60).returncode != 0:
@@ -283,13 +321,8 @@ def count_meals(database):
         return db.execute('SELECT COUNT(*) FROM meals').fetchone()[0]
 
 
-def test_archive(seven_zip, archive, passphrase):
-    # No -p here: with a bare -p, 7-Zip 25.01 tries an empty passphrase instead of asking.
-    return run_tool([seven_zip, 't', '-bd', str(archive)], timeout=1800, stdin=f'{passphrase}\n')
-
-
 def encrypt(seven_zip, folder, names, archive, passphrase):
-    """Create the archive, then prove it opens with the passphrase and with nothing else.
+    """Create the archive and prove that its contents and file names are closed to anyone else.
 
     The passphrase goes through stdin, so it never appears in a process list or a log.
     """
@@ -297,14 +330,12 @@ def encrypt(seven_zip, folder, names, archive, passphrase):
                       timeout=1800, stdin=f'{passphrase}\n{passphrase}\n', cwd=folder)
     if result.returncode != 0 or not archive.is_file():
         raise BackupError(f'7-Zip could not create the archive: {_tail(result)}')
-    result = test_archive(seven_zip, archive, passphrase)
-    if result.returncode != 0:
-        raise BackupError(f'the new archive failed its test: {_tail(result)}')
-    if test_archive(seven_zip, archive, secrets.token_hex(16)).returncode == 0:
+    if run_tool([seven_zip, 'l', str(archive)], timeout=600, stdin=f'{secrets.token_hex(16)}\n').returncode == 0:
         raise BackupError('the new archive opens without the passphrase; it was not copied')
 
 
 def decrypt(seven_zip, archive, folder, passphrase):
+    # No -p here: with a bare -p, 7-Zip 25.01 tries an empty passphrase instead of asking.
     result = run_tool([seven_zip, 'x', '-bd', '-y', f'-o{folder}', str(archive)],
                       timeout=1800, stdin=f'{passphrase}\n')
     if result.returncode != 0:
@@ -346,10 +377,12 @@ def select_expired(archives, keep_daily, keep_weekly, protect):
     """Names to delete: not the newest of one of the latest N days or N weeks that have a backup.
 
     Counting days that have a backup, not calendar age, means a long outage expires nothing.
-    Unverified archives are neither counted nor deleted.
+    `protect` is the archive just made and verified, so it is the newest. Archives dated after
+    it came from a wrong clock. Those, and unverified ones, are neither counted nor deleted.
     """
-    verified = sorted((entry['name'] for entry in archives if entry['verified']), reverse=True)
-    keep = {protect, *verified[:1]}
+    verified = sorted((entry['name'] for entry in archives
+                       if entry['verified'] and entry['name'] <= protect), reverse=True)
+    keep = {protect}
     for limit, period in ((keep_daily, '%Y-%m-%d'), (keep_weekly, '%G-%V')):
         seen = set()
         for name in verified:
@@ -382,7 +415,9 @@ def run_backup(config, state_dir, *, passphrase=None, snapshot=docker_snapshot):
         state['last_run'] = {'started': _now().isoformat(), 'ok': None}
         write_json(state_dir / 'state.json', state)
         try:
+            clear_plaintext(state_dir)  # left by a run that was killed
             entry = _backup_steps(config, state_dir, state, passphrase, snapshot)
+            clear_plaintext(state_dir)
         except BaseException as error:
             state['last_run'].update(finished=_now().isoformat(), ok=False, error=str(error) or type(error).__name__)
             write_json(state_dir / 'state.json', state)
@@ -402,7 +437,7 @@ def _backup_steps(config, state_dir, state, passphrase, snapshot):
     for leftover in dest.glob('settletable_backup_*.7z.partial'):
         leftover.unlink()
 
-    with plaintext_dir(state_dir / 'work') as work:
+    with plaintext_dir(state_dir, 'work') as work:
         snapshot_dir = work / 'snapshot'
         snapshot_dir.mkdir()
         snapshot(config, snapshot_dir)
@@ -411,6 +446,9 @@ def _backup_steps(config, state_dir, state, passphrase, snapshot):
         archive = work / f'settletable_backup_{stamp}.7z'
         names = [f'manifest_{stamp}.json', manifest['database']['filename'], manifest['receipt_photos_dir']]
         encrypt(config.seven_zip, snapshot_dir, names, archive, passphrase)
+        # Open it the way a restore would, and check every file against the manifest.
+        decrypt(config.seven_zip, archive, work / 'check', passphrase)
+        check_snapshot(work / 'check')
         final, sha = copy_verified(archive, dest)
 
     entry = {'name': final.name, 'sha256': sha, 'size_bytes': final.stat().st_size, 'meals': meals,
@@ -440,13 +478,13 @@ def restore_test(config, state_dir, *, archive=None, passphrase=None):
         state = load_state(state_dir)
         known = {entry['name']: entry for entry in state['archives']}
         if archive is None:
-            verified = sorted(name for name, entry in known.items() if entry['verified'])
-            if not verified:
-                raise BackupError('no verified archive is recorded yet')
-            archive = Path(config.dest) / verified[-1]
+            if not state['last_success']:
+                raise BackupError('no backup has succeeded yet')
+            archive = Path(config.dest) / state['last_success']['archive']
         archive = Path(archive)
         passphrase = passphrase or load_passphrase(state_dir)
-        with plaintext_dir(state_dir / 'restore-test') as work:
+        clear_plaintext(state_dir)
+        with plaintext_dir(state_dir, 'restore-test') as work:
             try:
                 local = Path(shutil.copyfile(archive, work / archive.name))
             except OSError as error:
@@ -463,22 +501,39 @@ def restore_test(config, state_dir, *, archive=None, passphrase=None):
                        'photos': result['restored_photos_count']}
         state['last_restore_test'] = summary
         write_json(state_dir / 'state.json', state)
+        clear_plaintext(state_dir)
         log.info('restore test ok: %s, %d meals, %d photos', summary['archive'], summary['meals'], summary['photos'])
         return summary
 
 
-def health_problems(config, state, now=None):
+def is_running(state_dir):
+    try:
+        with exclusive(state_dir, wait=0):
+            return False
+    except BackupError:
+        return True
+
+
+def health_problems(config, state, state_dir, now=None):
     """Reasons `status` should fail; empty when the newest backup is recent and present."""
     problems = []
     last_run, success = state['last_run'], state['last_success']
     if last_run and last_run['ok'] is False:
         problems.append(f"the last run failed: {last_run['error']}")
+    if not is_running(state_dir):
+        if last_run and last_run['ok'] is None:
+            problems.append(f"the last run, started {last_run['started']}, was cut off before it finished")
+        for path in plaintext_folders(state_dir):
+            problems.append(f'UNENCRYPTED working files are left in {path}; the next run removes them')
     if not success:
         return [*problems, 'no backup has succeeded yet']
     age = (now or _now()) - datetime.fromisoformat(success['finished'])
     if age > timedelta(hours=config.max_age_hours):
         problems.append(f"the last good backup is {age.total_seconds() / 3600:.0f} hours old "
                         f'(limit {config.max_age_hours})')
+    elif age < -timedelta(hours=1):
+        problems.append(f"the last good backup is dated in the future ({success['finished']}); "
+                        'check the clock, then run a new backup')
     entry = next((e for e in state['archives'] if e['name'] == success['archive']), None)
     path = Path(config.dest) / success['archive']
     if entry is None or not path.is_file() or path.stat().st_size != entry['size_bytes']:
@@ -488,7 +543,9 @@ def health_problems(config, state, now=None):
 
 def status_command(args):
     config, state = load_config(args.state_dir), load_state(args.state_dir)
-    problems = health_problems(config, state)
+    if is_running(args.state_dir):
+        print('A backup, restore test or setup is running now.')
+    problems = health_problems(config, state, args.state_dir)
     success, test = state['last_success'], state['last_restore_test']
     print(f"Last good backup:  {success['finished'] + '  ' + success['archive'] if success else 'never'}")
     print(f"Last restore test: {test['at'] + '  ' + test['archive'] if test else 'never'}")
@@ -512,14 +569,30 @@ def prompt_passphrase(prompt):
 
 
 def setup_command(args):
-    dest = Path(args.dest).resolve()
+    with exclusive(args.state_dir):
+        return _setup(args)
+
+
+def _setup(args):
+    """Ask for the passphrase and save the settings. Options left out keep their current value."""
+    settings = {'dest': None}
+    if (args.state_dir / 'config.json').is_file():
+        settings = asdict(load_config(args.state_dir))
+    given = ('dest', 'confirm_drive_upload', 'seven_zip', 'volume', 'image', 'keep_daily', 'keep_weekly')
+    settings.update({name: getattr(args, name) for name in given if getattr(args, name) is not None})
+    if not settings['dest']:
+        raise BackupError('pass --dest with the off-host folder')
+    dest = Path(settings['dest']).resolve()
     if not dest.is_dir():
         raise BackupError(f'{dest} does not exist')
-    config = Config(dest=str(dest), confirm_drive_upload=args.confirm_drive_upload,
-                    seven_zip=args.seven_zip or find_seven_zip(), volume=args.volume, image=args.image,
-                    keep_daily=args.keep_daily, keep_weekly=args.keep_weekly)
+    config = Config(**{**settings, 'dest': str(dest)})
+    if not config.confirm_drive_upload and dest.stat().st_dev == args.state_dir.stat().st_dev:
+        raise BackupError(f'{dest} is on the same drive as this laptop\'s data, so it is not off-host. Use another '
+                          'drive, or --confirm-drive-upload for a folder that Google Drive uploads')
+    config.seven_zip = config.seven_zip or find_seven_zip()
     if not config.seven_zip:
         raise BackupError('7-Zip was not found; pass --seven-zip')
+
     stored = (args.state_dir / 'passphrase.dpapi').is_file()
     print('Choose the passphrase that encrypts the backups. Save it in a password manager first: if this\n'
           'laptop is lost, that saved copy is the only way to open them.')
@@ -533,12 +606,17 @@ def setup_command(args):
             print('Older archives still need the passphrase they were made with. Keep both.')
     else:
         passphrase = load_passphrase(args.state_dir)
-    with plaintext_dir(args.state_dir / 'work') as work:
+    clear_plaintext(args.state_dir)
+    with plaintext_dir(args.state_dir, 'work') as work:
         (work / 'probe.txt').write_text('probe', encoding='ascii')
         encrypt(config.seven_zip, work, ['probe.txt'], work / 'probe.7z', passphrase)
+        decrypt(config.seven_zip, work / 'probe.7z', work / 'check', passphrase)
     store_passphrase(args.state_dir, passphrase)
     write_json(args.state_dir / 'config.json', asdict(config))
-    print(f'Saved to {args.state_dir}. Next: run, status and restore-test --ask-passphrase.')
+    print(f'Saved to {args.state_dir}:')
+    for name, value in asdict(config).items():
+        print(f'  {name} = {value}')
+    print('Next: run, status and restore-test --ask-passphrase.')
     return 0
 
 
@@ -569,14 +647,14 @@ def main(argv=None):
                         help='settings, stored passphrase, log and working files (default: %(default)s)')
     commands = parser.add_subparsers(dest='command', required=True)
     setup = commands.add_parser('setup', help='choose the folder and store the passphrase')
-    setup.add_argument('--dest', required=True, help='existing off-host folder for the encrypted archives')
-    setup.add_argument('--confirm-drive-upload', action='store_true',
+    setup.add_argument('--dest', help='existing off-host folder for the encrypted archives')
+    setup.add_argument('--confirm-drive-upload', action=argparse.BooleanOptionalAction,
                        help='the folder is in Google Drive for desktop: fail unless each upload finishes')
-    setup.add_argument('--seven-zip', default='', help='path to 7z.exe (default: found automatically)')
-    setup.add_argument('--volume', default=Config.volume)
-    setup.add_argument('--image', default=Config.image)
-    setup.add_argument('--keep-daily', type=int, default=Config.keep_daily)
-    setup.add_argument('--keep-weekly', type=int, default=Config.keep_weekly)
+    setup.add_argument('--seven-zip', help='path to 7z.exe (default: found automatically)')
+    setup.add_argument('--volume', help=f'default: {Config.volume}')
+    setup.add_argument('--image', help=f'default: {Config.image}')
+    setup.add_argument('--keep-daily', type=int, help=f'default: {Config.keep_daily}')
+    setup.add_argument('--keep-weekly', type=int, help=f'default: {Config.keep_weekly}')
     setup.set_defaults(handler=setup_command)
     commands.add_parser('run', help='take one backup now').set_defaults(handler=run_command)
     commands.add_parser('status', help='show the last result').set_defaults(handler=status_command)

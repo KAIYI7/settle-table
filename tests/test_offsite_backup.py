@@ -43,19 +43,23 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(len(set(weeks)), 8)
         self.assertEqual(len(kept[14:]), len(set(weeks) - set(weeks[:14])))
 
-    def test_never_expires_the_newest_verified_or_the_protected_archive(self):
+    def test_never_expires_the_newest_whatever_the_limits(self):
         nights = [self.NEWEST - timedelta(days=n) for n in range(5)]
         for daily, weekly in ((1, 0), (1, 1), (3, 0)):
-            expired = ob.select_expired(entries(*nights), daily, weekly, 'other')
+            expired = ob.select_expired(entries(*nights), daily, weekly, archive_name(nights[0]))
             self.assertNotIn(archive_name(nights[0]), expired)
-        # A wrong clock once produced an archive dated in the future; the one just made still stays.
-        future = entries(datetime(2099, 1, 1, tzinfo=timezone.utc), *nights)
-        self.assertNotIn(archive_name(nights[0]), ob.select_expired(future, 1, 0, archive_name(nights[0])))
+            self.assertTrue(expired)
+
+    def test_archives_dated_in_the_future_take_no_slots_and_stay(self):
+        nights = [self.NEWEST - timedelta(days=n) for n in range(5)]
+        future = [datetime(2099, 1, day, tzinfo=timezone.utc) for day in (1, 2, 3)]
+        expired = ob.select_expired(entries(*future, *nights), 2, 0, archive_name(nights[0]))
+        self.assertEqual(expired, [archive_name(n) for n in nights[2:]])
 
     def test_unverified_archives_are_neither_counted_nor_expired(self):
-        old = self.NEWEST - timedelta(days=30)
-        listed = entries(self.NEWEST, verified=False) + entries(old)
-        self.assertEqual(ob.select_expired(listed, 1, 0, 'other'), [])
+        dates = [self.NEWEST - timedelta(days=n) for n in range(4)]
+        listed = entries(dates[0], dates[3]) + entries(dates[1], dates[2], verified=False)
+        self.assertEqual(ob.select_expired(listed, 1, 0, archive_name(dates[0])), [archive_name(dates[3])])
 
     def test_a_long_outage_expires_nothing(self):
         old = [self.NEWEST - timedelta(days=300 + n) for n in range(10)]
@@ -114,6 +118,20 @@ class DockerSnapshotTests(unittest.TestCase):
         self.assertIn('--out-dir /tmp/snapshot --copy-to /backups', run)
         self.assertNotIn('--env', run)
 
+    def test_keeps_waiting_while_docker_hangs(self):
+        answers = [ob.BackupError('did not finish'), subprocess.CompletedProcess([], 0, '', '')]
+
+        def fake(cmd, **_):
+            if cmd[1] != 'version':
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.object(ob, 'run_tool', fake), patch.object(ob.time, 'sleep'):
+            ob.docker_snapshot(ob.Config(dest='x', ready_timeout=60), Path('snap'))
+        self.assertEqual(answers, [])
+
     def test_fails_when_docker_volume_or_snapshot_fails(self):
         self.assertIn('Docker is not running', self.run_with({'version': 1})[1])
         calls, error = self.run_with({'volume': 1})
@@ -162,6 +180,9 @@ class OffsiteBackupTests(unittest.TestCase):
     def backup(self, **kwargs):
         return ob.run_backup(self.config, self.state_dir, passphrase=PASSPHRASE,
                              **{'snapshot': self.snapshot, **kwargs})
+
+    def problems(self, now=None):
+        return ob.health_problems(self.config, self.state(), self.state_dir, now)
 
     def state(self):
         return json.loads((self.state_dir / 'state.json').read_text())
@@ -255,14 +276,53 @@ class OffsiteBackupTests(unittest.TestCase):
             self.assert_fails('does not match the archive')
         self.assertEqual(self.archives(), [])
 
-    def test_an_unencrypted_archive_is_never_copied(self):
+    def test_an_archive_that_leaks_contents_or_file_names_is_never_copied(self):
         real = ob.run_tool
-
-        def forgets_encryption(cmd, **kwargs):
-            return real([part for part in cmd if part not in ('-p', '-mhe=on')], **kwargs)
-        with patch.object(ob, 'run_tool', forgets_encryption):
-            self.assert_fails('opens without the passphrase')
+        for forgotten in (('-p', '-mhe=on'), ('-mhe=on',)):
+            def forgets(cmd, **kwargs):
+                return real([part for part in cmd if part not in forgotten], **kwargs)
+            with self.subTest(forgotten), patch.object(ob, 'run_tool', forgets):
+                self.assert_fails('opens without the passphrase')
         self.assertEqual(self.archives(), [])
+
+    def test_an_archive_missing_a_file_is_never_copied(self):
+        real = ob.encrypt
+
+        def photo_vanishes(seven_zip, folder, *args):
+            next(folder.glob('receipt_photos_*/*')).unlink()
+            return real(seven_zip, folder, *args)
+        with patch.object(ob, 'encrypt', photo_vanishes):
+            self.assert_fails('missing or unexpected files')
+        self.assertEqual(self.archives(), [])
+
+    def test_never_overwrites_an_archive_in_the_folder(self):
+        name = self.backup()['name']
+        self.clock -= timedelta(days=1)
+        before = (self.dest / name).read_bytes()
+        self.assert_fails('refusing to overwrite')
+        self.assertEqual((self.dest / name).read_bytes(), before)
+
+    def test_plaintext_that_cannot_be_removed_fails_the_run_and_status(self):
+        real = shutil.rmtree
+        with patch.object(ob.shutil, 'rmtree', side_effect=OSError('in use')), patch.object(ob.time, 'sleep'):
+            with self.assertRaisesRegex(ob.BackupError, 'UNENCRYPTED'):
+                self.backup()
+        state = self.state()
+        self.assertFalse(state['last_run']['ok'])
+        self.assertTrue(state['archives'][0]['verified'])  # the archive itself is good, and recorded
+        self.assertIn('UNENCRYPTED working files are left', ' '.join(self.problems()))
+        self.assertIs(shutil.rmtree, real)
+        self.backup()
+        self.assertEqual(self.problems(), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Google Drive ids are NTFS-style streams')
+    def test_drive_upload_needs_a_cloud_id(self):
+        path = self.dest / 'archive.7z'
+        path.write_bytes(b'x')
+        self.assertFalse(ob.drive_uploaded(path))
+        for value, uploaded in (('local-123', False), ('', False), ('1AbCsyntheticid', True)):
+            Path(f'{path}:user.drive.id').write_text(value)
+            self.assertEqual(ob.drive_uploaded(path), uploaded, value)
 
     def test_the_passphrase_never_reaches_a_command_line_or_the_log(self):
         real, commands, stream = ob.run_tool, [], io.StringIO()
@@ -298,17 +358,32 @@ class OffsiteBackupTests(unittest.TestCase):
         self.assertEqual(self.archives(), [last])
 
     def test_two_runs_cannot_overlap(self):
-        with ob.exclusive(self.state_dir), self.assertRaisesRegex(ob.BackupError, 'already running'):
+        with ob.exclusive(self.state_dir), patch.object(ob.time, 'sleep'), \
+                self.assertRaisesRegex(ob.BackupError, 'already running'):
             self.backup()
         self.backup()
 
-    def test_leftovers_from_a_killed_run_are_cleaned_up(self):
-        (self.state_dir / 'work').mkdir()
-        (self.state_dir / 'work' / 'plaintext.sqlite').write_bytes(b'x')
+    def test_a_killed_run_is_reported_and_its_plaintext_goes_even_if_drive_is_away(self):
+        self.backup()
+        state = self.state()
+        state['last_run'] = {'started': 'then', 'ok': None}
+        (self.state_dir / 'state.json').write_text(json.dumps(state))
+        for folder in ('work', 'restore-test'):
+            (self.state_dir / folder).mkdir()
+            (self.state_dir / folder / 'plaintext.sqlite').write_bytes(b'x')
+        with ob.exclusive(self.state_dir):
+            self.assertEqual(self.problems(), [])  # still running, so nothing is wrong yet
+        self.assertIn('cut off before it finished', self.problems()[0])
+        self.assertEqual(len(self.problems()), 3)
+
+        self.dest.rename(self.base / 'away')
+        self.assert_fails('off-host folder is not available')
+        self.assertEqual(ob.plaintext_folders(self.state_dir), [])
+        (self.base / 'away').rename(self.dest)
         (self.dest / 'settletable_backup_20261201_000000Z.7z.partial').write_bytes(b'x')
-        name = self.backup()['name']
-        self.assertEqual(self.archives(), [name])
-        self.assertFalse((self.state_dir / 'work').exists())
+        self.backup()
+        self.assertFalse(list(self.dest.glob('*.partial')))
+        self.assertEqual(self.problems(), [])
 
     def test_a_damaged_record_does_not_stop_backups_or_allow_deletion(self):
         self.config.keep_daily, self.config.keep_weekly = 1, 0
@@ -330,8 +405,8 @@ class OffsiteBackupTests(unittest.TestCase):
                 for handler in set(ob.log.handlers) - set(before):
                     ob.log.removeHandler(handler)
                     handler.close()
-        setup = ['setup', '--dest', str(self.dest), '--seven-zip', SEVEN_ZIP]
-        with patch('sys.stdin.isatty', return_value=True), \
+        setup = ['setup', '--dest', str(self.dest), '--confirm-drive-upload', '--keep-weekly', '30']
+        with patch.object(ob, 'drive_uploaded', return_value=True), patch('sys.stdin.isatty', return_value=True), \
                 patch.dict(ob.run_backup.__kwdefaults__, snapshot=self.snapshot), \
                 patch('getpass.getpass') as typed:
             typed.side_effect = [PASSPHRASE, 'a different phrase']
@@ -340,24 +415,27 @@ class OffsiteBackupTests(unittest.TestCase):
             typed.side_effect = [PASSPHRASE, PASSPHRASE]
             self.assertEqual(command(*setup), 0)
             typed.side_effect = ['']  # Enter keeps the stored one
-            self.assertEqual(command(*setup, '--keep-daily', '3'), 0)
+            self.assertEqual(command('setup', '--keep-daily', '3'), 0)
             self.assertEqual(command('status'), 1)
             self.assertEqual(command('run'), 0)
             self.assertEqual(command('status'), 0)
             typed.side_effect = [PASSPHRASE]
             self.assertEqual(command('restore-test', '--ask-passphrase'), 0)
-        self.assertEqual(ob.load_config(self.state_dir).keep_daily, 3)
+            self.assertEqual(command('setup', '--no-confirm-drive-upload'), 1)  # same disk as the data
+        config = ob.load_config(self.state_dir)
+        self.assertEqual((config.keep_daily, config.keep_weekly, config.confirm_drive_upload), (3, 30, True))
         self.assertIn('INFO backup ok', (self.state_dir / 'backup.log').read_text())
 
     def test_status_reports_health(self):
-        self.assertEqual(ob.health_problems(self.config, ob.load_state(self.state_dir)),
+        self.assertEqual(ob.health_problems(self.config, ob.load_state(self.state_dir), self.state_dir),
                          ['no backup has succeeded yet'])
         entry = self.backup()
-        self.assertEqual(ob.health_problems(self.config, self.state()), [])
-        late = datetime.now(timezone.utc) + timedelta(hours=40)
-        self.assertIn('40 hours old', ob.health_problems(self.config, self.state(), late)[0])
+        self.assertEqual(self.problems(), [])
+        now = datetime.now(timezone.utc)
+        self.assertIn('40 hours old', self.problems(now + timedelta(hours=40))[0])
+        self.assertIn('dated in the future', self.problems(now - timedelta(days=300))[0])
         (self.dest / entry['name']).unlink()
-        self.assertIn('missing or changed', ob.health_problems(self.config, self.state())[0])
+        self.assertIn('missing or changed', self.problems()[0])
 
 
 class CommandLineTests(unittest.TestCase):
@@ -389,9 +467,10 @@ class ScheduledTaskScriptTests(unittest.TestCase):
             self.assertIn('Setup has not been completed', result.stderr)
             (Path(folder) / 'config.json').write_text('{}')
             (Path(folder) / 'passphrase.dpapi').write_bytes(b'')
-            result = self.run_script(script, folder)
+            result = self.run_script(script, folder + '\\')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('04:30', result.stdout)
+            self.assertNotIn('\\" run', result.stdout)
             self.assertNotIn('Registered', result.stdout)
 
             worktree = Path(folder) / '.claude' / 'worktrees' / 'x'
