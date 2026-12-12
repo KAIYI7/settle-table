@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-12 — Public privacy policy page (PR #82)
+
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** Risk MEDIUM: a new public read-only route and public statements about data handling; no API, storage or authorization change. Reviewed head `e0da1f8a905f311fa3a41660b826926ea4c9362f`; merge `1696c0d3d3d380e8b8be35be846244bf1ab094f1` (`--no-ff`, tree identical to the reviewed head).
+
+| Gate | Disposition |
+| --- | --- |
+| Accuracy of public claims | PASS after rework: the first independent review FAILED the page on three claims (photo removal after finalization, when Turnstile loads, uses and sharing of Google data). All were corrected and the whole page was checked against the code again |
+| Route and headers | PASS: exact public route, no script, same CSP and `no-store` as the shell, versioned stylesheet |
+| Local regression | PASS: 842 Python tests on the reviewed head |
+| Hosted CI | PASS: [run 48951763299](https://github.com/KAIYI7/settle-table/actions/runs/48951763299) on the exact reviewed head |
+| Deploy | PASS: image built from `3c98f80`, which excludes the PR #80 photo fix because the owner had not approved deploying it; quiet backup first; container healthy; live page, footer link, `/healthz`, sign-in redirect and database quick check verified |
+
+Open, not blocking: the contact mailbox needs mail routing, and a deletion procedure must exist before the first request.
+
 ## 2026-12-12 — Receipt photo file race (PR #80)
 
 **Orchestrator decision: PASS / MERGED, not deployed.** [PR #80](https://github.com/KAIYI7/settle-table/pull/80) was merged after the owner approved it. Risk class **HIGH** (concurrency, persistence). No schema or API change.
