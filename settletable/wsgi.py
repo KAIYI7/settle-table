@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import uuid
 
+from settletable.authority import Authority
 from settletable.transport import SettleTableApp
 
 logger = logging.getLogger("settletable.wsgi")
@@ -93,6 +94,24 @@ def check_volume_identity(db_path: Path, volume_env: str | None) -> None:
             ) from e
 
 
+def sweep_receipt_photos(db_path: str, storage_dir: str | None) -> None:
+    """Remove unused receipt photo files once at start-up. Never stops the app from starting."""
+    try:
+        # Inside the try: before Python 3.14, is_file() can raise PermissionError.
+        if not Path(db_path).is_file():
+            return  # Nothing stored yet; the first request creates the database.
+        authority = Authority(db_path, storage_dir=storage_dir)
+        try:
+            removed = authority.sweep_receipt_photos()
+        finally:
+            authority.close()
+        if removed:
+            # A warning, so it shows under the default log level: files were deleted.
+            logger.warning("Removed %d unused receipt photo file(s)", removed)
+    except Exception as error:
+        logger.warning("Receipt photo sweep failed: %s", type(error).__name__)
+
+
 def create_app() -> SettleTableApp:
     """Create and configure a SettleTableApp instance from environment variables."""
     db_path = os.environ.get("SETTLETABLE_DB_PATH", ".local/settletable.sqlite")
@@ -135,7 +154,7 @@ def create_app() -> SettleTableApp:
     from settletable.public_creation import PublicCreationConfig
     public_creation_config = PublicCreationConfig.from_env(server_origin)
 
-    return SettleTableApp(
+    app = SettleTableApp(
         db_path=db_path,
         storage_dir=storage_dir,
         allowed_hosts=allowed_hosts,
@@ -146,6 +165,8 @@ def create_app() -> SettleTableApp:
         session_ttl=session_ttl,
         public_creation_config=public_creation_config,
     )
+    sweep_receipt_photos(db_path, storage_dir)
+    return app
 
 
 # Standard WSGI callables for production runners

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -250,10 +251,8 @@ class _CommitHook:
         return getattr(self._connection, name)
 
 
-class TestReceiptPhotoFileRaces(unittest.TestCase):
-    """A committed row always has its file, whatever another request does meanwhile.
-
-    Each worker thread owns a connection, so a second ``Authority`` stands in for the
+class _PhotoRaceCase(unittest.TestCase):
+    """Each worker thread owns a connection, so a second ``Authority`` stands in for the
     second request. It runs at an exact point inside the first one; no timing is involved.
     """
 
@@ -296,6 +295,10 @@ class TestReceiptPhotoFileRaces(unittest.TestCase):
         data, meta = self.second.get_receipt_photo(cred or self.cred, meal_id or self.meal_id)
         self.assertEqual(data, image)
         return meta['filename']
+
+
+class TestReceiptPhotoFileRaces(_PhotoRaceCase):
+    """A committed row always has its file, whatever another request does meanwhile."""
 
     def test_replace_keeps_old_file_stored_again_after_its_commit(self):
         self.store(self.first, self.photo_a, 100)
@@ -406,6 +409,265 @@ class TestReceiptPhotoFileRaces(unittest.TestCase):
         self.store(self.first, self.photo_a, 100)
         self.first.delete_receipt_photo(self.cred, self.meal_id)
         self.assertEqual(self.files(), [])
+
+
+class TestReceiptPhotoSweep(_PhotoRaceCase):
+    """Files that cleanup missed are removed later, and nothing else ever is."""
+
+    LOGGER = 'settletable.authority'
+
+    def put(self, name, age=0, data=b'synthetic'):
+        path = self.storage_dir / name
+        path.write_bytes(data)
+        if age:
+            stamp = time.time() - age
+            os.utime(path, (stamp, stamp))
+        return name
+
+    def orphan(self, image=None, size=100):
+        """Delete a photo whose file cleanup fails, and return the file left behind."""
+        name = self.store(self.first, image or self.photo_a, size)['filename']
+        with mock.patch.object(Path, 'unlink', side_effect=PermissionError('synthetic')):
+            with self.assertLogs(self.LOGGER, 'WARNING'):
+                self.first.delete_receipt_photo(self.cred, self.meal_id)
+        self.assertEqual(self.files(), [name])
+        return name
+
+    def assert_type_only(self, logs, error_type):
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         [f'Receipt photo cleanup failed: {error_type}'])
+        self.assertIsNone(logs.records[0].exc_info)
+
+    def test_cleanup_failure_logs_the_error_type_only(self):
+        name = self.store(self.first, self.photo_a, 100)['filename']
+        error = PermissionError(13, 'denied', str(self.storage_dir / name))
+        with mock.patch.object(Path, 'unlink', side_effect=error):
+            with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+                self.first.delete_receipt_photo(self.cred, self.meal_id)
+        self.assert_type_only(logs, 'PermissionError')
+
+    def test_busy_cleanup_is_logged(self):
+        self.store(self.first, self.photo_a, 100)
+        blocker = sqlite3.connect(self.db_path, isolation_level=None)
+        self.addCleanup(blocker.close)
+        self.after_commit(lambda: blocker.execute('BEGIN IMMEDIATE'))
+        with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+            self.first.delete_receipt_photo(self.cred, self.meal_id)
+        blocker.execute('ROLLBACK')
+        self.assert_type_only(logs, 'OperationalError')
+
+    def test_unremovable_upload_leftover_is_logged(self):
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.suffix == '.tmp':
+                raise PermissionError(13, 'denied', str(path))
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', unlink):
+            with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+                with self.assertRaises(AuthorityError):
+                    self.store(self.first, self.photo_a, 100, cred='x' * 43)
+        self.assert_type_only(logs, 'PermissionError')
+
+    def test_sweep_removes_an_unused_photo_and_keeps_a_used_one(self):
+        self.orphan()
+        kept = self.store(self.first, self.photo_b, 120)['filename']
+        self.assertEqual(self.second.sweep_receipt_photos(), 1)
+        self.assertEqual(self.files(), [kept])
+        self.assert_stored(self.photo_b)
+        self.assertEqual(self.second.sweep_receipt_photos(), 0)
+
+    def test_sweep_removes_only_old_upload_leftovers(self):
+        prefix = f'{self.meal_id}_{"0" * 16}'
+        self.put(f'{prefix}_0000000a.tmp', age=2 * 3600)
+        fresh = self.put(f'{prefix}_0000000b.tmp', age=60)
+        future = self.put(f'{prefix}_0000000c.tmp', age=-2 * 3600)
+        self.assertEqual(self.second.sweep_receipt_photos(), 1)
+        self.assertEqual(self.files(), [fresh, future])
+
+    def test_sweep_leaves_unknown_files_alone(self):
+        prefix = f'{self.meal_id}_{"0" * 16}'
+        names = sorted(self.put(name, age=30 * 86400) for name in (
+            '.volume_identity', 'notes.txt', 'photo.png', f'{prefix}.gif', f'{prefix}.png.bak',
+            f'copy of {prefix}.png', f'{prefix}.tmp', f'{self.meal_id}_{"0" * 15}.png',
+            f'{self.meal_id}_{"0" * 15}g.png', f'_{"0" * 16}.png', f'{prefix}_0000000.tmp',
+            f'{prefix}_0000000a.tmp.bak',
+        ))
+        (self.storage_dir / f'{self.meal_id}_{"1" * 16}.png').mkdir()
+        self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        self.assertEqual(self.files(), sorted([*names, f'{self.meal_id}_{"1" * 16}.png']))
+
+    def test_sweep_does_not_follow_or_remove_links(self):
+        target = Path(self.storage_dir).parent / 'outside.png'
+        target.write_bytes(b'synthetic')
+        link = self.storage_dir / f'{self.meal_id}_{"0" * 16}.png'
+        try:
+            link.symlink_to(target)
+        except OSError:
+            self.skipTest('this host does not allow symbolic links')
+        self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(target.exists())
+
+    def test_sweep_with_the_wrong_database_keeps_every_photo(self):
+        kept = self.store(self.first, self.photo_a, 100)['filename']
+        other = Authority(str(self.db_path.parent / 'other.sqlite'), storage_dir=self.storage_dir)
+        self.addCleanup(other.close)
+        self.assertEqual(other.sweep_receipt_photos(), 0)
+        other.bootstrap('another-meal', (Participant('O', 'Alice', True),))
+        self.assertEqual(other.sweep_receipt_photos(), 0)
+        self.assertEqual(self.files(), [kept])
+
+    def test_sweep_handles_every_meal_id_shape_and_image_type(self):
+        # Generated ids have capitals, "." and ":" are rewritten, and 64 is the longest id.
+        for meal_id in ('Meal-AbC_9', 'meal.x:1', 'M' + 'x' * 63):
+            cred = self.bootstrap(meal_id)
+            for content_type in ('image/png', 'image/jpeg', 'image/webp'):
+                with self.subTest(meal_id=meal_id, content_type=content_type):
+                    name = self.first.store_receipt_photo(
+                        cred, meal_id, self.photo_a, content_type, 100, 100)['filename']
+                    self.assertEqual(self.second.sweep_receipt_photos(), 0)
+                    self.assertEqual(self.files(), [name])
+                    with mock.patch.object(Path, 'unlink', side_effect=PermissionError('synthetic')):
+                        with self.assertLogs(self.LOGGER, 'WARNING'):
+                            self.first.delete_receipt_photo(cred, meal_id)
+                    self.assertEqual(self.files(), [name])
+                    self.assertEqual(self.second.sweep_receipt_photos(), 1)
+                    self.assertEqual(self.files(), [])
+
+    def test_upload_finishing_just_before_the_sweep_locks_keeps_its_file(self):
+        # The sweep has already listed the unused file when the same image is stored again.
+        self.orphan()
+
+        class BeginHook(_CommitHook):
+            def execute(hook, sql, *args):
+                if sql == 'BEGIN IMMEDIATE' and hook._on_commit is not None:
+                    action, hook._on_commit = hook._on_commit, None
+                    action()
+                return hook._connection.execute(sql, *args)
+
+        self.second._db = BeginHook(self.second._db, lambda: self.store(self.first, self.photo_a, 100))
+        self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        self.assertIsNone(self.second._db._on_commit)
+        self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+
+    def test_upload_cannot_store_between_the_sweep_check_and_the_unlink(self):
+        name = self.orphan()
+        outcomes = []
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.name == name and not outcomes:
+                outcomes.append(None)
+                try:
+                    self.store(self.first, self.photo_a, 100)
+                    outcomes[0] = 'stored'
+                except AuthorityError as error:
+                    outcomes[0] = error.code
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', unlink):
+            self.assertEqual(self.second.sweep_receipt_photos(), 1)
+        self.assertEqual(outcomes, ['busy'])
+        self.assertEqual(self.files(), [])
+        self.store(self.first, self.photo_a, 100)
+        self.assert_stored(self.photo_a)
+
+    def test_sweep_during_an_upload_keeps_its_staged_and_moved_files(self):
+        real_replace = Path.replace
+        swept = []
+
+        def replace(path, target):
+            # Here the upload holds the write lock and its .tmp file is complete. That file
+            # is too new to consider, so the first sweep does not even need the lock.
+            swept.append(self.second.sweep_receipt_photos())
+            result = real_replace(path, target)
+            with self.assertLogs(self.LOGGER, 'WARNING'):
+                swept.append(self.second.sweep_receipt_photos())
+            return result
+
+        with mock.patch.object(Path, 'replace', replace):
+            self.store(self.first, self.photo_a, 100)
+        self.assertEqual(swept, [0, 0])
+        self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+
+    def test_busy_sweep_deletes_nothing_and_leaves_the_connection_usable(self):
+        name = self.orphan()
+        blocker = sqlite3.connect(self.db_path, isolation_level=None)
+        self.addCleanup(blocker.close)
+        blocker.execute('BEGIN IMMEDIATE')
+        with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+            self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        blocker.execute('ROLLBACK')
+        self.assert_type_only(logs, 'OperationalError')
+        self.assertEqual(self.files(), [name])
+        self.assertEqual(self.second.sweep_receipt_photos(), 1)
+
+    def test_one_stuck_file_does_not_stop_the_sweep(self):
+        names = [self.put(f'{self.meal_id}_{digit * 16}.png') for digit in '012']
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.name == names[0]:
+                raise PermissionError(13, 'denied', str(path))
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', unlink):
+            with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+                self.assertEqual(self.second.sweep_receipt_photos(), 2)
+        self.assert_type_only(logs, 'PermissionError')
+        self.assertEqual(self.files(), [names[0]])
+        self.store(self.first, self.photo_a, 100)  # The write lock was released.
+
+    def test_sweep_never_raises(self):
+        with mock.patch('settletable.authority.os.scandir', side_effect=FileNotFoundError('gone')):
+            with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+                self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        self.assert_type_only(logs, 'FileNotFoundError')
+        self.second.close()
+        with self.assertLogs(self.LOGGER, 'WARNING') as logs:
+            self.assertEqual(self.second.sweep_receipt_photos(), 0)
+        self.assert_type_only(logs, 'AuthorityError')
+
+    def test_app_start_sweeps_once_and_an_upload_still_works(self):
+        from settletable import wsgi
+        self.orphan()
+        # A folder away from the default one, to prove the configured folder is swept.
+        moved = self.storage_dir.with_name('configured_photos')
+        self.storage_dir.rename(moved)
+        self.storage_dir = self.first.storage_dir = self.second.storage_dir = moved
+        env = {'SETTLETABLE_DB_PATH': str(self.db_path), 'SETTLETABLE_STORAGE_DIR': str(moved)}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop('SETTLETABLE_DATA_VOLUME', None)
+            with self.assertLogs('settletable.wsgi', 'WARNING') as logs:
+                app = wsgi.create_app()
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['Removed 1 unused receipt photo file(s)'])
+        self.addCleanup(app.close)
+        self.assertEqual(self.files(), [])
+        self.store(app.get_authority(), self.photo_a, 100)
+        self.assert_stored(self.photo_a)
+
+    def test_app_starts_when_the_sweep_cannot_run(self):
+        from settletable import wsgi
+        with mock.patch.object(wsgi, 'Authority', side_effect=AuthorityError('storage_error')):
+            with self.assertLogs('settletable.wsgi', 'WARNING') as logs:
+                wsgi.sweep_receipt_photos(str(self.db_path), str(self.storage_dir))
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['Receipt photo sweep failed: AuthorityError'])
+        # Before Python 3.14 (the image runs 3.12) is_file() can raise.
+        with mock.patch.object(Path, 'is_file', side_effect=PermissionError(13, 'denied', 'path')):
+            with self.assertLogs('settletable.wsgi', 'WARNING') as logs:
+                wsgi.sweep_receipt_photos(str(self.db_path), str(self.storage_dir))
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['Receipt photo sweep failed: PermissionError'])
+
+    def test_app_start_does_not_create_a_database(self):
+        from settletable import wsgi
+        missing = self.db_path.parent / 'missing.sqlite'
+        wsgi.sweep_receipt_photos(str(missing), str(self.storage_dir))
+        self.assertFalse(missing.exists())
 
 
 class TestReceiptPhotoTransport(unittest.TestCase):
