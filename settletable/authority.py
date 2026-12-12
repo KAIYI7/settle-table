@@ -895,6 +895,10 @@ _AUDIT_EVENTS = {
     'seat_linked': frozenset({'creator', 'verified_link'}),
     'seat_unlinked': frozenset({'seat_revoked', 'seat_rekeyed'}),
     'admin_linked_organizer': frozenset({'cli'}),
+    'admin_deleted_account': frozenset({'cli'}),
+    'admin_deleted_meal': frozenset({'cli'}),
+    'admin_deleted_photo': frozenset({'cli'}),
+    'admin_removed_diner': frozenset({'cli'}),
 }
 # A3: newest rows kept per account (failures pooled separately so a password-guessing
 # burst cannot evict the account's other history), for rows with no account, and overall.
