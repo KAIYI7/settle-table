@@ -360,15 +360,29 @@ class TestReceiptPhotoFileRaces(unittest.TestCase):
                 self.first.delete_receipt_photo(self.cred, self.meal_id)
 
     def test_failed_store_removes_its_unused_file(self):
-        def on_commit(connection):
-            raise sqlite3.OperationalError('disk I/O error')
-
         kept = self.store(self.first, self.photo_a, 100)['filename']
-        self.first._db = _CommitHook(self.first._db, on_commit)
-        with self.assertRaises(AuthorityError):
-            self.store(self.first, self.photo_b, 120)
-        self.assertEqual(self.files(), [kept])
-        self.assertEqual(self.assert_stored(self.photo_a), kept)
+        for error in (sqlite3.OperationalError('disk I/O error'), RuntimeError('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                def on_commit(connection):
+                    raise error
+
+                authority = self.open_authority()
+                authority._db = _CommitHook(authority._db, on_commit)
+                with self.assertRaises(AuthorityError):
+                    self.store(authority, self.photo_b, 120)
+                self.assertEqual(self.files(), [kept])
+                self.assertEqual(self.assert_stored(self.photo_a), kept)
+
+    def test_cleanup_failure_does_not_fail_a_committed_delete(self):
+        for error in (PermissionError('file in use'), ValueError('embedded null character')):
+            with self.subTest(error=type(error).__name__):
+                old = self.store(self.first, self.photo_a, 100)['filename']
+                with mock.patch.object(Path, 'unlink', side_effect=error):
+                    self.first.delete_receipt_photo(self.cred, self.meal_id)
+                self.assertEqual(self.files(), [old])
+                with self.assertRaises(AuthorityError) as caught:
+                    self.first.get_receipt_photo(self.cred, self.meal_id)
+                self.assertEqual(caught.exception.code, 'photo_not_found')
 
     def test_file_shared_by_two_meals_survives_until_neither_names_it(self):
         # "." and ":" both become "_" in filenames, so these two meals share one file.

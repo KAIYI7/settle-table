@@ -3492,7 +3492,8 @@ class Authority:
                 path = (self.storage_dir / filename).resolve()
                 if path.is_relative_to(self.storage_dir.resolve()):
                     path.unlink(missing_ok=True)
-        except (sqlite3.Error, OSError):
+        except Exception:
+            # The caller's own outcome is already decided; cleanup must not change it.
             pass
         finally:
             self._rollback()
