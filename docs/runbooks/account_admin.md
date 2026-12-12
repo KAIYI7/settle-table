@@ -1,6 +1,6 @@
 # Account administration on the host
 
-The `settletable.admin` command recovers a meal's organizer seat for a signed-in account and shows account security events. It reads the SQLite database file directly. It has no web route, so only someone with access to the host and the data volume can use it. Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §3–§4.
+The `settletable.admin` command recovers a meal's organizer seat for a signed-in account and shows account security events. It reads the SQLite database file directly. It has no web route, so only someone with access to the host and the data volume can use it. To delete an account, a meal or a person's name, follow [data_deletion.md](data_deletion.md). Spec: [`.scratch/account-phase4/SPEC.md`](../../.scratch/account-phase4/SPEC.md) §3–§4.
 
 ## When to use it
 
