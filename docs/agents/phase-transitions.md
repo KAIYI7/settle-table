@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-12 — Unused receipt photo sweep (PR #81), and deploy of PR #80 and PR #81
+
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #81](https://github.com/KAIYI7/settle-table/pull/81) was merged, and deployed together with PR #80, after the owner approved both. Risk class **HIGH** (concurrency, persistence, permanent file deletion). No schema or API change. Reviewed head `03748fb0e700d66eb1640c88f89b4bce2751e85a`; premerge main `564d286`; merge `ac9df72a794dee1c98617149b5e96c04ea92e5da` (`--no-ff`).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS on the exact head, as reported in the PR: no blocker or major; four of six smaller findings fixed, two accepted |
+| Hosted CI | PASS on the exact head ([run 48950731299](https://github.com/KAIYI7/settle-table/actions/runs/48950731299)): `tests`, `docker-smoke` and `offsite-backup-windows`. That run predates the PR #82 merge |
+| Regression on the combined code | PASS: 860 Python tests on a local merge with current main; the merged tree is identical to it |
+| Preview on production data | PASS: read-only run of the sweep's rules found 5 files, all in use, none missing; nothing to delete |
+| Deploy | PASS: image `d42a1b5fd908` built from `ac9df72`; backup taken with the app stopped; container healthy about 10 seconds after the stop began; all 5 photos byte-identical to the backup; 7 meals; database integrity check ok; `/healthz`, `/` and `/privacy` return 200 |
+
+Rollback: image `settletable:pre-photosweep-20261212` (`47796f25cb62`) and backup `C:/Users/user/SettleTableBackups/pre-photosweep-20261212`. Not checked on production: an upload, replace or delete of a photo, and a sweep that deletes something.
+
 ## 2026-12-12 — Public privacy policy page (PR #82)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** Risk MEDIUM: a new public read-only route and public statements about data handling; no API, storage or authorization change. Reviewed head `e0da1f8a905f311fa3a41660b826926ea4c9362f`; merge `1696c0d3d3d380e8b8be35be846244bf1ab094f1` (`--no-ff`, tree identical to the reviewed head).
@@ -31,7 +45,7 @@ Open, not blocking: the contact mailbox needs mail routing, and a deletion proce
 | Independent review | PASS on the exact head, no blocker or major. Multi-process stress with real backups: 0 violations with the fix, 4 without. Its one finding to fix (a cleanup error could fail a committed request) was fixed with a test |
 | Local regression | PASS: 841 Python tests |
 | Hosted CI | PASS on the exact head ([run 48943291699](https://github.com/KAIYI7/settle-table/actions/runs/48943291699)): `tests`, `docker-smoke` and `offsite-backup-windows` |
-| Deploy | **Open, owner's decision** |
+| Deploy | Done later on 2026-12-12, together with PR #81 (see above) |
 
 Accepted limits: a deleted photo can stay on disk with nothing logged if the write lock is busy for over 1 second at cleanup (a sweep is proposed as a follow-up), and photo files are not synced to disk before the commit, so a power cut at that moment could still lose one. Not verified: power loss and real disk faults.
 
