@@ -225,8 +225,8 @@ def static_asset_version(filename):
     return version
 
 
-def versioned_index_html(raw: bytes) -> bytes:
-    """Append ``?v=<content hash>`` to the shell's own asset references."""
+def versioned_html(raw: bytes) -> bytes:
+    """Append ``?v=<content hash>`` to a page's own asset references."""
     def repl(m):
         name = m.group(2).decode('ascii')
         try:
@@ -519,7 +519,7 @@ class SettleTableApp:
         page_path = STATIC_DIR / filename
         if not page_path.exists():
             raise TransportError('not_found', 404)
-        body = versioned_index_html(page_path.read_bytes())
+        body = versioned_html(page_path.read_bytes())
         return 200, self._static_headers('text/html; charset=utf-8', 'no-store, no-cache, must-revalidate'), body
 
     def _static_headers(self, content_type, cache_control='no-cache'):
