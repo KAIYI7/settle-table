@@ -32,10 +32,19 @@ class MealPlan:
     finalized: bool
     people: tuple          # (participant_id, name, is_organizer)
     rows: tuple            # (table, count)
-    photos: tuple          # filenames that will be deleted
+    photos: tuple          # filenames that will be deleted, the recorded photo last
     photo_missing: bool    # the database names a photo that is not in the folder
-    notion_pages: tuple
+    notion: tuple          # (status, page link, public link)
     linked_accounts: int
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoPlan:
+    meal_id: str
+    finalized: bool
+    photos: tuple
+    photo_missing: bool
+    notion: tuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +52,7 @@ class AccountPlan:
     account_id: str
     name: str
     rows: tuple
-    seats: tuple           # (meal_id, participant_id, is_organizer)
+    seats: tuple           # (meal_id, participant_id, is_organizer, still_linked)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,12 +65,17 @@ class DinerPlan:
     typed_texts: int
     stored_commands: int
     linked_account: bool
-    notion_pages: tuple
+    open_session: bool
+    notion: tuple
 
 
-def plan_code(plan):
-    """Short digest of everything the operator was shown; ``--confirm`` must repeat it."""
-    body = json.dumps([type(plan).__name__, asdict(plan)], sort_keys=True).encode('utf-8')
+def plan_code(plan, *places):
+    """Short digest of everything the operator was shown; ``--confirm`` must repeat it.
+
+    ``places`` are the database file and photo folder, so a code from a rehearsal copy or
+    another folder does not work here."""
+    body = json.dumps([type(plan).__name__, asdict(plan), [str(Path(p).resolve()) for p in places]],
+                      sort_keys=True).encode('utf-8')
     return hashlib.sha256(body).hexdigest()[:8]
 
 
@@ -88,14 +102,21 @@ def _counts(db, column, value):
     return tuple(rows)
 
 
-def _notion_pages(db, meal_id):
+def _notion(db, meal_id):
     if not _has_table(db, 'notion_exports'):
         return ()
-    return tuple(sorted({row[0] for row in db.execute(
-        "SELECT page_url FROM notion_exports WHERE meal_id=? AND page_url!=''", (meal_id,))}))
+    return tuple(db.execute("""SELECT status, page_url, COALESCE(public_url, '') FROM notion_exports
+        WHERE meal_id=? ORDER BY finalized_revision""", (meal_id,)).fetchall())
 
 
-# --- delete-meal ---
+def _finalized(db, meal_id):
+    _require(_has_table(db, 'meals'), 'meal_not_found')
+    row = db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()
+    _require(row is not None, 'meal_not_found')
+    return json.loads(row[0]).get('calculation') is not None
+
+
+# --- delete-meal and delete-photo ---
 
 def _file_prefix(name):
     """The meal part of ``<meal>_<16 hex>.<ext>`` or ``<meal>_<16 hex>_<8 hex>.tmp``."""
@@ -127,14 +148,12 @@ def _meal_photos(db, photo_dir, meal_id):
         if (name.lower() in wanted or leftover) and name.lower() not in others:
             found.add(name)
     missing = bool(wanted - {name.lower() for name in present})
-    return tuple(sorted(found)), missing
+    return tuple(sorted(found, key=lambda name: (name.lower() in wanted, name))), missing
 
 
 def plan_meal(db, photo_dir, meal_id):
     _id(meal_id)
-    _require(_has_table(db, 'meals'), 'meal_not_found')
-    row = db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()
-    _require(row is not None, 'meal_not_found')
+    finalized = _finalized(db, meal_id)
     people = tuple((pid, name, bool(organizer)) for pid, name, organizer in db.execute(
         'SELECT id, name, organizer FROM participants WHERE meal_id=? ORDER BY organizer DESC, id', (meal_id,)))
     photos, missing = _meal_photos(db, photo_dir, meal_id)
@@ -142,8 +161,8 @@ def plan_meal(db, photo_dir, meal_id):
     if _has_table(db, 'account_meal_memberships'):
         linked = db.execute('SELECT COUNT(*) FROM account_meal_memberships WHERE meal_id=? AND revoked=0',
                             (meal_id,)).fetchone()[0]
-    return MealPlan(meal_id, json.loads(row[0]).get('calculation') is not None, people,
-                    _counts(db, 'meal_id', meal_id), photos, missing, _notion_pages(db, meal_id), linked)
+    return MealPlan(meal_id, finalized, people, _counts(db, 'meal_id', meal_id), photos, missing,
+                    _notion(db, meal_id), linked)
 
 
 def delete_meal_rows(db, plan):
@@ -158,6 +177,19 @@ def delete_meal_rows(db, plan):
     _record(db, 'admin_deleted_meal')
 
 
+def plan_photo(db, photo_dir, meal_id):
+    _id(meal_id)
+    finalized = _finalized(db, meal_id)
+    photos, missing = _meal_photos(db, photo_dir, meal_id)
+    _require(photos or missing, 'no_photo')
+    return PhotoPlan(meal_id, finalized, photos, missing, _notion(db, meal_id))
+
+
+def delete_photo_row(db, plan):
+    db.execute('DELETE FROM receipt_photos WHERE meal_id=?', (plan.meal_id,))
+    _record(db, 'admin_deleted_photo', plan.meal_id)
+
+
 # --- delete-account ---
 
 def plan_account(db, account_id):
@@ -165,10 +197,12 @@ def plan_account(db, account_id):
     _require(_has_table(db, 'accounts'), 'accounts_not_initialized')
     row = db.execute('SELECT display_name FROM accounts WHERE id=?', (account_id,)).fetchone()
     _require(row is not None, 'account_not_found')
-    seats = tuple((meal, pid, bool(organizer)) for meal, pid, organizer in db.execute(
-        '''SELECT m.meal_id, m.participant_id, p.organizer FROM account_meal_memberships m
+    # Unlinked seats count too: the person's name is still in those meals, and this row is the
+    # only thing that says so.
+    seats = tuple((meal, pid, bool(organizer), not revoked) for meal, pid, organizer, revoked in db.execute(
+        '''SELECT m.meal_id, m.participant_id, p.organizer, m.revoked FROM account_meal_memberships m
            JOIN participants p ON p.meal_id=m.meal_id AND p.id=m.participant_id
-           WHERE m.account_id=? AND m.revoked=0 ORDER BY m.meal_id''', (account_id,)))
+           WHERE m.account_id=? ORDER BY m.meal_id''', (account_id,)))
     return AccountPlan(account_id, row[0], _counts(db, 'account_id', account_id), seats)
 
 
@@ -231,8 +265,7 @@ def _typed_commands(db, meal_id, participant_id):
 def plan_diner(db, meal_id, participant_id):
     _id(meal_id)
     _id(participant_id)
-    _require(_has_table(db, 'meals')
-             and db.execute('SELECT 1 FROM meals WHERE id=?', (meal_id,)).fetchone() is not None, 'meal_not_found')
+    _finalized(db, meal_id)
     row = db.execute('SELECT name FROM participants WHERE meal_id=? AND id=?', (meal_id, participant_id)).fetchone()
     _require(row is not None, 'diner_not_found')
     new_name = f'Removed diner ({participant_id})'
@@ -241,9 +274,11 @@ def plan_diner(db, meal_id, participant_id):
     linked = _has_table(db, 'account_meal_memberships') and db.execute(
         'SELECT 1 FROM account_meal_memberships WHERE meal_id=? AND participant_id=? AND revoked=0',
         (meal_id, participant_id)).fetchone() is not None
+    session = db.execute('SELECT 1 FROM sessions WHERE meal_id=? AND participant_id=? AND revoked=0 AND expires>?',
+                         (meal_id, participant_id, time.time())).fetchone() is not None
     return DinerPlan(meal_id, participant_id, row[0], new_name, requests,
                      len(_typed_rows(db, meal_id, participant_id)),
-                     len(_typed_commands(db, meal_id, participant_id)), linked, _notion_pages(db, meal_id))
+                     len(_typed_commands(db, meal_id, participant_id)), linked, session, _notion(db, meal_id))
 
 
 def remove_diner_rows(db, plan):
@@ -273,7 +308,7 @@ def _triggers(db):
 
 
 def _broken_links(db):
-    return len(db.execute('PRAGMA foreign_key_check').fetchall())
+    return set(db.execute('PRAGMA foreign_key_check').fetchall())
 
 
 def _open(path):
@@ -284,18 +319,19 @@ def _open(path):
     return db
 
 
-def erase(path, plan_of, apply, code, *, files=None, hook=None):
+def erase(path, plan_of, apply, code, *, photo_dir=None, hook=None):
     """Plan again, check the confirm code, apply and commit. Returns whether the file was compacted.
 
-    ``files(plan)`` names paths to delete once every database check has passed, just before
-    the commit (SPEC E5). ``hook(stage)`` is for failure-injection tests."""
+    With ``photo_dir``, ``plan.photos`` are deleted from it once every database check has
+    passed, just before the commit (SPEC E5). ``hook(stage)`` is for failure-injection tests."""
     hook = hook or (lambda stage: None)
+    places = (path,) if photo_dir is None else (path, photo_dir)
     with closing(_open(path)) as db:
-        committing = False
+        committing = photo_gone = False
         try:
             db.execute('BEGIN IMMEDIATE')
             plan = plan_of(db)
-            _require(plan_code(plan) == code, 'plan_changed')
+            _require(plan_code(plan, *places) == code, 'plan_changed')
             broken = _broken_links(db)
             db.execute('PRAGMA defer_foreign_keys=ON')
             triggers = _triggers(db)
@@ -306,11 +342,12 @@ def erase(path, plan_of, apply, code, *, files=None, hook=None):
                 db.execute(sql)
             _require(_triggers(db) == triggers and _broken_links(db) <= broken, 'storage_error')
             hook('before_files')
-            for target in (files(plan) if files else ()):
+            for name in (plan.photos if photo_dir is not None else ()):
                 try:
-                    Path(target).unlink(missing_ok=True)
+                    (Path(photo_dir) / name).unlink(missing_ok=True)
                 except OSError:
                     raise AuthorityError('photo_delete_failed') from None
+                photo_gone = name == plan.photos[-1]
             hook('before_commit')
             committing = True
             db.execute('COMMIT')
@@ -318,10 +355,12 @@ def erase(path, plan_of, apply, code, *, files=None, hook=None):
             if db.in_transaction:
                 db.execute('ROLLBACK')
                 committing = False
-            if not isinstance(error, sqlite3.Error):
-                raise
             if committing:
                 raise AuthorityError('erase_uncertain') from None
+            if photo_gone:
+                raise AuthorityError('photo_gone_meal_kept') from None
+            if not isinstance(error, sqlite3.Error):
+                raise
             primary = getattr(error, 'sqlite_errorcode', 0) & 255
             raise AuthorityError('busy' if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
                                  else 'storage_error') from None

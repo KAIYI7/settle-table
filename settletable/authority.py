@@ -897,6 +897,7 @@ _AUDIT_EVENTS = {
     'admin_linked_organizer': frozenset({'cli'}),
     'admin_deleted_account': frozenset({'cli'}),
     'admin_deleted_meal': frozenset({'cli'}),
+    'admin_deleted_photo': frozenset({'cli'}),
     'admin_removed_diner': frozenset({'cli'}),
 }
 # A3: newest rows kept per account (failures pooled separately so a password-guessing

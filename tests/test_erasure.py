@@ -1,7 +1,9 @@
 """Deletion requests: offline erasure commands (.scratch/data-deletion/SPEC.md)."""
 from contextlib import closing
 from fractions import Fraction
+import hashlib
 import io
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -10,8 +12,8 @@ from unittest import mock
 
 from settletable import admin, erasure
 from settletable.authority import (
-    AccountCredential, Authority, AuthorityError, ConfirmTransfer, DeclineContribution, Finalize, Participant,
-    Receipt, ReceiptItem, RecordContribution, RecordTransfer, ReplaceReceipt, ReportContribution, ReportTransfer,
+    AccountCredential, Authority, AuthorityError, ConfirmTransfer, DeclineContribution, DeclineTransfer, Finalize,
+    Participant, Receipt, ReceiptItem, RecordContribution, RecordTransfer, ReplaceReceipt, ReportContribution, ReportTransfer,
     ReverseContribution, ReverseTransfer, ReviewReceipt, SetOwnQuantity,
 )
 from test_account_identity import AccountTestCase
@@ -73,9 +75,12 @@ class ErasureCase(AccountTestCase):
         do(org, ConfirmTransfer, reported.report_id)
         sent = do(org, RecordTransfer, 'D2', 'O', 700, f'{tag}orgnote')
         do(org, ReverseTransfer, sent.transfer_id, f'{tag}orgreverse')
+        refused = do(carol, ReportTransfer, 'D2', 'O', 600, f'{tag}carolnote')
+        do(org, DeclineTransfer, refused.report_id, f'{tag}orgrefusal')
 
         revision = authority.snapshot(org, meal).revision
         authority.record_notion_export_completed(meal, revision, f'{tag}page', f'https://notion.so/{tag}page', 'd')
+        authority.record_notion_export_in_progress(meal, revision + 1, 'd')
         authority.issue_organizer_recovery(org, meal)
         return {'O': org, 'D1': bob, 'D2': carol}
 
@@ -141,7 +146,8 @@ class DeleteMealTests(ErasureCase):
         status, out, err = self.run_cli('delete-meal', '--meal', GONE)
         self.assertEqual((status, err), (0, ''))
         self.assertIn("Person:  O ('zqorgname') organizer", out)
-        self.assertIn('https://notion.so/zqpage', out)
+        self.assertIn('export completed: https://notion.so/zqpage', out)
+        self.assertIn('export in_progress: no link recorded', out)
         self.assertIn('Seats linked to an account: 2', out)
         self.assertIn('peer_transfers: 2', out)
         self.assertNotIn('zqbobnote', out)
@@ -161,6 +167,7 @@ class DeleteMealTests(ErasureCase):
                        "VALUES ('i',?,'O','c','D1','v','zqclient',x'00','x')", (GONE,))
             db.commit()
         other, triggers = self.dump(KEPT), self.triggers()
+        audit_rows = len(self.dump()['account_audit_events'])
         status, out, err = self.apply('delete-meal', '--meal', GONE)
         self.assertEqual((status, err), (0, ''), out)
         self.assertIn('Done.', out)
@@ -174,9 +181,11 @@ class DeleteMealTests(ErasureCase):
         self.assertEqual(len([p for p in self.photo_names() if p.startswith(KEPT)]), 1)
         self.assertEqual([p for p in self.photo_names() if p.startswith(GONE)], [])
         self.assertEqual(self.events(), [('admin_deleted_meal', None, None, None, 'cli')])
+        self.assertEqual(len(self.dump()['account_audit_events']), audit_rows + 1)  # cleared, not deleted
         # Nothing may linger in free pages or the write-ahead log.
         raw = self.raw_bytes()
         for text in (b'zqorgname', b'zqbobnote', b'zqorgreason', b'zqorgdecline', b'zqorgreverse', b'zqcarolname',
+                     b'zqcarolnote', b'zqorgrefusal',
                      b'zqdish', b'zqpage', b'zqtitle'):
             self.assertNotIn(text, raw)
         self.assertEqual(self.run_cli('delete-meal', '--meal', GONE)[0], 1)
@@ -211,19 +220,52 @@ class DeleteMealTests(ErasureCase):
         self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
         self.assertEqual(self.photo_names(), sorted(stay + kept))
 
+    def store_photos(self, *meals):
+        authority = self.open()
+        for meal, width in meals:
+            boot = authority.bootstrap(meal, (Participant('O', 'Org', True),))
+            authority.store_receipt_photo(boot.sessions[0].credential, meal, make_minimal_png(width), 'image/png', 9, 9)
+        authority.close()
+        with self.db() as db:
+            return dict(db.execute('SELECT meal_id, filename FROM receipt_photos'))
+
     def test_photo_of_a_meal_sharing_the_file_prefix_stays(self):
         # "a.b" and "a_b" both store photos as a_b_<hash>.
-        authority = self.open()
-        files = {}
-        for meal, width in (('a.b', 20), ('a_b', 22)):
-            boot = authority.bootstrap(meal, (Participant('O', 'Org', True),))
-            before = set(self.photo_names())
-            authority.store_receipt_photo(boot.sessions[0].credential, meal, make_minimal_png(width), 'image/png', 9, 9)
-            files[meal] = (set(self.photo_names()) - before).pop()
-        authority.close()
+        files = self.store_photos(('a.b', 20), ('a_b', 22))
+        unclear = 'a_b_0123456789abcdef.png'  # could be either meal's
+        (self.photos / unclear).write_bytes(b'x')
         self.assertEqual(self.apply('delete-meal', '--meal', 'a.b')[0], 0)
         self.assertNotIn(files['a.b'], self.photo_names())
         self.assertIn(files['a_b'], self.photo_names())
+        self.assertIn(unclear, self.photo_names())
+
+    def test_photo_file_recorded_by_two_meals_stays(self):
+        files = self.store_photos(('a.b', 20), ('a_b', 20))
+        self.assertEqual(files['a.b'], files['a_b'])
+        self.assertEqual(self.apply('delete-meal', '--meal', 'a.b')[0], 0)
+        self.assertIn(files['a_b'], self.photo_names())
+
+    def test_recorded_filename_cannot_leave_the_folder(self):
+        outside = self.path.parent / 'outside.png'
+        outside.write_bytes(b'x')
+        with self.db() as db:
+            db.execute("UPDATE receipt_photos SET filename='../outside.png' WHERE meal_id=?", (GONE,))
+            db.commit()
+        status, _, err = self.run_cli('delete-meal', '--meal', GONE, '--photo-missing-ok')
+        self.assertEqual(status, 1)
+        self.assertIn('storage_error', err)
+        self.assertTrue(outside.exists())
+
+    def test_linked_file_is_not_followed(self):
+        link = self.photos / f'{GONE}_0123456789abcdef.png'
+        target = self.path.parent / 'target.png'
+        target.write_bytes(b'x')
+        try:
+            os.symlink(target.resolve(), link)
+        except OSError:
+            self.skipTest('this account cannot create symbolic links')
+        self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
+        self.assertTrue(target.exists() and link.is_symlink())
 
     def test_missing_photo_is_refused_unless_acknowledged(self):
         elsewhere = self.path.parent / 'empty'
@@ -254,10 +296,89 @@ class DeleteMealTests(ErasureCase):
                     raise RuntimeError('injected')
             return hook
 
-        for stage in ('before_files', 'before_commit'):
-            with self.subTest(stage=stage), self.assertRaises(RuntimeError):
-                erasure.erase(self.path, plan_of, erasure.delete_meal_rows, code, hook=fail(stage))
-            self.assertEqual((self.dump(), self.triggers(), self.photo_names()), (before, triggers, photos))
+        def erase(apply=erasure.delete_meal_rows, hook=None):
+            erasure.erase(self.path, plan_of, apply, code, photo_dir=self.photos, hook=hook)
+
+        with self.assertRaises(RuntimeError):
+            erase(hook=fail('before_files'))
+        self.assertEqual((self.dump(), self.triggers(), self.photo_names()), (before, triggers, photos))
+
+        # A change to the triggers or a broken link must stop the commit, photo untouched.
+        def extra_trigger(db, plan):
+            erasure.delete_meal_rows(db, plan)
+            db.execute('CREATE TRIGGER surprise BEFORE DELETE ON meals BEGIN SELECT 1; END')
+
+        def orphan(db, plan):
+            erasure.delete_meal_rows(db, plan)
+            db.execute("INSERT INTO participants VALUES ('no-such-meal','X','x',0,1)")
+
+        for apply in (extra_trigger, orphan):
+            with self.subTest(apply=apply.__name__):
+                self.assertCode('storage_error', erase, apply)
+                self.assertEqual((self.dump(), self.triggers(), self.photo_names()), (before, triggers, photos))
+
+        # After the photo is gone the meal is still whole, and the message says how to finish.
+        self.assertCode('photo_gone_meal_kept', erase, hook=fail('before_commit'))
+        self.assertEqual((self.dump(), self.triggers()), (before, triggers))
+        self.assertIn('--photo-missing-ok', admin._REFUSALS['photo_gone_meal_kept'])
+        self.assertEqual(self.run_cli('delete-meal', '--meal', GONE)[0], 1)
+        self.assertEqual(self.apply('delete-meal', '--meal', GONE, '--photo-missing-ok')[0], 0)
+
+    def test_commit_with_an_unknown_outcome_says_so(self):
+        code = self.code_for('delete-meal', '--meal', GONE)
+        real = erasure._open
+
+        class LostReply:
+            """Commits, then reports a failure, like a reply that never arrived."""
+            def __init__(self, db):
+                self._db = db
+
+            def __getattr__(self, name):
+                return getattr(self._db, name)
+
+            def execute(self, sql, *args):
+                result = self._db.execute(sql, *args)
+                if sql == 'COMMIT':
+                    raise sqlite3.OperationalError('disk I/O error')
+                return result
+
+        with mock.patch.object(erasure, '_open', lambda path: LostReply(real(path))):
+            status, _, err = self.run_cli('delete-meal', '--meal', GONE, '--confirm', code)
+        self.assertEqual(status, 1)
+        self.assertIn('erase_uncertain', err)
+        self.assertIn('compact', err)
+        self.assertEqual(self.run_cli('compact')[0], 0)
+        self.assertNotIn(b'zqorgname', self.raw_bytes())
+
+    def test_write_lock_is_held_while_planning(self):
+        def plan_of(db):
+            with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as other:
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.execute('BEGIN IMMEDIATE')
+            return erasure.plan_meal(db, self.photos, GONE)
+
+        self.assertCode('plan_changed', erasure.erase, self.path, plan_of, erasure.delete_meal_rows, 'no')
+
+    def test_connection_leaves_no_copies_behind(self):
+        with closing(erasure._open(self.path)) as db:
+            self.assertEqual(db.execute('PRAGMA secure_delete').fetchone()[0], 1)
+            self.assertEqual(db.execute('PRAGMA temp_store').fetchone()[0], 2)
+            self.assertEqual(db.execute('PRAGMA foreign_keys').fetchone()[0], 1)
+
+    def test_code_belongs_to_one_database_and_photo_folder(self):
+        copy = self.path.parent / 'copy'
+        copy.mkdir()
+        with self.db() as db, closing(sqlite3.connect(copy / 'accounts.sqlite')) as target:
+            db.backup(target)
+        for photo in self.photos.iterdir():
+            (copy / 'receipt_photos').mkdir(exist_ok=True)
+            (copy / 'receipt_photos' / photo.name).write_bytes(photo.read_bytes())
+        out = io.StringIO()
+        admin.main(['delete-meal', '--db', str(copy / 'accounts.sqlite'), '--meal', GONE], out, out)
+        from_copy = re.search(r'--confirm ([0-9a-f]{8})', out.getvalue())[1]
+        from_folder = self.code_for('delete-meal', '--meal', GONE, '--photos', copy / 'receipt_photos')
+        for code in (from_copy, from_folder):
+            self.assertIn('plan_changed', self.run_cli('delete-meal', '--meal', GONE, '--confirm', code)[2])
 
     def test_undeletable_photo_keeps_the_meal(self):
         code = self.code_for('delete-meal', '--meal', GONE)
@@ -306,6 +427,24 @@ class DeleteMealTests(ErasureCase):
         self.assertNotIn(b'zqorgname', self.raw_bytes())
 
 
+class DeletePhotoTests(ErasureCase):
+    def test_photo_of_a_finalized_meal_goes_and_the_meal_stays(self):
+        app = self.open()
+        self.assertCode('finalized', app.delete_receipt_photo, self.creds[GONE]['O'], GONE)
+        before = self.dump()
+        self.assertEqual(self.apply('delete-photo', '--meal', GONE)[0], 0)
+        after = self.dump()
+        for table in before:
+            if table not in ('receipt_photos', 'account_audit_events'):
+                self.assertEqual(after[table], before[table], table)
+        self.assertEqual(len(after['receipt_photos']), 1)
+        self.assertEqual([p[:len(KEPT)] for p in self.photo_names()], [KEPT])
+        self.assertEqual(self.events(), [('admin_deleted_photo', None, GONE, None, 'cli')])
+        self.assertIsNotNone(app.snapshot(self.creds[GONE]['O'], GONE).calculation)
+        self.assertCode('photo_not_found', app.get_receipt_photo, self.creds[GONE]['O'], GONE)
+        self.assertIn('no_photo', self.run_cli('delete-photo', '--meal', GONE)[2])
+
+
 class DeleteAccountTests(ErasureCase):
     def test_refuses_while_meals_are_linked(self):
         before = self.dump()
@@ -344,6 +483,19 @@ class DeleteAccountTests(ErasureCase):
     def register_on(self, app):
         return app.register_password_account('olive@example.com', 'correct horse battery', 'Olive again').account_id
 
+    def test_unlinked_seat_is_still_listed_and_refused(self):
+        with self.db() as db:
+            db.execute('UPDATE account_meal_memberships SET revoked=1 WHERE account_id=?', (self.bob.account_id,))
+            db.commit()
+        code = self.code_for('delete-account', '--account', self.bob.account_id)
+        status, out, err = self.run_cli('delete-account', '--account', self.bob.account_id, '--confirm', code)
+        self.assertEqual(status, 1)
+        self.assertIn(f'{GONE} as D1 (seat no longer linked)', out)
+        self.assertIn('--keep-meals', err)
+
+    def test_find_account_shows_whether_the_email_was_verified(self):
+        self.assertIn('email_verified=no', self.run_cli('find-account', '--email', 'bob@example.com')[1])
+
     def test_account_without_meals_needs_no_flag(self):
         for meal in (GONE, KEPT):
             self.apply('delete-meal', '--meal', meal)
@@ -373,6 +525,14 @@ class RemoveDinerTests(ErasureCase):
         self.assertIn('Notes and reasons they typed, cleared: 2', out)
         self.assertIn('Stored requests with that text, cleared: 1', out)
         self.assertIn('still linked to this seat', out)
+        self.assertNotIn('can still open this meal', out)  # the fixture's session is long expired
+        with self.db() as db:
+            db.execute("UPDATE sessions SET expires=9e11 WHERE meal_id=? AND participant_id='D1'", (GONE,))
+            db.commit()
+        self.assertIn('can still open this meal', self.run_cli('remove-diner', '--meal', GONE, '--diner', 'D1')[1])
+        with self.db() as db:
+            db.execute("UPDATE sessions SET expires=13600 WHERE meal_id=? AND participant_id='D1'", (GONE,))
+            db.commit()
         self.assertNotIn('zqbobnote', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D1')[0], 0)
 
@@ -390,18 +550,23 @@ class RemoveDinerTests(ErasureCase):
         self.assertEqual([(t.sender_id, t.receiver_id, t.amount_sen) for t in after.settlement.transfers],
                          [(t.sender_id, t.receiver_id, t.amount_sen) for t in before.settlement.transfers])
         self.assertEqual(self.finalized_amount('D1'), 3000)
+        with self.db() as db:
+            for body, digest in db.execute('SELECT body, digest FROM commands'):
+                self.assertEqual(digest, hashlib.sha256(b'settletable-command-digest-v1\0' + body).digest())
         self.assertEqual(self.events(), [('admin_removed_diner', None, GONE, 'D1', 'cli')])
 
     def test_organizer_texts_of_every_kind_are_cleared(self):
         _, out, _ = self.run_cli('remove-diner', '--meal', GONE, '--diner', 'O')
-        # Reversed contribution, declined report, recorded transfer and its reversal.
-        self.assertIn('Notes and reasons they typed, cleared: 4', out)
-        self.assertIn('Stored requests with that text, cleared: 4', out)
+        # Reversed contribution, two declined reports, recorded transfer and its reversal.
+        self.assertIn('Notes and reasons they typed, cleared: 5', out)
+        self.assertIn('Stored requests with that text, cleared: 5', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'O')[0], 0)
         raw = self.raw_bytes()
-        for text in (b'zqorgname', b'zqorgreason', b'zqorgdecline', b'zqorgnote', b'zqorgreverse'):
+        for text in (b'zqorgname', b'zqorgreason', b'zqorgdecline', b'zqorgnote', b'zqorgreverse',
+                     b'zqorgrefusal'):
             self.assertNotIn(text, raw)
         self.assertIn(b'zqbobnote', raw)
+        self.assertIn(b'zqcarolnote', raw)
         self.assertEqual(self.finalized_amount('D2'), 7000)
 
     def test_join_request_name_goes_too(self):

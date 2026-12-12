@@ -380,6 +380,8 @@ To guarantee 100% quiescence with zero in-flight uploads:
 
 ### 6.3 Verified Disaster Recovery / Restore Procedure
 
+**After any restore, repeat the deletion requests handled since that backup.** The restore brings that data back. Your private deletion record lists them; see [data_deletion.md](data_deletion.md), section 8.
+
 > [!CAUTION]
 > **Safety Contract**: Restore requires an explicitly stopped application container. The restoration tool enforces `--confirm-stopped`, probes the local `/healthz` endpoint, inspects the Docker daemon, and tests SQLite exclusive locking before proceeding. Never attempt to bypass these safety checks.
 
