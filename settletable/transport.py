@@ -198,14 +198,14 @@ STATIC_DIR = Path(__file__).parent / 'static'
 STATIC_FILES = {
     'style.css': 'text/css; charset=utf-8',
     'app.js': 'application/javascript; charset=utf-8',
-    'favicon.svg': 'image/svg+xml',
+    'logo.png': 'image/png',
 }
 # Public pages that search engines and Google's app check may probe with HEAD.
 PUBLIC_PAGES = {'/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html'}
 # Cache busting: index.html references these assets as /static/<name>?v=<content hash>.
 # Cloudflare rewrites the origin's `no-cache` on /static/* to a 4-hour browser cache,
 # so a new URL per content change is what makes a deploy reach returning browsers.
-_ASSET_REF_RE = re.compile(rb'(["\'])/static/(style\.css|app\.js|favicon\.svg)\1')
+_ASSET_REF_RE = re.compile(rb'(["\'])/static/(style\.css|app\.js|logo\.png)\1')
 _IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 _asset_version_cache = {}
 
@@ -727,9 +727,9 @@ class SettleTableApp:
                 raise TransportError('not_found', 404)
 
             if path == '/favicon.ico':
-                fav = STATIC_DIR / 'favicon.svg'
+                fav = STATIC_DIR / 'logo.png'
                 if fav.exists():
-                    return 200, self._static_headers('image/svg+xml', 'no-cache'), fav.read_bytes()
+                    return 200, self._static_headers('image/png', 'no-cache'), fav.read_bytes()
                 return 204, self._default_headers(), b''
 
             # GET /api/public-config

@@ -729,15 +729,15 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(res_js['headers']['X-Content-Type-Options'], 'nosniff')
         self.assertIn(b'SettleTable', res_js['body'])
 
-        # favicon.svg & /favicon.ico
-        res_fav = self.client.get('/static/favicon.svg')
+        # logo.png & /favicon.ico
+        res_fav = self.client.get('/static/logo.png')
         self.assertEqual(res_fav['status'], 200)
-        self.assertEqual(res_fav['headers']['Content-Type'], 'image/svg+xml')
-        self.assertIn(b'<svg', res_fav['body'])
+        self.assertEqual(res_fav['headers']['Content-Type'], 'image/png')
+        self.assertTrue(res_fav['body'].startswith(b'\x89PNG'))
 
         res_ico = self.client.get('/favicon.ico')
         self.assertEqual(res_ico['status'], 200)
-        self.assertEqual(res_ico['headers']['Content-Type'], 'image/svg+xml')
+        self.assertEqual(res_ico['headers']['Content-Type'], 'image/png')
 
     def test_static_path_traversal_and_unknown_file_rejected(self):
         # Unknown file in static allowlist returns 404
@@ -758,7 +758,7 @@ class TransportTests(unittest.TestCase):
         from settletable.transport import STATIC_DIR, content_version
         expected = {
             name: content_version((STATIC_DIR / name).read_bytes())
-            for name in ('style.css', 'app.js', 'favicon.svg')
+            for name in ('style.css', 'app.js', 'logo.png')
         }
         shells = ['/', '/invite/' + 'A' * 43, '/join/m1', '/claim/' + 'B' * 43,
                   '/claim-organizer/' + 'C' * 43]
@@ -875,7 +875,7 @@ class TransportTests(unittest.TestCase):
         from settletable import transport
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        for name in ('index.html', 'style.css', 'app.js', 'favicon.svg'):
+        for name in ('index.html', 'style.css', 'app.js', 'logo.png'):
             shutil.copy(transport.STATIC_DIR / name, tmp / name)
         with mock.patch.object(transport, 'STATIC_DIR', tmp), \
                 mock.patch.dict(transport._asset_version_cache, clear=True):
