@@ -1093,6 +1093,28 @@ button:active, .btn:active {
   }
 }
 
+.footer-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text-muted);
+}
+
+.footer-link:hover { color: var(--text-main); }
+.footer-link:focus-visible,
+.policy a:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+
+/* Privacy policy (static page, no script) */
+.policy { flex: 1 0 auto; padding-top: 32px; padding-bottom: 48px; line-height: 1.65; }
+.policy h1 { font-size: 1.75rem; line-height: 1.25; }
+.policy h2 { font-size: 1.2rem; margin: 32px 0 8px; scroll-margin-top: calc(var(--app-header-height) + 12px); }
+.policy h3 { font-size: 1rem; margin: 16px 0 6px; }
+.policy p { margin: 0 0 12px; max-width: 68ch; }
+.policy ul { margin: 0 0 12px; padding-left: 1.25rem; max-width: 68ch; }
+.policy li { margin-bottom: 6px; }
+.policy a { color: #a5b4fc; overflow-wrap: anywhere; }
+.policy .policy-date { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 20px; }
+
 /* ==========================================================================
    Scanned OCR Candidate Editor (Notion-Inspired Minimal Layout)
    ========================================================================== */

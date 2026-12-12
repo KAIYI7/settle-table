@@ -772,6 +772,29 @@ class TransportTests(unittest.TestCase):
                     self.assertNotIn(f'/static/{name}"', body)
                     self.assertNotIn(f"/static/{name}'", body)
 
+    def test_privacy_page_is_public_static_and_linked_from_the_shell(self):
+        # Google's consent screen links here, so it must load signed out and without JavaScript.
+        from settletable.transport import STATIC_DIR, content_version
+        for path in ('/privacy', '/privacy/'):
+            with self.subTest(path=path):
+                res = self.client.get(path)
+                self.assertEqual(res['status'], 200)
+                self.assertEqual(res['headers']['Content-Type'], 'text/html; charset=utf-8')
+                self.assertEqual(res['headers']['Cache-Control'], 'no-store, no-cache, must-revalidate')
+                self.assertIn('Content-Security-Policy', res['headers'])
+        body = res['body'].decode('utf-8')
+        self.assertIn('<h1>Privacy Policy</h1>', body)
+        self.assertIn('Google Sign-In', body)
+        self.assertIn('id="deletion"', body)
+        self.assertIn('mailto:privacy@kybuilds.com', body)
+        self.assertNotIn('<script', body)
+        version = content_version((STATIC_DIR / 'style.css').read_bytes())
+        self.assertIn(f'"/static/style.css?v={version}"', body)
+        self.assertIn('href="/privacy"', self.client.get('/')['body'].decode('utf-8'))
+        # Only the exact route serves it.
+        self.assertEqual(self.client.get('/privacy/x')['status'], 404)
+        self.assertEqual(self.client.get('/static/privacy.html')['status'], 404)
+
     def test_versioned_asset_is_immutable_only_for_matching_hash(self):
         from settletable.transport import STATIC_DIR, content_version
         body = (STATIC_DIR / 'app.js').read_bytes()
