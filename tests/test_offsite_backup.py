@@ -304,13 +304,19 @@ class OffsiteBackupTests(unittest.TestCase):
 
     def test_plaintext_that_cannot_be_removed_fails_the_run_and_status(self):
         real = shutil.rmtree
+        self.config.keep_daily, self.config.keep_weekly = 1, 0
+        self.backup()
         with patch.object(ob.shutil, 'rmtree', side_effect=OSError('in use')), patch.object(ob.time, 'sleep'):
             with self.assertRaisesRegex(ob.BackupError, 'UNENCRYPTED'):
                 self.backup()
         state = self.state()
         self.assertFalse(state['last_run']['ok'])
-        self.assertTrue(state['archives'][0]['verified'])  # the archive itself is good, and recorded
-        self.assertIn('UNENCRYPTED working files are left', ' '.join(self.problems()))
+        # The archive itself is good, so it is recorded as the last success, not the one it replaced.
+        self.assertEqual([state['last_success']['archive']], self.archives())
+        self.assertTrue(state['archives'][0]['verified'])
+        problems = ' '.join(self.problems())
+        self.assertIn('UNENCRYPTED working files are left', problems)
+        self.assertNotIn('missing', problems)
         self.assertIs(shutil.rmtree, real)
         self.backup()
         self.assertEqual(self.problems(), [])
@@ -409,12 +415,18 @@ class OffsiteBackupTests(unittest.TestCase):
         with patch.object(ob, 'drive_uploaded', return_value=True), patch('sys.stdin.isatty', return_value=True), \
                 patch.dict(ob.run_backup.__kwdefaults__, snapshot=self.snapshot), \
                 patch('getpass.getpass') as typed:
+            self.assertEqual(command('setup', '--dest', str(self.dest)), 1)  # upload check not decided
+            typed.assert_not_called()
             typed.side_effect = [PASSPHRASE, 'a different phrase']
             self.assertEqual(command(*setup), 1)
             self.assertFalse((self.state_dir / 'config.json').exists())
             typed.side_effect = [PASSPHRASE, PASSPHRASE]
             self.assertEqual(command(*setup), 0)
-            typed.side_effect = ['']  # Enter keeps the stored one
+            typed.side_effect = [PASSPHRASE, PASSPHRASE]
+            with ob.exclusive(self.state_dir), patch.object(ob.time, 'sleep'):
+                self.assertEqual(command(*setup), 1)  # a backup is running
+            # Enter keeps the stored passphrase. A prompt left open does not block the nightly run.
+            typed.side_effect = lambda _: self.assertFalse(ob.is_running(self.state_dir)) or ''
             self.assertEqual(command('setup', '--keep-daily', '3'), 0)
             self.assertEqual(command('status'), 1)
             self.assertEqual(command('run'), 0)

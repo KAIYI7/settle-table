@@ -151,7 +151,8 @@ def load_config(state_dir):
     try:
         return Config(**json.loads(path.read_text(encoding='utf-8')))
     except (ValueError, TypeError) as error:
-        raise BackupError(f'{path} is not a valid configuration: {error}') from None
+        raise BackupError(f'{path} is damaged ({error}); delete it, then run setup with --dest and '
+                          '--confirm-drive-upload or --no-confirm-drive-upload') from None
 
 
 def load_state(state_dir):
@@ -417,13 +418,14 @@ def run_backup(config, state_dir, *, passphrase=None, snapshot=docker_snapshot):
         try:
             clear_plaintext(state_dir)  # left by a run that was killed
             entry = _backup_steps(config, state_dir, state, passphrase, snapshot)
+            # The archive is good even if the cleanup below fails, and older ones may be pruned already.
+            state['last_success'] = {'finished': _now().isoformat(), 'archive': entry['name']}
             clear_plaintext(state_dir)
         except BaseException as error:
             state['last_run'].update(finished=_now().isoformat(), ok=False, error=str(error) or type(error).__name__)
             write_json(state_dir / 'state.json', state)
             raise
         state['last_run'].update(finished=_now().isoformat(), ok=True, archive=entry['name'])
-        state['last_success'] = dict(state['last_run'])
         write_json(state_dir / 'state.json', state)
         return entry
 
@@ -569,25 +571,21 @@ def prompt_passphrase(prompt):
 
 
 def setup_command(args):
-    with exclusive(args.state_dir):
-        return _setup(args)
-
-
-def _setup(args):
     """Ask for the passphrase and save the settings. Options left out keep their current value."""
     settings = {'dest': None}
     if (args.state_dir / 'config.json').is_file():
         settings = asdict(load_config(args.state_dir))
     given = ('dest', 'confirm_drive_upload', 'seven_zip', 'volume', 'image', 'keep_daily', 'keep_weekly')
     settings.update({name: getattr(args, name) for name in given if getattr(args, name) is not None})
-    if not settings['dest']:
-        raise BackupError('pass --dest with the off-host folder')
+    if not settings['dest'] or 'confirm_drive_upload' not in settings:
+        raise BackupError('the first setup needs --dest, and either --confirm-drive-upload (a Google Drive folder) '
+                          'or --no-confirm-drive-upload (a USB drive or network share)')
     dest = Path(settings['dest']).resolve()
     if not dest.is_dir():
         raise BackupError(f'{dest} does not exist')
     config = Config(**{**settings, 'dest': str(dest)})
     if not config.confirm_drive_upload and dest.stat().st_dev == args.state_dir.stat().st_dev:
-        raise BackupError(f'{dest} is on the same drive as this laptop\'s data, so it is not off-host. Use another '
+        raise BackupError(f'{dest} is on the same drive as {args.state_dir}, so it is not off-host. Use another '
                           'drive, or --confirm-drive-upload for a folder that Google Drive uploads')
     config.seven_zip = config.seven_zip or find_seven_zip()
     if not config.seven_zip:
@@ -606,13 +604,15 @@ def _setup(args):
             print('Older archives still need the passphrase they were made with. Keep both.')
     else:
         passphrase = load_passphrase(args.state_dir)
-    clear_plaintext(args.state_dir)
-    with plaintext_dir(args.state_dir, 'work') as work:
-        (work / 'probe.txt').write_text('probe', encoding='ascii')
-        encrypt(config.seven_zip, work, ['probe.txt'], work / 'probe.7z', passphrase)
-        decrypt(config.seven_zip, work / 'probe.7z', work / 'check', passphrase)
-    store_passphrase(args.state_dir, passphrase)
-    write_json(args.state_dir / 'config.json', asdict(config))
+    # Only now, so a prompt left open cannot block the nightly run.
+    with exclusive(args.state_dir):
+        clear_plaintext(args.state_dir)
+        with plaintext_dir(args.state_dir, 'work') as work:
+            (work / 'probe.txt').write_text('probe', encoding='ascii')
+            encrypt(config.seven_zip, work, ['probe.txt'], work / 'probe.7z', passphrase)
+            decrypt(config.seven_zip, work / 'probe.7z', work / 'check', passphrase)
+        store_passphrase(args.state_dir, passphrase)
+        write_json(args.state_dir / 'config.json', asdict(config))
     print(f'Saved to {args.state_dir}:')
     for name, value in asdict(config).items():
         print(f'  {name} = {value}')

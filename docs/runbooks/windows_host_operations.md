@@ -310,7 +310,7 @@ For real dining events, backups contain sensitive receipts, participant names, a
    ```powershell
    py -3.14 tools\offsite_backup.py setup --dest "<GDRIVE_BACKUPS_DIR>" --confirm-drive-upload
    ```
-   For a USB drive or network share use `--no-confirm-drive-upload`. `setup` refuses a folder on the laptop's own drive unless the upload check is on.
+   For a USB drive or network share use `--no-confirm-drive-upload`. The first `setup` needs one of the two. A second internal disk (such as `E:` on this laptop) is **not** off-host: `setup` refuses a folder on the same drive letter as its own settings, but it cannot recognise another internal disk.
 3. Take the first backup, then prove that the passphrase in your password manager opens it:
    ```powershell
    py -3.14 tools\offsite_backup.py run
