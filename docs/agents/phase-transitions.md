@@ -1,5 +1,26 @@
 # Phase transition decisions
 
+## 2026-12-12 — Receipt photo file race (PR #80)
+
+**Orchestrator decision: PASS / MERGED, not deployed.** [PR #80](https://github.com/KAIYI7/settle-table/pull/80) was merged after the owner approved it. Risk class **HIGH** (concurrency, persistence). No schema or API change.
+
+| | |
+| --- | --- |
+| Reviewed head | `87153354fbc01dbd41ff6c61fce0f2c5cd1d63b2` |
+| Premerge main | `1899e65adde0d4ed70abb8a0d37d4687bbb6474c` |
+| Merge commit | `039c9dcb9c84e07f52a546a654bbd66c2c5a984e` (non-fast-forward); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Defect reproduced | PASS: deterministic tests lost a committed photo on the old code when the same image was stored again during a replace, a delete or a failed store |
+| Fix | PASS: every photo cleanup takes the write lock and deletes a file only if no row names it. A committed row always has its file, and a crash leaves at most an unused file |
+| Independent review | PASS on the exact head, no blocker or major. Multi-process stress with real backups: 0 violations with the fix, 4 without. Its one finding to fix (a cleanup error could fail a committed request) was fixed with a test |
+| Local regression | PASS: 841 Python tests |
+| Hosted CI | PASS on the exact head ([run 48943291699](https://github.com/KAIYI7/settle-table/actions/runs/48943291699)): `tests`, `docker-smoke` and `offsite-backup-windows` |
+| Deploy | **Open, owner's decision** |
+
+Accepted limits: a deleted photo can stay on disk with nothing logged if the write lock is busy for over 1 second at cleanup (a sweep is proposed as a follow-up), and photo files are not synced to disk before the commit, so a power cut at that moment could still lose one. Not verified: power loss and real disk faults.
+
 ## 2026-12-12 — Encrypted off-host backup, future-improvements roadmap item 3.1 (PR #79)
 
 **Orchestrator decision: PASS / MERGED; CONDITIONAL on the owner's set-up before it protects production.** [PR #79](https://github.com/KAIYI7/settle-table/pull/79) was merged autonomously under the owner's standing proceed permission. Risk class **HIGH** (persistence, encryption). It adds host tools, tests and docs only: no application code, image or schema change, and nothing was run against production.
