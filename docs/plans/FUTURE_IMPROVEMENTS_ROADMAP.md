@@ -42,6 +42,7 @@ Any future enhancement documented here must strictly respect these established a
 These improvements protect production availability and prevent data loss on the self-hosted Windows hardware.
 
 ### 3.1 Off-Host Encrypted Backup Synchronization
+- **Status**: Implemented as `tools/offsite_backup.py` (7-Zip encryption, Google Drive for desktop folder, nightly scheduled task). Set-up, checks and the reason the app keeps running: [runbook section 6.1.6](../runbooks/windows_host_operations.md). The owner still has to run the set-up on the production host.
 - **Problem**: `tools/backup_restore.py` currently executes atomic SQLite backups and stores receipt photos locally on the host's physical disk (`settletable_data` volume). If host hardware experiences drive failure, data could be lost.
 - **Proposed Architecture**:
   - Implement Stage C1-A from `docs/plans/MVP_RELEASE_AND_DEPLOYMENT.md`: an automated, daily/post-event off-host backup script.

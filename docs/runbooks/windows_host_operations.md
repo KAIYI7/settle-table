@@ -255,13 +255,14 @@ For real dining events, backups contain sensitive receipts, participant names, a
        if ($LASTEXITCODE -ne 0) { throw "7-Zip encrypted archive creation failed with exit code $LASTEXITCODE!" }
 
        # 4. Verify archive integrity:
-       & "<7Z_PATH>" t -p "$archivePath"
+       & "<7Z_PATH>" t "$archivePath"
        if ($LASTEXITCODE -ne 0) { throw "7-Zip archive integrity verification failed with exit code $LASTEXITCODE!" }
    } finally {
        Pop-Location
    }
    ```
-   *Security Note on Passphrase*: Passing `-p` without an inline password instructs 7-Zip to securely prompt for the passphrase interactively on console (`Enter password (will not be echoed)`). The passphrase is never exposed in process arguments, logs, scripts, `.env`, or git history.
+   *Security Note on Passphrase*: Passing `-p` without an inline password to `a` (create) instructs 7-Zip to securely prompt for the passphrase interactively on console (`Enter password (will not be echoed)`). The passphrase is never exposed in process arguments, logs, scripts, `.env`, or git history.
+   *Leave `-p` out of `t` (test) and `x` (extract)*: 7-Zip asks by itself when the archive is encrypted. With a bare `-p`, 7-Zip 25.01 tries an empty passphrase instead of asking, and reports "Wrong password?" even though the passphrase is right.
 5. **Copy to Google Drive & Validate Hash**:
    The approved host Google Drive destination is `<GDRIVE_BACKUPS_DIR>` (located on the host at Google Drive `My Drive\SettleTable\backups`; strictly do not use `SettleTable_Backups`).
    The established local backup location is `.local\backups` within the repository root (do not create parallel backup directories).
@@ -297,6 +298,64 @@ For real dining events, backups contain sensitive receipts, participant names, a
      1. Google Drive for desktop finishes the upload and the taskbar notification area displays "Everything is up to date" (or DriveFS operations queue has 0 pending tasks).
      2. Google Drive replaces the transient `local-*` identifier with a permanent cloud resource ID in DriveFS metadata.
      3. The file is visible in the Google Drive web interface at `https://drive.google.com`.
+
+#### 6.1.6 Nightly Automated Encrypted Off-Host Backup
+
+`tools/offsite_backup.py` runs sections 6.1.1 to 6.1.5 without anyone present: snapshot, 7-Zip encryption, copy to the off-host folder, SHA-256 check of the copy, Google Drive upload check, and pruning of its own old archives. It needs Python 3.14, Docker Desktop and 7-Zip, all already on the host.
+
+**Set up (the owner, once, in a normal PowerShell window in the main checkout):**
+
+1. Create a passphrase of at least 12 printable ASCII characters in your password manager. **That saved copy is the only way to open the backups if this laptop is lost.** Nothing else off this laptop holds it.
+2. Choose the folder and store the passphrase. It is typed at a hidden prompt and kept encrypted with Windows DPAPI, so only this Windows account on this laptop can read it:
+   ```powershell
+   py -3.14 tools\offsite_backup.py setup --dest "<GDRIVE_BACKUPS_DIR>" --confirm-drive-upload
+   ```
+   Leave out `--confirm-drive-upload` for a USB drive or network share.
+3. Take the first backup, then prove that the passphrase in your password manager opens it:
+   ```powershell
+   py -3.14 tools\offsite_backup.py run
+   ```
+   ```powershell
+   py -3.14 tools\offsite_backup.py restore-test --ask-passphrase
+   ```
+4. Preview the scheduled task, then register it (daily at 04:00; change with `-At 02:30`, remove with `-Unregister`):
+   ```powershell
+   .\tools\Register-OffsiteBackupTask.ps1 -WhatIf
+   ```
+   ```powershell
+   .\tools\Register-OffsiteBackupTask.ps1
+   ```
+   The task runs only while you are logged on, because Docker Desktop, the Drive letter and the stored passphrase belong to your session. It does not wake the laptop. A start missed while asleep happens soon after it wakes, and the script waits up to 15 minutes for Docker and Drive to be ready.
+
+**Check that it is working (weekly, and before an event):**
+```powershell
+py -3.14 tools\offsite_backup.py status
+```
+It prints the last good backup and `OK`, or `FAILING` with the reason and exit code 1. It fails if the last run failed, if the last good backup is over 36 hours old, or if that archive is missing from the folder. Task Scheduler's own view is `Get-ScheduledTaskInfo -TaskName 'SettleTable Offsite Backup'`, where `LastTaskResult` is 0 after a success. Nothing sends an alert, so this check matters. Run `restore-test` monthly.
+
+Settings, the stored passphrase, the record of archives and `backup.log` are in `%USERPROFILE%\SettleTableBackups\offsite-automation`.
+
+**Retention:** the newest archive of each of the latest 14 days that have a backup, and of each of the latest 8 weeks (`setup --keep-daily`, `--keep-weekly`). Pruning happens only after a new backup is fully verified and never deletes the newest verified one. It only deletes archives the tool made and recorded, so manual archives, including `settletable_backup_20261108_123746Z.7z`, are never touched.
+
+**Why the app keeps running:** stopping it is not needed for a consistent backup, and a script that stops production can also leave it stopped.
+- The app moves a new photo into place *inside* its write transaction, and deletes the old one only *after* commit. `backup_restore.py` holds that same write lock while it reads the database and every photo, and checks each photo's SHA-256 against its database row. So the database and the photos are from the same moment.
+- The cost is that writes wait for the lock, and the app gives up with `busy` after 1 second. Measured on this host on 2026-12-12 with about 200 MB of synthetic photos and constant writes: a snapshot written straight to a Windows folder made 5 to 6 writes fail. Written to the container's own disk first and copied out afterwards, which is what the nightly run does, none failed and the slowest took 0.8 seconds. Near the 100-meal, 5 MB-per-photo limit a few writes at 04:00 could still be refused and need a retry.
+- `tools/verify_offsite_backup_drill.py` repeats this proof with synthetic data in throwaway volumes: a backup under constant writes, then a restore of the encrypted archive to a running app.
+
+Section 6.2 remains the choice before an upgrade, when the app is stopped anyway.
+
+**If it fails:**
+
+| Message | What to do |
+|---|---|
+| `Docker is not running` | Start Docker Desktop, then `run` |
+| `off-host folder is not available` | Start Google Drive and sign in, or plug in the drive |
+| `Google Drive has not uploaded it` | Check that Drive is online, signed in and has space. The archive is kept and the next run counts it once it is uploaded |
+| `could not read the stored passphrase` | The Windows password was reset by an administrator, or another account ran it. Run `setup` again |
+| `snapshot failed: ... missing from disk` | A photo recorded in the live database is gone. This is a production fault to investigate, and no backup succeeds until it is resolved |
+| `UNENCRYPTED working files could not be removed` | Delete the folder named in the message |
+
+Changing the passphrase (`setup` again) applies to new archives only. Keep the old one until its archives are gone.
 
 ### 6.2 Explicit Stopped-Container Backup (Recommended Gold Standard)
 
@@ -358,10 +417,15 @@ If restoring from Google Drive or offsite encrypted cloud storage:
 1. **Retrieve Cloud Archive**: Copy `settletable_backup_${timestamp}.7z` from `<GDRIVE_BACKUPS_DIR>` to a clean local staging directory: `$stagingDir`.
 2. **Decrypt with 7-Zip**:
    ```powershell
-   & "<7Z_PATH>" x -p "${stagingDir}\settletable_backup_${timestamp}.7z" -o"${decryptedDir}" -y
+   & "<7Z_PATH>" x "${stagingDir}\settletable_backup_${timestamp}.7z" -o"${decryptedDir}" -y
    if ($LASTEXITCODE -ne 0) { throw "7-Zip archive decryption failed!" }
    ```
    *(Enter your master passphrase when prompted; files are decrypted into `${decryptedDir}` with original directory structure).*
+   *On a new host or an empty volume only*, create the volume's identity marker first (section 6.1.4). Without it the app refuses to start on the restored data ("Unmarked existing dataset"):
+   ```powershell
+   docker compose run --rm settletable python tools/bootstrap_meal.py init-db --db /data/settletable.sqlite
+   if ($LASTEXITCODE -ne 0) { throw "Volume initialization failed!" }
+   ```
 3. **Execute Verified Restore (with Proper PowerShell Bind-Mount Interpolation)**:
    > [!IMPORTANT]
    > In PowerShell, always wrap variable names in braces when immediately followed by a colon (e.g. `"${decryptedDir}:/backups"` rather than `"$decryptedDir:/backups"`) to prevent PowerShell from misinterpreting the colon as a drive-scope qualifier.
@@ -508,7 +572,7 @@ When upgrading the production container to a newer reviewed checkpoint that incl
        if ($LASTEXITCODE -ne 0) { throw "7-Zip encrypted archive creation failed with exit code $LASTEXITCODE!" }
 
        # Verify archive integrity:
-       & "<7Z_PATH>" t -p "$archivePath"
+       & "<7Z_PATH>" t "$archivePath"
        if ($LASTEXITCODE -ne 0) { throw "7-Zip archive integrity verification failed with exit code $LASTEXITCODE!" }
    } finally {
        Pop-Location
@@ -696,6 +760,7 @@ If container health check fails or post-migration verification is inconclusive:
 | **Run deployment smoke check** | `python tools/deployment_smoke_check.py` | 13/13 smoke checks pass |
 | **Administrative bootstrap meal** | `docker compose exec settletable python tools/bootstrap_meal.py bootstrap --meal-id <id>` | Prints single-use organizer setup link |
 | **Emergency organizer recovery** | `docker compose exec settletable python tools/bootstrap_meal.py recover --meal-id <id>` | Prints fresh organizer recovery link |
+| **Check the nightly off-host backup** | `py -3.14 tools\offsite_backup.py status` | `OK` and a last good backup under 36 hours old |
 | **Restart application service** | `docker compose restart settletable` | Service restarts cleanly |
 | **Restart tunnel service** | `docker compose restart cloudflared` | Tunnel reconnects to edge |
 
@@ -776,7 +841,7 @@ Use this checklist during the first authorized invited-friends dining session:
         if (Test-Path -LiteralPath $archivePath) { throw "Target archive '$archivePath' already exists! Aborting." }
         & "<7Z_PATH>" a -t7z -mhe=on -p "$archivePath" "manifest_${timestamp}.json" "settletable_${timestamp}.sqlite" "receipt_photos_${timestamp}"
         if ($LASTEXITCODE -ne 0) { throw "7-Zip encrypted archive creation failed with exit code $LASTEXITCODE!" }
-        & "<7Z_PATH>" t -p "$archivePath"
+        & "<7Z_PATH>" t "$archivePath"
         if ($LASTEXITCODE -ne 0) { throw "7-Zip archive integrity verification failed with exit code $LASTEXITCODE!" }
     } finally {
         Pop-Location
