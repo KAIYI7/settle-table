@@ -341,6 +341,12 @@ class MyMealsRouteTests(AccountRouteCase):
             self.assertEqual((response.status, response.error), (401, 'invalid_session'))
             self.assertIn('Max-Age=0', response.set_cookies[accounts.ACCOUNT_COOKIE])
 
+    def test_head_never_reaches_private_data_when_signed_in(self):
+        alice = self.signed_in()
+        self.assertEqual(alice.get('/api/my-meals').status, 200)
+        for path in ('/api/my-meals', '/api/auth/session', '/api/auth/sessions'):
+            self.assertEqual(alice.request('HEAD', path).status, 404, path)
+
     def test_bearer_requests_are_guest_only(self):
         alice = self.signed_in()
         self.bootstrap(alice)

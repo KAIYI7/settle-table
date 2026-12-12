@@ -395,6 +395,8 @@ async function main() {
     made = await create(B, MEAL_TWO, 'Bob brunch', 'Bob', ['Dee']);
     assert(made === JSON.stringify({ s: 201, linked: true }), `create meal 2: ${made}`);
     await B.load(`${O}/#/`, "document.querySelector('.welcome-account-hint a')");
+    assert(await B.ev("document.querySelector('.welcome-intro h1') && !document.querySelector('.welcome-account-note')"),
+      'signed-in home page has no account note');
     await B.click('.welcome-account-hint a');
     await B.wait(`${myMealsReady} && document.querySelectorAll('.my-meal-link').length === 2`);
     lists = await B.list();
