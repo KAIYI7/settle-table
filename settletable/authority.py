@@ -3476,6 +3476,27 @@ class Authority:
             self._rollback()
             self._storage_failure(err)
 
+    def _discard_photo_file(self, filename):
+        """Delete a photo file that no row names. Call it with no transaction open.
+
+        The same image always gets the same filename, so another request may have stored it
+        again since this one's transaction ended. Stores move their file into place under the
+        write lock, so holding that lock keeps the check true until the file is gone. On any
+        failure the file stays: an unused file is harmless, a missing one is not.
+        """
+        try:
+            if self._db is None:
+                return
+            self._db.execute('BEGIN IMMEDIATE')
+            if self._db.execute('SELECT 1 FROM receipt_photos WHERE filename=?', (filename,)).fetchone() is None:
+                path = (self.storage_dir / filename).resolve()
+                if path.is_relative_to(self.storage_dir.resolve()):
+                    path.unlink(missing_ok=True)
+        except (sqlite3.Error, OSError):
+            pass
+        finally:
+            self._rollback()
+
     def store_receipt_photo(self, organizer_credential, meal_id, image_bytes, content_type, width, height):
         verifier = _verifier(organizer_credential)
         _id(meal_id)
@@ -3537,12 +3558,7 @@ class Authority:
             self._db.execute('COMMIT')
 
             if old_filename and old_filename != filename:
-                old_path = (self.storage_dir / old_filename).resolve()
-                if old_path.is_relative_to(self.storage_dir.resolve()) and old_path.exists():
-                    try:
-                        old_path.unlink()
-                    except OSError:
-                        pass
+                self._discard_photo_file(old_filename)
 
             return {
                 'meal_id': meal_id,
@@ -3557,26 +3573,18 @@ class Authority:
             }
         except AuthorityError:
             self._rollback()
-            if new_file_created and dest_path.exists() and dest_path != (self.storage_dir / (old_filename or '')):
-                try:
-                    dest_path.unlink()
-                except OSError:
-                    pass
+            if new_file_created:
+                self._discard_photo_file(filename)
             raise
         except sqlite3.Error as error:
-            if new_file_created and dest_path.exists() and dest_path != (self.storage_dir / (old_filename or '')):
-                try:
-                    dest_path.unlink()
-                except OSError:
-                    pass
+            self._rollback()
+            if new_file_created:
+                self._discard_photo_file(filename)
             self._storage_failure(error)
         except Exception:
             self._rollback()
-            if new_file_created and dest_path.exists() and dest_path != (self.storage_dir / (old_filename or '')):
-                try:
-                    dest_path.unlink()
-                except OSError:
-                    pass
+            if new_file_created:
+                self._discard_photo_file(filename)
             raise AuthorityError('storage_error') from None
         finally:
             try:
@@ -3693,12 +3701,7 @@ class Authority:
             self._db.execute('COMMIT')
 
             if old_filename:
-                old_path = (self.storage_dir / old_filename).resolve()
-                if old_path.is_relative_to(self.storage_dir.resolve()) and old_path.exists():
-                    try:
-                        old_path.unlink()
-                    except OSError:
-                        pass
+                self._discard_photo_file(old_filename)
         except AuthorityError:
             self._rollback()
             raise
