@@ -1120,6 +1120,8 @@ button:active, .btn:active {
 .welcome-intro h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 8px; text-wrap: balance; }
 .welcome-intro p { margin: 0; max-width: 68ch; }
 .welcome-intro p + p { margin-top: 8px; color: var(--text-muted); font-size: 0.9rem; }
+.welcome-intro a { color: #a5b4fc; }
+.welcome-intro a:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
 
 /* ==========================================================================
    Scanned OCR Candidate Editor (Notion-Inspired Minimal Layout)

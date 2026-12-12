@@ -3,6 +3,7 @@ from io import BytesIO
 import http.cookies
 import json
 from pathlib import Path
+import re
 import tempfile
 import unicodedata
 import unittest
@@ -813,9 +814,15 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.client.get('/static/terms.html')['status'], 404)
 
     def test_home_page_says_what_the_app_does_without_javascript(self):
+        from settletable.transport import STATIC_DIR
         body = self.client.get('/')['body'].decode('utf-8')
         self.assertIn('<meta name="description" content="SettleTable splits a restaurant bill', body)
-        self.assertIn('let everyone pick what they ate', body.split('<noscript>')[1].split('</noscript>')[0])
+        static_text = re.findall('<p>(.*?)</p>', body.split('<noscript>')[1].split('</noscript>')[0])
+        self.assertIn('let everyone pick what they ate', static_text[0])
+        # The script draws the same two statements, so they cannot drift apart.
+        script = (STATIC_DIR / 'app.js').read_text(encoding='utf-8')
+        for text in static_text[:2]:
+            self.assertIn(text, script)
 
     def test_head_answers_like_get_without_a_body_on_public_pages_only(self):
         for path in ('/', '/privacy', '/terms'):

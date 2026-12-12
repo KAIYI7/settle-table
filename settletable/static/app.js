@@ -2259,7 +2259,7 @@ async function renderWelcome() {
 
   // Google's app check needs the home page to say what SettleTable does and why it asks for an account.
   const accountNote = state.publicConfig?.accounts_enabled && !isSignedIn()
-    ? `<p>You don't need an account. If you sign in, your name and email are used to keep your meals together on any device.</p>`
+    ? `<p class="welcome-account-note">You don't need an account. If you sign in, your name and email are used to sign you in and keep your meals together on any device. See the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>.</p>`
     : '';
 
   app.innerHTML = `
