@@ -2257,7 +2257,17 @@ async function renderWelcome() {
     ? `<p class="account-landing-hint welcome-account-hint">Signed in as <strong>${escapeHtml(accountName())}</strong>. <a href="${MY_MEALS_ROUTE}">Open My meals</a></p>`
     : '';
 
+  // Google's app check needs the home page to say what SettleTable does and why it asks for an account.
+  const accountNote = state.publicConfig?.accounts_enabled && !isSignedIn()
+    ? `<p>You don't need an account. If you sign in, your name and email are used to keep your meals together on any device.</p>`
+    : '';
+
   app.innerHTML = `
+    <section class="welcome-intro">
+      <h1>Split the restaurant bill fairly</h1>
+      <p>Scan or type in the receipt, let everyone pick what they ate, and SettleTable works out what each person owes, including tax and service charge.</p>
+      ${accountNote}
+    </section>
     ${myMealsHint}
     ${createSectionHtml}
     ${recentMealsHtml}

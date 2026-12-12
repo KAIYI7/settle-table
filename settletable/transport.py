@@ -200,6 +200,8 @@ STATIC_FILES = {
     'app.js': 'application/javascript; charset=utf-8',
     'favicon.svg': 'image/svg+xml',
 }
+# Public pages that search engines and Google's app check may probe with HEAD.
+PUBLIC_PAGES = {'/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html'}
 # Cache busting: index.html references these assets as /static/<name>?v=<content hash>.
 # Cloudflare rewrites the origin's `no-cache` on /static/* to a 4-hour browser cache,
 # so a new URL per content change is what makes a deploy reach returning browsers.
@@ -483,6 +485,8 @@ class SettleTableApp:
 
         status_line = f"{status_code} {self._status_text(status_code)}"
         start_response(status_line, headers)
+        if environ.get('REQUEST_METHOD', 'GET').upper() == 'HEAD':
+            return []
         return [body_bytes]
 
     def _status_text(self, code):
@@ -683,15 +687,12 @@ class SettleTableApp:
                     active_cred = self._resolve_meal_credential(
                         authority, m_resolve.group(1), active_cred, account_cred)
 
+        # The shell, and the privacy policy and terms, which are static and work without JavaScript
+        if method in ('GET', 'HEAD') and path in PUBLIC_PAGES:
+            return self._html_response(PUBLIC_PAGES[path])
+
         # Static asset serving (HTML shell and static files)
         if method == 'GET':
-            if path == '/':
-                return self._index_response()
-
-            # GET /privacy serves the public privacy policy: a static page that works without JavaScript
-            if path == '/privacy':
-                return self._html_response('privacy.html')
-
             # GET /invite/{token} serves HTML shell for invitation landing
             m_inv_shell = re.fullmatch(r'/invite/([A-Za-z0-9_-]{43})', path)
             if m_inv_shell:

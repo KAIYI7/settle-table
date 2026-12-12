@@ -1104,7 +1104,7 @@ button:active, .btn:active {
 .footer-link:focus-visible,
 .policy a:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
 
-/* Privacy policy (static page, no script) */
+/* Privacy policy and terms (static pages, no script) */
 .policy { flex: 1 0 auto; padding-top: 32px; padding-bottom: 48px; line-height: 1.65; }
 .policy h1 { font-size: 1.75rem; line-height: 1.25; }
 .policy h2 { font-size: 1.2rem; margin: 32px 0 8px; scroll-margin-top: calc(var(--app-header-height) + 12px); }
@@ -1114,6 +1114,12 @@ button:active, .btn:active {
 .policy li { margin-bottom: 6px; }
 .policy a { color: #a5b4fc; overflow-wrap: anywhere; }
 .policy .policy-date { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 20px; }
+
+/* What the app does, above the home page forms */
+.welcome-intro { margin-bottom: 20px; line-height: 1.55; }
+.welcome-intro h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 8px; text-wrap: balance; }
+.welcome-intro p { margin: 0; max-width: 68ch; }
+.welcome-intro p + p { margin-top: 8px; color: var(--text-muted); font-size: 0.9rem; }
 
 /* ==========================================================================
    Scanned OCR Candidate Editor (Notion-Inspired Minimal Layout)
