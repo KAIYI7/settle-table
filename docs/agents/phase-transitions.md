@@ -1,5 +1,11 @@
 # Phase transition decisions
 
+## 2026-12-13 — Site logo (PR #85)
+
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #85](https://github.com/KAIYI7/settle-table/pull/85) replaces the placeholder icon with the owner's logo, deployed after the owner approved it. Risk LOW: one static image replaces another. Checked head `f6a75c7f9ed01d26d139a1bcfb3f92db37f313bd`; merge `17db7804197090e0f9e54565bf2bd80ebf983e8a` (`--no-ff`, tree identical to the checked head).
+
+Gates: focused review by the orchestrator, 900 Python tests and hosted CI ([run 48999097768](https://github.com/KAIYI7/settle-table/actions/runs/48999097768)) PASS on the exact head; browser check at 375px and 1280px PASS. Deploy PASS: image `9fa7b0983ef9`, backup taken with the app stopped, healthy about 9 seconds after the stop began, live logo identical to the repository file, database integrity check ok. Rollback: image `settletable:pre-logo-20261213` (`cfb78e65c613`) and the backup folder of the same name.
+
 ## 2026-12-13 — Terms of service page and home page description (PR #84)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #84](https://github.com/KAIYI7/settle-table/pull/84) was merged and deployed after the owner approved publishing the terms. Risk MEDIUM: a new public read-only route and public statements; no API, storage or authorization change. Reviewed head `c5c50d6cc5c01f4c1b4da1954a824ab84328318f`; premerge main `6802dd9`; merge `d0f4d553244ea3eb10fc54dd3766b2047d229a47` (`--no-ff`, tree identical to the reviewed head).
