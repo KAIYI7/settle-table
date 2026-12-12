@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-12 — Deletion request commands and runbook (PR #83)
+
+**Orchestrator decision: PASS / MERGED, not deployed.** [PR #83](https://github.com/KAIYI7/settle-table/pull/83) was merged under the owner's standing proceed permission. Risk class **HIGH**: irreversible deletion of shared financial records and personal data. Host CLI only; no schema, route or UI change. Reviewed head `de7966f10e713ea535e698c92ff3fde515bfeaea`; premerge main `cd6ec58`; merge `11369de306fa2c4fea42f3502a682661526a05ee` (`--no-ff`, tree identical to the reviewed head).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent source, security and adversarial review | PASS on the exact head. The first round (`7fffe5b`) FAILED on four points: the runbook endangered the backup automation folder, its identity check let any diner pose as the organizer, unlinked seats were hidden, and the policy's photo promise had no command. All were fixed |
+| Failure injection | PASS: failures before and after the photo deletion, lost commit reply, failed rollback, busy database; rows and triggers stayed intact. Deliberate bugs that had survived the tests are now caught |
+| Local regression | PASS: 896 Python tests on the exact head |
+| Hosted CI | PASS on the exact head ([run 48956404533](https://github.com/KAIYI7/settle-table/actions/runs/48956404533)): `tests`, `docker-smoke` and `offsite-backup-windows` |
+| Rehearsal | PASS on the first version (`7fffe5b`), not repeated on the final head: a throwaway copy of a production backup, since deleted, and an isolated container with made-up data where a meal was deleted while the app was serving |
+
+Accepted: one email's sign-in lockout is shared by two accounts with that address; meal IDs differing only in case could leave a photo file behind on Linux; a sign-in failing during a deletion can write an audit row with the deleted account ID; no test covers the swallowed rollback error. Open: the deploy, and mail routing for `privacy@kybuilds.com`.
+
 ## 2026-12-12 — Unused receipt photo sweep (PR #81), and deploy of PR #80 and PR #81
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #81](https://github.com/KAIYI7/settle-table/pull/81) was merged, and deployed together with PR #80, after the owner approved both. Risk class **HIGH** (concurrency, persistence, permanent file deletion). No schema or API change. Reviewed head `03748fb0e700d66eb1640c88f89b4bce2751e85a`; premerge main `564d286`; merge `ac9df72a794dee1c98617149b5e96c04ea92e5da` (`--no-ff`).
