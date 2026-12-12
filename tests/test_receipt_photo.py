@@ -3,8 +3,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from settletable.authority import (
     Authority,
@@ -229,6 +231,181 @@ class TestReceiptPhotoAuthority(unittest.TestCase):
         with self.assertRaises(AuthorityError) as ctx:
             self.authority.delete_receipt_photo(self.org_cred, self.meal_id)
         self.assertEqual(ctx.exception.code, 'finalized')
+
+
+class _CommitHook:
+    """Connection proxy that hands its first COMMIT to a callback."""
+
+    def __init__(self, connection, on_commit):
+        self._connection = connection
+        self._on_commit = on_commit
+
+    def execute(self, sql, *args):
+        if sql == 'COMMIT' and self._on_commit is not None:
+            on_commit, self._on_commit = self._on_commit, None
+            return on_commit(self._connection)
+        return self._connection.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+class TestReceiptPhotoFileRaces(unittest.TestCase):
+    """A committed row always has its file, whatever another request does meanwhile.
+
+    Each worker thread owns a connection, so a second ``Authority`` stands in for the
+    second request. It runs at an exact point inside the first one; no timing is involved.
+    """
+
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.db_path = Path(temp_dir.name) / 'settletable.sqlite'
+        self.storage_dir = Path(temp_dir.name) / 'receipt_photos'
+        self.first = self.open_authority()
+        self.second = self.open_authority()
+        self.meal_id = 'test-meal-race-01'
+        self.cred = self.bootstrap(self.meal_id)
+        self.photo_a = make_minimal_png(100, 100)
+        self.photo_b = make_minimal_png(120, 120)
+
+    def open_authority(self):
+        authority = Authority(str(self.db_path), storage_dir=self.storage_dir)
+        self.addCleanup(authority.close)
+        return authority
+
+    def bootstrap(self, meal_id):
+        return self.first.bootstrap(meal_id, (Participant('O', 'Alice', True),)).sessions[0].credential
+
+    def store(self, authority, image, size, cred=None, meal_id=None):
+        return authority.store_receipt_photo(
+            cred or self.cred, meal_id or self.meal_id, image, 'image/png', size, size)
+
+    def after_commit(self, action):
+        """Run ``action`` once, right after the first authority's next COMMIT."""
+        def on_commit(connection):
+            result = connection.execute('COMMIT')
+            action()
+            return result
+        self.first._db = _CommitHook(self.first._db, on_commit)
+
+    def files(self):
+        return sorted(path.name for path in self.storage_dir.iterdir())
+
+    def assert_stored(self, image, cred=None, meal_id=None):
+        data, meta = self.second.get_receipt_photo(cred or self.cred, meal_id or self.meal_id)
+        self.assertEqual(data, image)
+        return meta['filename']
+
+    def test_replace_keeps_old_file_stored_again_after_its_commit(self):
+        self.store(self.first, self.photo_a, 100)
+        self.after_commit(lambda: self.store(self.second, self.photo_a, 100))
+        self.store(self.first, self.photo_b, 120)
+        self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+
+    def test_delete_keeps_file_stored_again_after_its_commit(self):
+        self.store(self.first, self.photo_a, 100)
+        self.after_commit(lambda: self.store(self.second, self.photo_a, 100))
+        self.first.delete_receipt_photo(self.cred, self.meal_id)
+        self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+
+    def test_same_image_cannot_be_stored_between_the_check_and_the_unlink(self):
+        old = self.store(self.first, self.photo_a, 100)['filename']
+        outcomes = []
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.name == old and not outcomes:
+                try:
+                    self.store(self.second, self.photo_a, 100)
+                    outcomes.append('stored')
+                except AuthorityError as error:
+                    outcomes.append(error.code)
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', unlink):
+            self.first.delete_receipt_photo(self.cred, self.meal_id)
+        self.assertEqual(outcomes, ['busy'])
+        self.assertEqual(self.files(), [])
+        # The refused request is safe to repeat.
+        self.store(self.second, self.photo_a, 100)
+        self.assert_stored(self.photo_a)
+
+    def test_failed_store_keeps_file_stored_by_another_request(self):
+        # SQLite may roll back by itself when COMMIT fails (disk full, I/O error). The
+        # write lock is then free before the failed request cleans up its file.
+        def on_commit(connection):
+            connection.execute('ROLLBACK')
+            self.store(self.second, self.photo_a, 100)
+            raise sqlite3.OperationalError('disk I/O error')
+
+        self.first._db = _CommitHook(self.first._db, on_commit)
+        with self.assertRaises(AuthorityError) as caught:
+            self.store(self.first, self.photo_a, 100)
+        self.assertEqual(caught.exception.code, 'storage_error')
+        self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+
+    def test_store_keeps_file_when_an_error_follows_a_landed_commit(self):
+        for error in (sqlite3.OperationalError('disk I/O error'), RuntimeError('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                def on_commit(connection):
+                    connection.execute('COMMIT')
+                    raise error
+
+                authority = self.open_authority()
+                authority._db = _CommitHook(authority._db, on_commit)
+                with self.assertRaises(AuthorityError):
+                    self.store(authority, self.photo_a, 100)
+                self.assertEqual(self.files(), [self.assert_stored(self.photo_a)])
+                self.first.delete_receipt_photo(self.cred, self.meal_id)
+
+    def test_failed_store_removes_its_unused_file(self):
+        kept = self.store(self.first, self.photo_a, 100)['filename']
+        for error in (sqlite3.OperationalError('disk I/O error'), RuntimeError('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                def on_commit(connection):
+                    raise error
+
+                authority = self.open_authority()
+                authority._db = _CommitHook(authority._db, on_commit)
+                with self.assertRaises(AuthorityError):
+                    self.store(authority, self.photo_b, 120)
+                self.assertEqual(self.files(), [kept])
+                self.assertEqual(self.assert_stored(self.photo_a), kept)
+
+    def test_cleanup_failure_does_not_fail_a_committed_delete(self):
+        for error in (PermissionError('file in use'), ValueError('embedded null character')):
+            with self.subTest(error=type(error).__name__):
+                old = self.store(self.first, self.photo_a, 100)['filename']
+                with mock.patch.object(Path, 'unlink', side_effect=error):
+                    self.first.delete_receipt_photo(self.cred, self.meal_id)
+                self.assertEqual(self.files(), [old])
+                with self.assertRaises(AuthorityError) as caught:
+                    self.first.get_receipt_photo(self.cred, self.meal_id)
+                self.assertEqual(caught.exception.code, 'photo_not_found')
+
+    def test_file_shared_by_two_meals_survives_until_neither_names_it(self):
+        # "." and ":" both become "_" in filenames, so these two meals share one file.
+        meals = [(meal_id, self.bootstrap(meal_id)) for meal_id in ('meal.1', 'meal:1')]
+        for meal_id, cred in meals:
+            self.store(self.first, self.photo_a, 100, cred, meal_id)
+        self.first.delete_receipt_photo(meals[0][1], meals[0][0])
+        self.assert_stored(self.photo_a, meals[1][1], meals[1][0])
+        self.first.delete_receipt_photo(meals[1][1], meals[1][0])
+        self.assertEqual(self.files(), [])
+
+    def test_busy_database_at_cleanup_leaves_only_an_unused_file(self):
+        old = self.store(self.first, self.photo_a, 100)['filename']
+        blocker = sqlite3.connect(self.db_path, isolation_level=None)
+        self.addCleanup(blocker.close)
+        self.after_commit(lambda: blocker.execute('BEGIN IMMEDIATE'))
+        self.first.delete_receipt_photo(self.cred, self.meal_id)
+        blocker.execute('ROLLBACK')
+        self.assertEqual(self.files(), [old])
+        # The connection is still usable, and the next delete clears the leftover file.
+        self.store(self.first, self.photo_a, 100)
+        self.first.delete_receipt_photo(self.cred, self.meal_id)
+        self.assertEqual(self.files(), [])
 
 
 class TestReceiptPhotoTransport(unittest.TestCase):
