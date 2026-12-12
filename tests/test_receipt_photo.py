@@ -492,6 +492,7 @@ class TestReceiptPhotoSweep(_PhotoRaceCase):
             '.volume_identity', 'notes.txt', 'photo.png', f'{prefix}.gif', f'{prefix}.png.bak',
             f'copy of {prefix}.png', f'{prefix}.tmp', f'{self.meal_id}_{"0" * 15}.png',
             f'{self.meal_id}_{"0" * 15}g.png', f'_{"0" * 16}.png', f'{prefix}_0000000.tmp',
+            f'{prefix}_0000000a.tmp.bak',
         ))
         (self.storage_dir / f'{self.meal_id}_{"1" * 16}.png').mkdir()
         self.assertEqual(self.second.sweep_receipt_photos(), 0)
@@ -518,13 +519,22 @@ class TestReceiptPhotoSweep(_PhotoRaceCase):
         self.assertEqual(other.sweep_receipt_photos(), 0)
         self.assertEqual(self.files(), [kept])
 
-    def test_sweep_matches_meal_ids_that_filenames_rewrite(self):
-        cred = self.bootstrap('meal:1')
-        self.store(self.first, self.photo_a, 100, cred, 'meal:1')
-        with mock.patch.object(Path, 'unlink', side_effect=PermissionError('synthetic')):
-            self.first.delete_receipt_photo(cred, 'meal:1')
-        self.assertEqual(self.second.sweep_receipt_photos(), 1)
-        self.assertEqual(self.files(), [])
+    def test_sweep_handles_every_meal_id_shape_and_image_type(self):
+        # Generated ids have capitals, "." and ":" are rewritten, and 64 is the longest id.
+        for meal_id in ('Meal-AbC_9', 'meal.x:1', 'M' + 'x' * 63):
+            cred = self.bootstrap(meal_id)
+            for content_type in ('image/png', 'image/jpeg', 'image/webp'):
+                with self.subTest(meal_id=meal_id, content_type=content_type):
+                    name = self.first.store_receipt_photo(
+                        cred, meal_id, self.photo_a, content_type, 100, 100)['filename']
+                    self.assertEqual(self.second.sweep_receipt_photos(), 0)
+                    self.assertEqual(self.files(), [name])
+                    with mock.patch.object(Path, 'unlink', side_effect=PermissionError('synthetic')):
+                        with self.assertLogs(self.LOGGER, 'WARNING'):
+                            self.first.delete_receipt_photo(cred, meal_id)
+                    self.assertEqual(self.files(), [name])
+                    self.assertEqual(self.second.sweep_receipt_photos(), 1)
+                    self.assertEqual(self.files(), [])
 
     def test_upload_finishing_just_before_the_sweep_locks_keeps_its_file(self):
         # The sweep has already listed the unused file when the same image is stored again.
@@ -623,10 +633,17 @@ class TestReceiptPhotoSweep(_PhotoRaceCase):
     def test_app_start_sweeps_once_and_an_upload_still_works(self):
         from settletable import wsgi
         self.orphan()
-        env = {'SETTLETABLE_DB_PATH': str(self.db_path), 'SETTLETABLE_STORAGE_DIR': str(self.storage_dir)}
+        # A folder away from the default one, to prove the configured folder is swept.
+        moved = self.storage_dir.with_name('configured_photos')
+        self.storage_dir.rename(moved)
+        self.storage_dir = self.first.storage_dir = self.second.storage_dir = moved
+        env = {'SETTLETABLE_DB_PATH': str(self.db_path), 'SETTLETABLE_STORAGE_DIR': str(moved)}
         with mock.patch.dict(os.environ, env):
             os.environ.pop('SETTLETABLE_DATA_VOLUME', None)
-            app = wsgi.create_app()
+            with self.assertLogs('settletable.wsgi', 'WARNING') as logs:
+                app = wsgi.create_app()
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['Removed 1 unused receipt photo file(s)'])
         self.addCleanup(app.close)
         self.assertEqual(self.files(), [])
         self.store(app.get_authority(), self.photo_a, 100)
@@ -639,6 +656,12 @@ class TestReceiptPhotoSweep(_PhotoRaceCase):
                 wsgi.sweep_receipt_photos(str(self.db_path), str(self.storage_dir))
         self.assertEqual([record.getMessage() for record in logs.records],
                          ['Receipt photo sweep failed: AuthorityError'])
+        # Before Python 3.14 (the image runs 3.12) is_file() can raise.
+        with mock.patch.object(Path, 'is_file', side_effect=PermissionError(13, 'denied', 'path')):
+            with self.assertLogs('settletable.wsgi', 'WARNING') as logs:
+                wsgi.sweep_receipt_photos(str(self.db_path), str(self.storage_dir))
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['Receipt photo sweep failed: PermissionError'])
 
     def test_app_start_does_not_create_a_database(self):
         from settletable import wsgi

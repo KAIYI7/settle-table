@@ -96,16 +96,18 @@ def check_volume_identity(db_path: Path, volume_env: str | None) -> None:
 
 def sweep_receipt_photos(db_path: str, storage_dir: str | None) -> None:
     """Remove unused receipt photo files once at start-up. Never stops the app from starting."""
-    if not Path(db_path).is_file():
-        return  # Nothing stored yet; the first request creates the database.
     try:
+        # Inside the try: before Python 3.14, is_file() can raise PermissionError.
+        if not Path(db_path).is_file():
+            return  # Nothing stored yet; the first request creates the database.
         authority = Authority(db_path, storage_dir=storage_dir)
         try:
             removed = authority.sweep_receipt_photos()
         finally:
             authority.close()
         if removed:
-            logger.info("Removed %d unused receipt photo file(s)", removed)
+            # A warning, so it shows under the default log level: files were deleted.
+            logger.warning("Removed %d unused receipt photo file(s)", removed)
     except Exception as error:
         logger.warning("Receipt photo sweep failed: %s", type(error).__name__)
 
