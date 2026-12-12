@@ -275,6 +275,8 @@ docker compose run --rm -v "${hostBackupDir}:/backups" settletable python tools/
 docker compose run --rm -v "${decryptedDir}:/backups" settletable python tools/backup_restore.py restore --manifest /backups/manifest_${timestamp}.json --dest-db /data/settletable.sqlite --dest-photos /data/receipt_photos --confirm-stopped
 ```
 
+A nightly encrypted off-host backup of the running app is automated by `tools/offsite_backup.py` (runbook section 6.1.6).
+
 For complete operational steps, see the [Windows Host Operations Runbook](docs/runbooks/windows_host_operations.md).
 
 ---
