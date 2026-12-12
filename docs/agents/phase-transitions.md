@@ -15,7 +15,7 @@
 
 Rollback: image `settletable:pre-deletion-20261212` (`d42a1b5fd908`) and the backup folder of the same name. Not done on production: an actual deletion, and `compact`.
 
-Accepted: one email's sign-in lockout is shared by two accounts with that address; meal IDs differing only in case could leave a photo file behind on Linux; a sign-in failing during a deletion can write an audit row with the deleted account ID; no test covers the swallowed rollback error. Open: mail routing for `privacy@kybuilds.com`.
+Accepted: one email's sign-in lockout is shared by two accounts with that address; meal IDs differing only in case could leave a photo file behind on Linux; a sign-in failing during a deletion can write an audit row with the deleted account ID; no test covers the swallowed rollback error. Mail routing for `privacy@kybuilds.com`, open at merge, was set up by the owner the same day.
 
 ## 2026-12-12 — Unused receipt photo sweep (PR #81), and deploy of PR #80 and PR #81
 
