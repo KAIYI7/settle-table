@@ -1,5 +1,28 @@
 # Phase transition decisions
 
+## 2026-12-12 — Encrypted off-host backup, future-improvements roadmap item 3.1 (PR #79)
+
+**Orchestrator decision: PASS / MERGED; CONDITIONAL on the owner's set-up before it protects production.** [PR #79](https://github.com/KAIYI7/settle-table/pull/79) was merged autonomously under the owner's standing proceed permission. Risk class **HIGH** (persistence, encryption). It adds host tools, tests and docs only: no application code, image or schema change, and nothing was run against production.
+
+| | |
+| --- | --- |
+| Reviewed head | `a0582d9ac8e775c9e7a29b255d9813527fc694a0` |
+| Premerge main | `710a86e9163330c35a1171949c6779e592709fef` |
+| Merge commit | `c3243025d0eb5724d400ed48cd49259963058853` (non-fast-forward); verified parents are exactly the premerge main and the reviewed head |
+
+| Gate | Disposition |
+| --- | --- |
+| Back up while the app runs | PASS: photo files change inside the app's write transaction and the snapshot holds the same lock. Measured with about 200 MB of synthetic photos under constant writes: 0 writes refused when the snapshot goes to the container's disk first, against 5 to 6 with the previous command |
+| Restore | PASS on synthetic data: the Docker drill restored an encrypted archive, taken under writes, to a running app that served all 10 meals and photos |
+| Independent review | PASS after three rounds. Four majors (a killed run shown as OK, plaintext left behind, `setup` dropping the upload check, a clock ahead hiding stale backups) and twelve minors were fixed |
+| Local regression | PASS: 832 Python tests |
+| Hosted CI | PASS on the exact head ([run 48929047680](https://github.com/KAIYI7/settle-table/actions/runs/48929047680)): `tests`, `docker-smoke` and the new `offsite-backup-windows` |
+| Owner set-up, first real backup, scheduled task | **Open, owner's action:** runbook section 6.1.6 |
+
+Two defects in the existing restore instructions were found and fixed: `7z t -p` and `7z x -p` reject the right passphrase on 7-Zip 25.01, and a restore into a new volume needs `init-db` first or the app refuses to start.
+
+Not verified: a real Google Drive upload, the registered task, and a passphrase typed at 7-Zip's own prompt.
+
 ## 2026-12-08 — Roadmap Phase 4 deployed and owner UAT run
 
 **Orchestrator decision: PASS.** This closes the two open gates of the Phase 4 CONDITIONAL PASS below. The owner authorized the deploy and the live UAT in chat. The owner did every sign-in and the agent drove the rest.
