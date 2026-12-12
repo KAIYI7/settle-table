@@ -18,7 +18,7 @@ Gates: focused review by the orchestrator, 900 Python tests and hosted CI ([run 
 | Hosted CI | PASS on the exact head ([run 48997596566](https://github.com/KAIYI7/settle-table/actions/runs/48997596566)) |
 | Deploy | PASS: image `cfb78e65c613` built from `d0f4d55`; backup taken with the app stopped; container healthy about 10 seconds after the stop began; the three pages answer `GET` and `HEAD` with 200; database integrity check ok |
 
-Rollback: image `settletable:pre-terms-20261213` (`0644626eab93`) and the backup folder of the same name. Owner's choices, left as they are: use counts as agreement, no governing law or minimum age is named, and removal has no promised notice. Open: Google brand verification.
+Rollback: image `settletable:pre-terms-20261213` (`0644626eab93`) and the backup folder of the same name. Owner's choices, left as they are: use counts as agreement, no governing law or minimum age is named, and removal has no promised notice. Google brand verification, open at deploy, was completed by the owner the same day.
 
 ## 2026-12-12 — Deletion request commands and runbook (PR #83)
 
