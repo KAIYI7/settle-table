@@ -2,7 +2,7 @@
 
 ## 2026-12-12 — Deletion request commands and runbook (PR #83)
 
-**Orchestrator decision: PASS / MERGED, not deployed.** [PR #83](https://github.com/KAIYI7/settle-table/pull/83) was merged under the owner's standing proceed permission. Risk class **HIGH**: irreversible deletion of shared financial records and personal data. Host CLI only; no schema, route or UI change. Reviewed head `de7966f10e713ea535e698c92ff3fde515bfeaea`; premerge main `cd6ec58`; merge `11369de306fa2c4fea42f3502a682661526a05ee` (`--no-ff`, tree identical to the reviewed head).
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #83](https://github.com/KAIYI7/settle-table/pull/83) was merged under the owner's standing proceed permission. Risk class **HIGH**: irreversible deletion of shared financial records and personal data. Host CLI only; no schema, route or UI change. Reviewed head `de7966f10e713ea535e698c92ff3fde515bfeaea`; premerge main `cd6ec58`; merge `11369de306fa2c4fea42f3502a682661526a05ee` (`--no-ff`, tree identical to the reviewed head).
 
 | Gate | Disposition |
 | --- | --- |
@@ -11,8 +11,11 @@
 | Local regression | PASS: 896 Python tests on the exact head |
 | Hosted CI | PASS on the exact head ([run 48956404533](https://github.com/KAIYI7/settle-table/actions/runs/48956404533)): `tests`, `docker-smoke` and `offsite-backup-windows` |
 | Rehearsal | PASS on the first version (`7fffe5b`), not repeated on the final head: a throwaway copy of a production backup, since deleted, and an isolated container with made-up data where a meal was deleted while the app was serving |
+| Deploy | PASS, after the owner approved it: image `0644626eab93` built from `8695dff`; backup taken with the app stopped; container healthy about 10 seconds after the stop began; public pages, `/healthz` and the sign-in redirect answer as expected. Dry runs of all four deletion commands on production data succeeded, a wrong code was refused, and the database content and photos were unchanged; integrity check ok |
 
-Accepted: one email's sign-in lockout is shared by two accounts with that address; meal IDs differing only in case could leave a photo file behind on Linux; a sign-in failing during a deletion can write an audit row with the deleted account ID; no test covers the swallowed rollback error. Open: the deploy, and mail routing for `privacy@kybuilds.com`.
+Rollback: image `settletable:pre-deletion-20261212` (`d42a1b5fd908`) and the backup folder of the same name. Not done on production: an actual deletion, and `compact`.
+
+Accepted: one email's sign-in lockout is shared by two accounts with that address; meal IDs differing only in case could leave a photo file behind on Linux; a sign-in failing during a deletion can write an audit row with the deleted account ID; no test covers the swallowed rollback error. Open: mail routing for `privacy@kybuilds.com`.
 
 ## 2026-12-12 — Unused receipt photo sweep (PR #81), and deploy of PR #80 and PR #81
 
