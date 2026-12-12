@@ -290,6 +290,8 @@ async function main() {
     // 1. Accounts off: nothing new appears and /api/auth/* is never called.
     console.log('[1] Accounts off');
     await load(`${off.origin}/`, "document.getElementById('open-meal-form')");
+    assert(await ev("document.querySelector('.welcome-intro h1') && !document.querySelector('.welcome-account-note')"),
+      'home page describes the app, without the account note when accounts are off');
     await go('#/signin', "location.hash === '#/signin' && document.getElementById('open-meal-form')");
     await new Promise((r) => setTimeout(r, 300));
     await go('#/', "document.getElementById('open-meal-form')");
@@ -311,6 +313,8 @@ async function main() {
     console.log('[2] Sign-up');
     const O = on.origin;
     await load(`${O}/`, "document.querySelector('.account-signin-link')");
+    assert(await ev("document.querySelector('.welcome-intro .welcome-account-note a')?.getAttribute('href') === '/privacy'"),
+      'signed-out home page says what the name and email are for');
     await go('#/signup', "document.getElementById('signup-form')");
     assert(await ev("!!document.getElementById('google-signin-btn')"), 'Google button shown when configured');
     await ev(`__setValue('signup-name', 'Alice Tan'); __setValue('signup-email', 'alice@example.com');
