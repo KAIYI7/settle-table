@@ -117,6 +117,8 @@ Because SettleTable runs on a Windows workstation, power management settings mus
 - **Receipt Photos**:
   - Receipt photos are written to `/data/receipt_photos/` and flushed to disk before metadata is committed.
   - Corrupted or partial writes are detected via SHA-256 validation.
+  - A deleted or replaced photo is removed from disk right after the commit. If that fails, the log says `Receipt photo cleanup failed:` and the error type, and the unused file stays until the app next starts.
+  - At each start the app sweeps the photo folder once. It removes photos that no database row names and upload `.tmp` files older than 1 hour. Other files are left alone, and so are photos of meals that are not in the database. If the database is busy for over 1 second, the sweep is skipped until the next start.
 
 ### 4.2 Post-Reboot Verification
 

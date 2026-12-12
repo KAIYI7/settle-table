@@ -3,7 +3,9 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 import hashlib
 import json
+import logging
 import math
+import os
 from pathlib import Path
 import re
 import secrets
@@ -32,6 +34,23 @@ from .settlement import (
     derive_transfer_id,
     derive_pending_transfer_id,
 )
+
+logger = logging.getLogger('settletable.authority')
+
+# The only names store_receipt_photo writes; the sweep never deletes anything else.
+_PHOTO_NAME = re.compile(r'([A-Za-z0-9][A-Za-z0-9_-]{0,63})_[0-9a-f]{16}\.(?:jpg|png|webp)')
+_PHOTO_TMP_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}_[0-9a-f]{16}_[0-9a-f]{8}\.tmp')
+# An upload holds its .tmp file for seconds, so one this old was left by a dead process.
+_PHOTO_TMP_MAX_AGE_SECONDS = 3600
+
+
+def _photo_file_prefix(meal_id):
+    return re.sub(r'[^A-Za-z0-9_-]', '_', meal_id)
+
+
+def _log_photo_cleanup_failure(error):
+    # The type only: the message can hold a path, and filenames hold the meal id.
+    logger.warning('Receipt photo cleanup failed: %s', type(error).__name__)
 
 
 class AuthorityError(ValueError):
@@ -3482,21 +3501,73 @@ class Authority:
         The same image always gets the same filename, so another request may have stored it
         again since this one's transaction ended. Stores move their file into place under the
         write lock, so holding that lock keeps the check true until the file is gone. On any
-        failure the file stays: an unused file is harmless, a missing one is not.
+        failure the file stays until the next sweep: an unused file is harmless, a missing
+        one is not.
         """
         try:
-            if self._db is None:
-                return
+            _require(self._db is not None, 'storage_error')
             self._db.execute('BEGIN IMMEDIATE')
             if self._db.execute('SELECT 1 FROM receipt_photos WHERE filename=?', (filename,)).fetchone() is None:
                 path = (self.storage_dir / filename).resolve()
                 if path.is_relative_to(self.storage_dir.resolve()):
                     path.unlink(missing_ok=True)
-        except Exception:
+        except Exception as error:
             # The caller's own outcome is already decided; cleanup must not change it.
-            pass
+            _log_photo_cleanup_failure(error)
         finally:
             self._rollback()
+
+    def sweep_receipt_photos(self):
+        """Delete photo files that no row names and old upload leftovers; return the count.
+
+        Catches what ``_discard_photo_file`` could not delete, including after a crash. It
+        never raises, and takes the write lock once. Uploads move their file into place
+        under that lock, so no file can gain a row between the check and the unlink.
+
+        A photo whose meal is not in this database is kept: the app never deletes meals, so
+        such a file means the photo folder belongs to a different database.
+        """
+        removed = 0
+        try:
+            _require(self._db is not None, 'storage_error')
+            photos, leftovers = [], []
+            oldest_kept = time.time() - _PHOTO_TMP_MAX_AGE_SECONDS
+            with os.scandir(self.storage_dir) as entries:
+                for entry in entries:
+                    photo = _PHOTO_NAME.fullmatch(entry.name)
+                    if photo is None and _PHOTO_TMP_NAME.fullmatch(entry.name) is None:
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        if photo is not None:
+                            photos.append((entry.name, photo[1]))
+                        elif entry.stat(follow_symlinks=False).st_mtime < oldest_kept:
+                            leftovers.append(entry.name)
+                    except FileNotFoundError:
+                        continue  # Its upload just finished.
+            if not photos and not leftovers:
+                return removed
+
+            self._db.execute('BEGIN IMMEDIATE')
+            # Compared without case because Windows filenames ignore it.
+            named = {row[0].lower() for row in self._db.execute('SELECT filename FROM receipt_photos')}
+            meals = {_photo_file_prefix(row[0]).lower() for row in self._db.execute('SELECT id FROM meals')}
+            unused = [name for name, prefix in photos
+                      if name.lower() not in named and prefix.lower() in meals]
+            for name in unused + leftovers:
+                try:
+                    (self.storage_dir / name).unlink()
+                    removed += 1
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    _log_photo_cleanup_failure(error)
+        except Exception as error:
+            _log_photo_cleanup_failure(error)
+        finally:
+            self._rollback()
+        return removed
 
     def store_receipt_photo(self, organizer_credential, meal_id, image_bytes, content_type, width, height):
         verifier = _verifier(organizer_credential)
@@ -3510,7 +3581,7 @@ class Authority:
         ext_map = {'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
         ext = ext_map.get(content_type, 'jpg')
         normalized_mime = 'image/jpeg' if content_type == 'image/jpg' else content_type
-        safe_meal_id = re.sub(r'[^A-Za-z0-9_-]', '_', meal_id)
+        safe_meal_id = _photo_file_prefix(meal_id)
         sha = hashlib.sha256(image_bytes).hexdigest()
         filename = f"{safe_meal_id}_{sha[:16]}.{ext}"
         tmp_filename = f"{safe_meal_id}_{sha[:16]}_{secrets.token_hex(4)}.tmp"
@@ -3591,8 +3662,8 @@ class Authority:
             try:
                 if tmp_path.exists():
                     tmp_path.unlink()
-            except OSError:
-                pass
+            except OSError as error:
+                _log_photo_cleanup_failure(error)
 
     def get_receipt_photo(self, credential, meal_id):
         verifier = _verifier(credential)
