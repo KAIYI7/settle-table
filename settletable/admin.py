@@ -55,7 +55,8 @@ _REFUSALS = {
                            'problem and start again from the dry run',
     'photo_gone_meal_kept': 'the receipt photo file was deleted, but the database change failed. Backups will fail '
                             'until you finish: start again from the dry run and add --photo-missing-ok',
-    'no_photo': 'this meal has no receipt photo',
+    'no_photo': 'this meal has no receipt photo. If you were deleting it, that went through: run the compact '
+                'command to finish',
     'erase_uncertain': 'the outcome is unknown. Run the dry run again. If it finds nothing, the deletion was '
                        'applied: run the compact command to finish',
 }
@@ -215,7 +216,9 @@ def _photo_folder(db, photos):
 
 def _check_photo(plan, folder, missing_ok, out):
     out.write(f'Photos:  {", ".join(plan.photos) or "none"} in {folder}\n')
-    if plan.photo_missing and not missing_ok:
+    if plan.photo == 'shared':
+        out.write('Another meal uses the same photo file, so the file stays and only the link to it goes.\n')
+    if plan.photo == 'missing' and not missing_ok:
         raise AdminError('the database names a receipt photo that is not in that folder. Check --photos. If the '
                          'file is really gone, add --photo-missing-ok')
 

@@ -80,6 +80,9 @@ class ErasureCase(AccountTestCase):
 
         revision = authority.snapshot(org, meal).revision
         authority.record_notion_export_completed(meal, revision, f'{tag}page', f'https://notion.so/{tag}page', 'd')
+        with authority._db as db:
+            db.execute('UPDATE notion_exports SET public_url=? WHERE meal_id=?',
+                       (f'https://{tag}public.notion.site/x', meal))
         authority.record_notion_export_in_progress(meal, revision + 1, 'd')
         authority.issue_organizer_recovery(org, meal)
         return {'O': org, 'D1': bob, 'D2': carol}
@@ -146,7 +149,7 @@ class DeleteMealTests(ErasureCase):
         status, out, err = self.run_cli('delete-meal', '--meal', GONE)
         self.assertEqual((status, err), (0, ''))
         self.assertIn("Person:  O ('zqorgname') organizer", out)
-        self.assertIn('export completed: https://notion.so/zqpage', out)
+        self.assertIn('export completed: https://notion.so/zqpage and https://', out)
         self.assertIn('export in_progress: no link recorded', out)
         self.assertIn('Seats linked to an account: 2', out)
         self.assertIn('peer_transfers: 2', out)
@@ -244,6 +247,13 @@ class DeleteMealTests(ErasureCase):
         self.assertEqual(files['a.b'], files['a_b'])
         self.assertEqual(self.apply('delete-meal', '--meal', 'a.b')[0], 0)
         self.assertIn(files['a_b'], self.photo_names())
+
+    def test_delete_photo_keeps_a_file_another_meal_records(self):
+        files = self.store_photos(('a.b', 20), ('a_b', 20))
+        self.assertIn('Another meal uses the same photo', self.run_cli('delete-photo', '--meal', 'a.b')[1])
+        self.assertEqual(self.apply('delete-photo', '--meal', 'a.b')[0], 0)
+        self.assertIn(files['a_b'], self.photo_names())
+        self.assertIn('no_photo', self.run_cli('delete-photo', '--meal', 'a.b')[2])
 
     def test_recorded_filename_cannot_leave_the_folder(self):
         outside = self.path.parent / 'outside.png'
@@ -380,6 +390,41 @@ class DeleteMealTests(ErasureCase):
         for code in (from_copy, from_folder):
             self.assertIn('plan_changed', self.run_cli('delete-meal', '--meal', GONE, '--confirm', code)[2])
 
+    def test_recorded_photo_goes_last_and_only_its_loss_is_reported(self):
+        leftover = f'{GONE}_ffffffffffffffff.png'  # sorts after the recorded name
+        (self.photos / leftover).write_bytes(b'x')
+        recorded = next(p for p in self.photo_names() if p.startswith(GONE) and p != leftover)
+        code = self.code_for('delete-photo', '--meal', GONE)
+        real, removed = Path.unlink, []
+
+        def unlink(path, missing_ok=False):
+            if path.name == recorded:
+                raise PermissionError('in use')
+            removed.append(path.name)
+            real(path, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, 'unlink', unlink):
+            status, _, err = self.run_cli('delete-photo', '--meal', GONE, '--confirm', code)
+        self.assertEqual((status, removed), (1, [leftover]))
+        self.assertIn('photo_delete_failed', err)
+        self.assertIn(recorded, self.photo_names())
+
+        # Losing only a leftover file does not break backups, so it is not reported as a lost photo.
+        (self.photos / leftover).write_bytes(b'x')
+        with self.db() as db:
+            db.execute('DELETE FROM receipt_photos WHERE meal_id=?', (GONE,))
+            db.commit()
+        (self.photos / recorded).unlink()
+        plan_of = lambda db: erasure.plan_photo(db, self.photos, GONE)  # noqa: E731
+        code = self.code_for('delete-photo', '--meal', GONE)
+
+        def hook(stage):
+            if stage == 'before_commit':
+                raise RuntimeError('injected')
+
+        with self.assertRaises(RuntimeError):
+            erasure.erase(self.path, plan_of, erasure.delete_photo_row, code, photo_dir=self.photos, hook=hook)
+
     def test_undeletable_photo_keeps_the_meal(self):
         code = self.code_for('delete-meal', '--meal', GONE)
         before = self.dump()
@@ -443,6 +488,14 @@ class DeletePhotoTests(ErasureCase):
         self.assertIsNotNone(app.snapshot(self.creds[GONE]['O'], GONE).calculation)
         self.assertCode('photo_not_found', app.get_receipt_photo, self.creds[GONE]['O'], GONE)
         self.assertIn('no_photo', self.run_cli('delete-photo', '--meal', GONE)[2])
+
+
+    def test_missing_photo_is_refused_unless_acknowledged(self):
+        next(self.photos.glob(f'{GONE}_*')).unlink()
+        status, _, err = self.run_cli('delete-photo', '--meal', GONE)
+        self.assertEqual(status, 1)
+        self.assertIn('Check --photos', err)
+        self.assertEqual(self.apply('delete-photo', '--meal', GONE, '--photo-missing-ok')[0], 0)
 
 
 class DeleteAccountTests(ErasureCase):

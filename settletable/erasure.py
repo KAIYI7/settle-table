@@ -33,7 +33,7 @@ class MealPlan:
     people: tuple          # (participant_id, name, is_organizer)
     rows: tuple            # (table, count)
     photos: tuple          # filenames that will be deleted, the recorded photo last
-    photo_missing: bool    # the database names a photo that is not in the folder
+    photo: str             # the recorded photo: 'none', 'found', 'missing' or 'shared' with another meal
     notion: tuple          # (status, page link, public link)
     linked_accounts: int
 
@@ -43,7 +43,7 @@ class PhotoPlan:
     meal_id: str
     finalized: bool
     photos: tuple
-    photo_missing: bool
+    photo: str
     notion: tuple
 
 
@@ -124,7 +124,7 @@ def _file_prefix(name):
 
 
 def _meal_photos(db, photo_dir, meal_id):
-    """(files to delete, whether the recorded photo is missing from the folder).
+    """(files to delete, state of the recorded photo as in ``MealPlan.photo``).
 
     Names are compared without case because Windows filenames ignore it."""
     recorded = {row[0] for row in db.execute('SELECT filename FROM receipt_photos WHERE meal_id=?', (meal_id,))}
@@ -147,8 +147,13 @@ def _meal_photos(db, photo_dir, meal_id):
         leftover = ours is not None and not shared and _file_prefix(name) == prefix
         if (name.lower() in wanted or leftover) and name.lower() not in others:
             found.add(name)
-    missing = bool(wanted - {name.lower() for name in present})
-    return tuple(sorted(found, key=lambda name: (name.lower() in wanted, name))), missing
+    if not wanted:
+        photo = 'none'
+    elif wanted - {name.lower() for name in present}:
+        photo = 'missing'
+    else:
+        photo = 'shared' if wanted & others else 'found'
+    return tuple(sorted(found, key=lambda name: (name.lower() in wanted, name))), photo
 
 
 def plan_meal(db, photo_dir, meal_id):
@@ -156,12 +161,12 @@ def plan_meal(db, photo_dir, meal_id):
     finalized = _finalized(db, meal_id)
     people = tuple((pid, name, bool(organizer)) for pid, name, organizer in db.execute(
         'SELECT id, name, organizer FROM participants WHERE meal_id=? ORDER BY organizer DESC, id', (meal_id,)))
-    photos, missing = _meal_photos(db, photo_dir, meal_id)
+    photos, photo = _meal_photos(db, photo_dir, meal_id)
     linked = 0
     if _has_table(db, 'account_meal_memberships'):
         linked = db.execute('SELECT COUNT(*) FROM account_meal_memberships WHERE meal_id=? AND revoked=0',
                             (meal_id,)).fetchone()[0]
-    return MealPlan(meal_id, finalized, people, _counts(db, 'meal_id', meal_id), photos, missing,
+    return MealPlan(meal_id, finalized, people, _counts(db, 'meal_id', meal_id), photos, photo,
                     _notion(db, meal_id), linked)
 
 
@@ -180,9 +185,9 @@ def delete_meal_rows(db, plan):
 def plan_photo(db, photo_dir, meal_id):
     _id(meal_id)
     finalized = _finalized(db, meal_id)
-    photos, missing = _meal_photos(db, photo_dir, meal_id)
-    _require(photos or missing, 'no_photo')
-    return PhotoPlan(meal_id, finalized, photos, missing, _notion(db, meal_id))
+    photos, photo = _meal_photos(db, photo_dir, meal_id)
+    _require(photos or photo != 'none', 'no_photo')
+    return PhotoPlan(meal_id, finalized, photos, photo, _notion(db, meal_id))
 
 
 def delete_photo_row(db, plan):
@@ -347,14 +352,17 @@ def erase(path, plan_of, apply, code, *, photo_dir=None, hook=None):
                     (Path(photo_dir) / name).unlink(missing_ok=True)
                 except OSError:
                     raise AuthorityError('photo_delete_failed') from None
-                photo_gone = name == plan.photos[-1]
+                photo_gone = plan.photo == 'found' and name == plan.photos[-1]
             hook('before_commit')
             committing = True
             db.execute('COMMIT')
         except BaseException as error:
             if db.in_transaction:
-                db.execute('ROLLBACK')
                 committing = False
+                try:
+                    db.execute('ROLLBACK')
+                except sqlite3.Error:
+                    pass  # closing the connection discards the transaction
             if committing:
                 raise AuthorityError('erase_uncertain') from None
             if photo_gone:

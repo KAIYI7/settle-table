@@ -10,8 +10,8 @@ Never ask for a password, an invite link or a recovery link.
 
 - **For an account:** the request must come from the email address on the account. Anyone can fake a sender address, so reply to that address and wait for a confirmation before deleting anything. If `find-account` (section 4) shows `email_verified=no`, the app never checked that address, so also ask for the display name on the account and one meal in it.
 - **For a whole meal or its photo:** only the organizer may ask. Knowing the meal ID and a name proves nothing, because everyone in the meal knows both. Accept one of these:
-  - The request comes from the email address of the account that holds the organizer seat. Section 4 shows the seat marked `(organizer)`.
-  - They prove that they control the meal. Do the dry run in section 5 and note the `organizer_claims` number. Ask them to open the meal and press **Create Recovery Link**, without sending you the link. Do the dry run again: the number must have gone up by one.
+  - The request comes from the email address of the account that holds the organizer seat. Section 4 shows the seat marked `(organizer)`. If it also says `(seat no longer linked)`, someone else may have taken over the meal, so this does not count: use the next check.
+  - They prove that they control the meal. Do the dry run in section 5 and note the `organizer_claims` number. Ask them to open the meal and press **Create Recovery Link**, without sending you the link. If the button says **Copy Recovery Link**, they must reload the page first. Do the dry run again: the number must have gone up by one. Their older recovery links stop working, so tell them to save the new one if the meal is staying.
 - **For one person's name in a meal:** if they have no account, ask the meal's organizer to confirm, once the organizer has passed the check above.
 - If you can't confirm who is asking, don't delete anything. Say what is missing.
 
@@ -101,6 +101,7 @@ Signing in with Google again later creates a new, empty account. They can remove
   - the folders in `C:\Users\user\SettleTableBackups` whose names start with `pre-`. **Never delete `offsite-automation` there:** the nightly backup runs from it;
   - `.local\backups` in the project folder;
   - manual archives in Google Drive;
+  - any other computer that used to run the site: its Docker volume and its backups;
   - if you ever restored a backup, the old copies it left next to the database, named `.pre_restore_archive_…` or `….pre_restore_….bak`.
 - **Notion:** if the dry run showed an export, ask the organizer to delete that page. You can't do it for them.
 - **Their own browser** may still list the meal under recent meals. The link no longer opens.
@@ -115,7 +116,11 @@ Then tell the person what was deleted, and that encrypted backup copies expire w
 
 ## If something goes wrong
 
-A deletion is finished only when it prints `Done.` If it stopped in any other way after you gave the code, do the dry run again. If the dry run says the meal or account is not found, the deletion went through: run `compact` (below) to finish it.
+A deletion is finished only when it prints `Done.` If it stopped in any other way after you gave the code, do the dry run again. The deletion went through, and you only need to run `compact` (below) to finish it, if the dry run now says:
+
+- after `delete-meal` or `delete-account`: the meal or account is not found;
+- after `delete-photo`: `no_photo`;
+- after `remove-diner`: the diner is already called `Removed diner (…)`.
 
 | Message | What it means |
 | --- | --- |
