@@ -1,5 +1,17 @@
 # Phase transition decisions
 
+## 2026-12-16 — Payment details and QR code on the settle-up screen, roadmap item 4.1 (PR #86)
+
+**Orchestrator decision: PASS / MERGED, not deployed.** [PR #86](https://github.com/KAIYI7/settle-table/pull/86) was merged after the owner asked for it. Risk class **HIGH**: new personal data, authorization and persistence. Deploying is the owner's decision. Spec: [`.scratch/payment-details/SPEC.md`](../../.scratch/payment-details/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after three rounds by a reviewer who did not write the code. Two major findings fixed with regression tests: details survived a seat changing hands, and an open form could save into another seat after the browser switched seats. One nit accepted: returning to the tab offline can take up to 3 seconds to show the out-of-date warning |
+| Local regression | PASS: 931 Python tests on `541cd63`. Every browser test in the CI workflow passed there except `test_checkout_demo_poll_schedule`, whose sandbox lacked a stub; fixed in the final commit, which otherwise changes only wording. Breaking each of ten client fixes in turn made the new browser test fail |
+| Hosted CI | PASS on the exact head `db05c79` ([run 49598357618](https://github.com/KAIYI7/settle-table/actions/runs/49598357618)): `tests`, `docker-smoke` and `offsite-backup-windows` |
+| Merge | PASS: `c4f145c`, non-fast-forward, parents `2b22899` and `db05c79`; its tree equals the reviewed head |
+| Not tested | A real DuitNow QR code, a banking app, real phones, screen readers, and a full restore with details stored |
+
 ## 2026-12-13 — Site logo (PR #85)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #85](https://github.com/KAIYI7/settle-table/pull/85) replaces the placeholder icon with the owner's logo, deployed after the owner approved it. Risk LOW: one static image replaces another. Checked head `f6a75c7f9ed01d26d139a1bcfb3f92db37f313bd`; merge `17db7804197090e0f9e54565bf2bd80ebf983e8a` (`--no-ff`, tree identical to the checked head).
