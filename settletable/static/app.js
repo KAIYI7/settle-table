@@ -52,7 +52,7 @@ const state = {
   credentialConflict: false,
   payForm: null,
   payNotice: '', // '' | 'offline' | 'ended': whether payment details on screen can be trusted
-  payFailures: 0,
+  payFreshAt: 0,
 };
 
 // The allocation sheet is rebuilt on each snapshot, so retain descriptors rather
@@ -1917,7 +1917,7 @@ document.addEventListener('visibilitychange', () => {
     clearCheckoutDemoTimers();
   } else if (state.mealId && !state.pollTimer && !state.credentialConflict) {
     startPolling();
-    pollSnapshot(); // someone may be back to pay: do not show old details for another 3 seconds
+    fetchSnapshot(); // someone may be back to pay: do not show old details for another 3 seconds
     for (const [id, value] of state.paymentSimulations) {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
@@ -1992,7 +1992,7 @@ async function fetchSnapshot(force = false) {
   const requestMealId = state.mealId;
   try {
     const snap = await apiCall(`/api/meals/${requestMealId}/snapshot`);
-    if (seq >= state.pollSeq && snap?.ok) {
+    if (seq >= state.pollSeq && snap?.ok && requestMealId === state.mealId) {
       const prevSnap = state.snapshot;
       const prevRev = prevSnap ? prevSnap.revision : -1;
       const prevFinRev = prevSnap ? prevSnap.financial_revision : -1;
@@ -2018,11 +2018,12 @@ async function fetchSnapshot(force = false) {
         || prevJrJson !== currJrJson
         || prevInvJson !== currInvJson
         || JSON.stringify(prevSnap?.payment_details || []) !== JSON.stringify(snap.payment_details || [])
-        || state.payNotice !== ''
+        || state.payNotice === 'ended'
         || snap.account_seat !== prevSnap?.account_seat;
 
-      state.payNotice = '';
-      state.payFailures = 0;
+      // A 401 stopped the polling; details must not come back without live updates.
+      if (state.payNotice === 'ended' && !state.pollTimer && document.visibilityState === 'visible') startPolling();
+      trustPayDetails();
       if (state.payForm && (state.payForm.mealId !== snap.meal_id || state.payForm.seat !== snap.current_participant_id)) {
         state.payForm = null;
       }
@@ -2056,9 +2057,11 @@ async function fetchSnapshot(force = false) {
       if (seq === state.pollSeq && requestMealId === state.mealId) renderCredentialConflict(requestMealId);
       return false;
     }
-    if (seq === state.pollSeq) {
-      if (err.status === 401) stopPolling();
-      distrustPayDetails(err.status === 401);
+    if (seq === state.pollSeq && requestMealId === state.mealId) {
+      if (err.status === 401) {
+        stopPolling();
+        hidePayDetails();
+      }
       if (state.allocationConflictPending) {
         showAlert('⚠️ Allocation Conflict: Refresh failed. Check your connection or session, close Details / Split if open, then use the refresh button to retry.', 'conflict');
       } else if (err.status === 401) {
@@ -2070,6 +2073,7 @@ async function fetchSnapshot(force = false) {
 }
 
 function pollSnapshot() {
+  markStalePayDetails();
   return fetchSnapshot(false);
 }
 
@@ -2625,7 +2629,7 @@ async function renderOrganizerClaimLanding(token) {
 
 // --- View 2b: General Table Join Landing ---
 async function renderGeneralJoinLanding(mealId, infoMessage = null) {
-  clearJoinPolling();
+  resetToStandaloneView(); // or a poll of the meal they came from could draw over this form
   const app = document.getElementById('app');
 
   app.innerHTML = `
@@ -2885,6 +2889,7 @@ async function loadMeal(mealId) {
   state.activeMobileSheetItemId = null;
   state.selectedSplitDiners.clear();
   state.snapshot = null;
+  state.payNotice = '';
   state.credentialConflict = false;
   renderHeaderAccount();
   const app = document.getElementById('app');
@@ -2900,6 +2905,7 @@ async function loadMeal(mealId) {
     // The person may have left, or opened another meal, while this was loading.
     if (state.mealId !== mealId) return;
     if (snap?.ok) {
+      trustPayDetails();
       state.snapshot = snap;
       state.currentUserId = snap.current_participant_id;
       state.isOrganizer = snap.is_organizer;
@@ -5801,9 +5807,12 @@ const PAY_ERROR_COPY = {
   invalid_input: 'Use plain text without hidden or special formatting characters.',
   invalid_image: "That image can't be used. Try a screenshot of the QR code.",
   not_finalized: 'Payment details can be added after the bill is finalized.',
-  invalid_session: 'Your session ended. Open the meal again from your link.',
+  invalid_session: 'Your session ended. Ask the organizer for a new invite.',
   busy: 'The server is busy. Try again in a moment.',
 };
+
+const PAY_ENDED_COPY = 'Payment details are hidden because your session ended. Ask the organizer for a new invite, or sign in if you saved this meal to your account.';
+const PAY_STALE_MS = 10000;
 
 function payErrorText(err) {
   return PAY_ERROR_COPY[err?.code] || "That didn't work. Check your connection and try again.";
@@ -5830,10 +5839,14 @@ function payQrUrl(mealId, details) {
   return `${payDetailsUrl(mealId, details.participant_id)}/qr?v=${encodeURIComponent(details.qr_version)}`;
 }
 
+function renderPayStale() {
+  return `<p class="pay-to-stale" ${state.payNotice === 'offline' ? '' : 'hidden'}>These details may be out of date. Check your connection before you pay.</p>`;
+}
+
 // What the payer sees next to the amount.
 function renderPayTo(snap, receiverId, receiverName) {
   if (state.payNotice === 'ended') {
-    return '<p class="pay-to pay-to-empty">Payment details are hidden because your session ended. Open the meal again from your link.</p>';
+    return `<p class="pay-to pay-to-empty">${PAY_ENDED_COPY}</p>`;
   }
   const details = payDetailsFor(snap, receiverId);
   if (!details) {
@@ -5847,7 +5860,7 @@ function renderPayTo(snap, receiverId, receiverName) {
         ${details.account ? `<button type="button" class="btn btn-secondary pay-copy-btn" id="pay-copy-${escapeHtml(receiverId)}" data-owner="${escapeHtml(receiverId)}" aria-label="Copy the number for ${escapeHtml(receiverName)}">Copy number</button>` : ''}
         ${details.has_qr ? `<button type="button" class="btn btn-secondary pay-qr-btn" id="pay-qr-${escapeHtml(receiverId)}" data-owner="${escapeHtml(receiverId)}" aria-label="Show the QR code for ${escapeHtml(receiverName)}">Show QR code</button>` : ''}
       </div>
-      ${state.payNotice === 'offline' ? '<p class="pay-to-stale">SettleTable can\'t be reached, so these details may be out of date.</p>' : ''}
+      ${renderPayStale()}
       <p class="pay-to-note">Check the name your banking app shows before you send.</p>
     </div>
   `;
@@ -5976,6 +5989,7 @@ function openPayQr(snap, details, triggerId) {
     <h2 id="pay-qr-title">${mine ? 'Your QR code' : `Pay <bdi>${escapeHtml(name)}</bdi>`}</h2>
     <img class="pay-qr-full" src="${escapeHtml(src)}" alt="${mine ? 'Your payment QR code' : `Payment QR code from ${escapeHtml(name)}`}" />
     <p class="pay-form-error" role="alert"></p>
+    ${mine ? '' : renderPayStale()}
     <p class="pay-help">${mine ? 'This is what people told to pay you see.' : 'Scan it from another phone, or save it and open it in your banking app. Check the name the app shows before you send.'}</p>
     <div class="pay-to-actions">
       <a class="btn btn-secondary" href="${escapeHtml(src)}" download="payment-qr">Save image</a>
@@ -6024,18 +6038,35 @@ function noticePayChanges(prevSnap, snap) {
   }
 }
 
-// Polls are failing, so what is on screen may no longer be right.
-function distrustPayDetails(sessionEnded) {
-  state.payFailures += 1;
-  const notice = sessionEnded ? 'ended' : (state.payFailures >= 3 ? 'offline' : state.payNotice);
-  if (notice === state.payNotice) return;
+// These three change the page in place. A redraw would empty other half-filled forms.
+function setPayNotice(notice) {
+  if (state.payNotice === notice) return;
   state.payNotice = notice;
-  if (sessionEnded) {
-    closePayQr();
-    state.payForm = null;
-    if (state.snapshot) state.snapshot.payment_details = [];
-  }
-  if (state.snapshot?.finalized) updateMealUI();
+  document.querySelectorAll('.pay-to-stale').forEach(el => { el.hidden = notice !== 'offline'; });
+}
+
+function trustPayDetails() {
+  state.payFreshAt = Date.now();
+  setPayNotice('');
+}
+
+// Measured from the last good answer, because a hanging request never counts as a failure.
+function markStalePayDetails() {
+  if (state.snapshot && state.payNotice === '' && Date.now() - state.payFreshAt > PAY_STALE_MS) setPayNotice('offline');
+}
+
+function hidePayDetails() {
+  setPayNotice('ended');
+  closePayQr();
+  state.payForm = null;
+  if (state.snapshot) state.snapshot.payment_details = [];
+  document.getElementById('my-payment-details')?.remove();
+  document.querySelectorAll('.pay-to').forEach(el => {
+    const note = document.createElement('p');
+    note.className = 'pay-to pay-to-empty';
+    note.textContent = PAY_ENDED_COPY;
+    el.replaceWith(note);
+  });
 }
 
 function bindPaymentDetailsEvents(snap) {

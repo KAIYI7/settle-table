@@ -461,10 +461,16 @@ async function main() {
     await bob.ev("window.__t = Date.now(); document.dispatchEvent(new Event('visibilitychange')); true");
     await bob.wait("document.querySelector('.pay-to-account')?.innerText === '5550000'");
     assert(await bob.ev('Date.now() - window.__t') < 2500, 'coming back to the tab must refresh at once');
-    await bob.ev("window.__fetch = window.fetch; window.fetch = () => Promise.reject(new Error('offline')); true");
-    await bob.wait("document.querySelector('.pay-to-stale')");
+    // No answer at all: requests that hang, not ones that fail. Another form must survive it.
+    await bob.ev(`document.querySelector('.pay-to').closest('.card').insertAdjacentHTML('beforeend', '<input id="probe" value="typed">');
+      window.__fetch = window.fetch; window.fetch = () => new Promise(() => {}); true`);
+    const staleShown = "[...document.querySelectorAll('.pay-to-stale')].some((e) => e.offsetParent)";
+    assert(!(await bob.ev(staleShown)), 'no warning while the server answers');
+    await bob.wait(staleShown, 20000);
+    assert(await bob.ev("document.getElementById('probe')?.value") === 'typed', 'the warning must not redraw the page');
     await bob.ev('window.fetch = window.__fetch; true');
-    await bob.wait("document.querySelector('.pay-to') && !document.querySelector('.pay-to-stale')");
+    await bob.wait(`document.querySelector('.pay-to') && !${staleShown}`);
+    assert(await bob.ev("document.getElementById('probe')?.value") === 'typed', 'recovering must not redraw the page');
     await bob.click('.pay-qr-btn');
     await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
     await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'bob', receiver_id: 'alice', amount_sen: 2000, note: null })");
@@ -477,6 +483,7 @@ async function main() {
     await alice.click('#pay-remove-btn');
     await alice.wait("document.getElementById('pay-edit-btn')?.textContent.includes('Add payment details')");
     await cara.wait("document.querySelector('.pay-to-empty')");
+    assert((await cara.text('#alert-container')).includes("Alice's payment details were removed"), 'the payer is told they were removed');
     await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'cara', receiver_id: 'alice', amount_sen: 1000, note: null })");
     await alice.wait("state.snapshot.settlement.is_settled && !document.getElementById('my-payment-details')");
 
@@ -495,12 +502,30 @@ async function main() {
     await bob.load(`${O}/#/meal/${second}`, "document.getElementById('pay-edit-btn')");
     await bob.click('#pay-edit-btn');
     await bob.ev("__setValue('pay-account-input', '777'); true");
+    await bob.ev(`(async () => { const c = document.createElement('canvas'); c.width = c.height = 200; c.getContext('2d').fillRect(9, 9, 99, 99);
+      const b = await new Promise((r) => c.toBlob(r)); const t = new DataTransfer(); t.items.add(new File([b], 'q.png', { type: 'image/png' }));
+      const i = document.getElementById('pay-qr-input'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await bob.wait("document.querySelector('.pay-qr-preview')?.naturalWidth === 200");
     await bob.click('#pay-save-btn');
     await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-to')");
     assert(await alice.ev("document.querySelectorAll('.pay-to').length") === 1, 'shown once to the organizer');
     assert(await alice.text('.pay-to-account') === '777', 'the organizer sees the diner\'s number');
 
     console.log('[11/11] Another seat in the same browser, leaving the meal, and an ended session...');
+    const viewerOpen = "document.querySelector('#pay-qr-dialog[open]')";
+    await alice.click('.pay-qr-btn');
+    await alice.wait(viewerOpen);
+    await alice.ev(`location.hash = '#/join/${second}'; true`);
+    await alice.wait("document.getElementById('join-name-input') && !document.getElementById('pay-qr-dialog')");
+    assert(await alice.ev('state.mealId === null && !state.pollTimer'), 'the join page must stop polling the meal it came from');
+    await alice.ev(`location.hash = '#/meal/${second}'; true`);
+    await alice.wait("document.querySelector('.pay-qr-btn')");
+    await alice.click('.pay-qr-btn');
+    await alice.ev(`renderCredentialConflict('${second}'); true`);
+    assert(await alice.ev("!document.querySelector('#pay-qr-dialog[open]')"), 'a seat conflict closes the viewer');
+    await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-qr-btn')");
+    await alice.click('.pay-qr-btn');
+    await alice.wait(viewerOpen);
     await bob.click('#pay-edit-btn');
     await bob.ev("stopPolling(); __setValue('pay-account-input', 'bobs-number'); true");
     // Another tab moves this browser to Alice's seat: take over the cookie through organizer recovery.
@@ -513,6 +538,18 @@ async function main() {
     assert(await bob.ev("state.snapshot.payment_details.every((d) => d.account !== 'bobs-number')"), 'the number must not land on another seat');
     await alice.wait("document.querySelector('.pay-to-empty')?.textContent.includes('session ended')");
     assert(await alice.ev("!document.querySelector('.pay-to-account') && !document.getElementById('my-payment-details')"), 'details are hidden after the session ends');
+    assert(await alice.ev("!document.querySelector('#pay-qr-dialog[open]') && !state.pollTimer"), 'an ended session closes the viewer');
+    // A session that works again brings back live updates, and the notice does not follow them.
+    await alice.ev(`window.__realFetch = window.fetch; window.fetch = async () => new Response(JSON.stringify({ ...window.__snap }), { status: 200 });
+      window.__snap = { ...state.snapshot }; fetchSnapshot(true)`);
+    assert(await alice.ev("Boolean(state.pollTimer) && state.payNotice === ''"), 'polling restarts after the session recovers');
+    // A late 401 about a meal the person has left says nothing about the one on screen.
+    await alice.ev(`window.fetch = () => new Promise((r) => { window.__late = () => r(new Response('{"error":"invalid_session"}', { status: 401 })); });
+      stopPolling(); window.__pending = fetchSnapshot(); state.mealId = 'another-meal'; window.__late(); window.__pending.then(() => true)`);
+    assert(await alice.ev("state.payNotice === ''"), 'a late 401 from another meal must be ignored');
+    await alice.ev("hidePayDetails(); window.fetch = window.__realFetch; location.hash = '#/'; true");
+    await alice.ev(`location.hash = '#/meal/${MEAL}'; true`);
+    await alice.wait("state.payNotice === ''");
     await bob.ev("state.payForm = { mealId: 'x', seat: 'x' }; location.hash = '#/'; true");
     await bob.wait('state.payForm === null');
 

@@ -71,8 +71,9 @@ Same credential, CSRF and account-seat resolution as the other meal routes.
   drops photo metadata such as location. The server does not re-encode.
 - A poll must not wipe a half-filled form. If the browser moves to another seat, the form is dropped.
 - Returning to the tab refreshes at once. If details change or disappear while a payer is looking,
-  the viewer closes and they are told why. After the session ends, details are hidden. If the
-  server cannot be reached, they are marked as possibly out of date.
+  the viewer closes and they are told why. After the session ends, details are hidden. If there
+  is no good answer for 10 seconds, they are marked as possibly out of date. Both change the page
+  in place, so other half-filled forms survive.
 - The viewer opens the QR on a white background at a size that can be scanned from another phone.
 
 ## Out of scope
