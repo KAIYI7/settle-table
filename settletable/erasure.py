@@ -64,6 +64,7 @@ class DinerPlan:
     join_requests: int
     typed_texts: int
     stored_commands: int
+    payment_details: bool
     linked_account: bool
     open_session: bool
     notion: tuple
@@ -276,6 +277,9 @@ def plan_diner(db, meal_id, participant_id):
     new_name = f'Removed diner ({participant_id})'
     requests = db.execute('''SELECT COUNT(*) FROM join_requests
         WHERE meal_id=? AND participant_id=? AND display_name!=?''', (meal_id, participant_id, new_name)).fetchone()[0]
+    pay = _has_table(db, 'payment_details') and db.execute(
+        'SELECT 1 FROM payment_details WHERE meal_id=? AND participant_id=?',
+        (meal_id, participant_id)).fetchone() is not None
     linked = _has_table(db, 'account_meal_memberships') and db.execute(
         'SELECT 1 FROM account_meal_memberships WHERE meal_id=? AND participant_id=? AND revoked=0',
         (meal_id, participant_id)).fetchone() is not None
@@ -283,13 +287,15 @@ def plan_diner(db, meal_id, participant_id):
                          (meal_id, participant_id, time.time())).fetchone() is not None
     return DinerPlan(meal_id, participant_id, row[0], new_name, requests,
                      len(_typed_rows(db, meal_id, participant_id)),
-                     len(_typed_commands(db, meal_id, participant_id)), linked, session, _notion(db, meal_id))
+                     len(_typed_commands(db, meal_id, participant_id)), pay, linked, session, _notion(db, meal_id))
 
 
 def remove_diner_rows(db, plan):
     key = (plan.meal_id, plan.participant_id)
     db.execute('UPDATE participants SET name=? WHERE meal_id=? AND id=?', (plan.new_name, *key))
     db.execute('UPDATE join_requests SET display_name=? WHERE meal_id=? AND participant_id=?', (plan.new_name, *key))
+    if plan.payment_details:
+        db.execute('DELETE FROM payment_details WHERE meal_id=? AND participant_id=?', key)
     for table, column, rowid in _typed_rows(db, *key):
         db.execute(f'UPDATE {table} SET {column}=NULL WHERE rowid=?', (rowid,))
     for command_id, body in _typed_commands(db, *key):

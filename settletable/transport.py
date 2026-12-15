@@ -3,6 +3,7 @@
 Implements a defense-in-depth HTTP interface with strict wire boundary limits,
 CSRF mitigation, host-only secure cookies, and unauthenticated landing separation.
 """
+import base64
 from dataclasses import asdict, is_dataclass
 from fractions import Fraction
 import hashlib
@@ -78,6 +79,8 @@ STATUS_MAP = {
     'organizer_claim_revoked': 409,
     'organizer_not_found': 404,
     'invalid_image': 400,
+    'payment_details_empty': 400,
+    'seat_changed': 409,
     'amount_exceeds_unfunded': 400,
     'amount_exceeds_debt': 400,
     'amount_exceeds_credit': 400,
@@ -105,6 +108,7 @@ STATUS_MAP = {
     'join_request_not_found': 404,
     'meal_not_found': 404,
     'photo_not_found': 404,
+    'payment_details_not_found': 404,
     'report_not_found': 404,
     # 409 Conflict
     'ambiguous_participant_name': 409,
@@ -190,7 +194,7 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
     r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-simulation|checkout-demo|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
-    r'|receipt/photo/share|export/notion|export/notion/public-url)')
+    r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?)')
 _CLEAR_GUEST_COOKIE = ('settletable_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0; '
                        'Expires=Thu, 01 Jan 1970 00:00:00 GMT')
 _ASSOCIATE_ROUTE = re.compile(r'/api/meals/([A-Za-z0-9_-]+)/associate-account')
@@ -1438,6 +1442,40 @@ class SettleTableApp:
             authority.delete_receipt_photo(active_cred, meal_id)
             return 200, self._default_headers(), serialize_json({'ok': True})
 
+        # How to pay me (SPEC payment-details): the caller's own seat only. The seat in
+        # the path must match the credential's; it never selects whose details are changed.
+        m_pay = re.fullmatch(
+            r'/api/meals/([A-Za-z0-9_-]+)/payment-details/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})', path)
+        if m_pay and method in ('POST', 'DELETE'):
+            if not active_cred:
+                raise TransportError('invalid_session', 401)
+            if method == 'DELETE':
+                authority.delete_payment_details(active_cred, m_pay.group(1), m_pay.group(2))
+                return 200, self._default_headers(), serialize_json({'ok': True})
+            if not isinstance(body_data, dict) or set(body_data) != {'label', 'account', 'qr'}:
+                raise TransportError('invalid_input', 400)
+            # Refuse a dead session before decoding an image for it.
+            authority.authenticate(active_cred, m_pay.group(1))
+            saved = authority.set_payment_details(
+                active_cred, m_pay.group(1), m_pay.group(2), body_data['label'], body_data['account'],
+                self._payment_qr(body_data['qr']))
+            return 200, self._default_headers(), serialize_json({'ok': True, 'payment_details': saved})
+
+        m_pay_qr = re.fullmatch(
+            r'/api/meals/([A-Za-z0-9_-]+)/payment-details/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/qr', path)
+        if m_pay_qr and method == 'GET':
+            if not active_cred:
+                raise TransportError('invalid_session', 401)
+            image, content_type = authority.get_payment_qr(active_cred, m_pay_qr.group(1), m_pay_qr.group(2))
+            ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}[content_type]
+            return 200, [
+                ('Content-Type', content_type),
+                ('Content-Length', str(len(image))),
+                ('Content-Disposition', f'inline; filename="payment-qr.{ext}"'),
+                ('X-Content-Type-Options', 'nosniff'),
+                ('Cache-Control', 'private, no-cache, no-store, must-revalidate'),
+            ], image
+
         # Check Notion Export Status GET /api/meals/{meal_id}/export/notion
         m_notion_get = re.fullmatch(r'/api/meals/([A-Za-z0-9_-]+)/export/notion', path)
         if m_notion_get and method == 'GET':
@@ -2092,6 +2130,24 @@ class SettleTableApp:
             ('X-Content-Type-Options', 'nosniff'),
             ('Referrer-Policy', 'no-referrer'),
         ]
+
+    @staticmethod
+    def _payment_qr(value):
+        """The ``qr`` field as ``Authority.set_payment_details`` takes it."""
+        if value is None or value == 'keep':
+            return value
+        if not isinstance(value, dict) or set(value) != {'content_type', 'data'} \
+                or not all(isinstance(v, str) for v in value.values()):
+            raise TransportError('invalid_input', 400)
+        from settletable.ocr import InvalidImageError, validate_image_payload
+        if value['content_type'] not in ('image/png', 'image/jpeg', 'image/webp'):
+            raise TransportError('invalid_image', 400)
+        try:
+            image = base64.b64decode(value['data'], validate=True)
+            validate_image_payload(image, expected_mime=value['content_type'])
+        except (ValueError, InvalidImageError):
+            raise TransportError('invalid_image', 400) from None
+        return image, value['content_type']
 
     @staticmethod
     def _parse_quantity(qty, *, allow_none=False):

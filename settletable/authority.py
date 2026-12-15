@@ -42,6 +42,8 @@ _PHOTO_NAME = re.compile(r'([A-Za-z0-9][A-Za-z0-9_-]{0,63})_[0-9a-f]{16}\.(?:jpg
 _PHOTO_TMP_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}_[0-9a-f]{16}_[0-9a-f]{8}\.tmp')
 # An upload holds its .tmp file for seconds, so one this old was left by a dead process.
 _PHOTO_TMP_MAX_AGE_SECONDS = 3600
+# In base64 this fits the 1 MiB JSON request limit.
+PAYMENT_QR_MAX_BYTES = 524_288
 
 
 def _photo_file_prefix(meal_id):
@@ -453,6 +455,17 @@ class AcceptedResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PaymentDetailsRecord:
+    """How to pay one person (SPEC payment-details). The image itself is read separately."""
+    participant_id: str
+    label: str | None
+    account: str | None
+    has_qr: bool
+    qr_version: str | None
+    updated_at: float
+
+
+@dataclass(frozen=True, slots=True)
 class DraftSnapshot:
     meal_id: str
     revision: int
@@ -481,6 +494,7 @@ class DraftSnapshot:
     notion_public_url: str | None = None
     pending_contributions: tuple[PendingContributionRecord, ...] = ()
     pending_transfers: tuple[PendingTransferRecord, ...] = ()
+    payment_details: tuple[PaymentDetailsRecord, ...] = ()
 
 
 def _require(condition, code='invalid_input'):
@@ -497,6 +511,19 @@ def _text(value, maximum):
     _require(type(value) is str and 1 <= len(value) <= maximum)
     _require(not any(unicodedata.category(c) in ('Cc', 'Cs') for c in value))
     _require(any(not c.isspace() and unicodedata.category(c) != 'Cf' for c in value))
+
+
+def _plain_line(value, maximum):
+    # Shown to someone about to send money, so what they see must be what they copy: no
+    # zero-width or direction-changing characters, and nothing that breaks the line.
+    _text(value, maximum)
+    _require(not any(unicodedata.category(c) in ('Cf', 'Zl', 'Zp') for c in value))
+
+
+def _pay_account(value):
+    # Copied into a banking app, so only characters that look like what they are.
+    _plain_line(value, 60)
+    _require(value.isascii() and any(c.isalnum() for c in value))
 
 
 def _tuple(value, maximum, minimum=0):
@@ -1269,6 +1296,19 @@ class Authority:
                     FOREIGN KEY(meal_id, created_by) REFERENCES participants(meal_id, id),
                     FOREIGN KEY(meal_id, resolved_by) REFERENCES participants(meal_id, id));
                 CREATE INDEX IF NOT EXISTS idx_pending_transfers_status ON pending_transfers(meal_id, status);
+                CREATE TABLE IF NOT EXISTS payment_details (
+                    meal_id TEXT NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
+                    participant_id TEXT NOT NULL,
+                    label TEXT,
+                    account TEXT,
+                    updated_at REAL NOT NULL,
+                    qr_type TEXT,
+                    qr_sha256 TEXT,
+                    qr_image BLOB,
+                    PRIMARY KEY(meal_id, participant_id),
+                    CHECK(account IS NOT NULL OR qr_image IS NOT NULL),
+                    CHECK((qr_image IS NULL) = (qr_type IS NULL) AND (qr_image IS NULL) = (qr_sha256 IS NULL)),
+                    FOREIGN KEY(meal_id, participant_id) REFERENCES participants(meal_id, id));
                 CREATE TRIGGER IF NOT EXISTS prevent_pending_transfers_delete
                 BEFORE DELETE ON pending_transfers
                 BEGIN
@@ -1600,6 +1640,7 @@ class Authority:
             settlement = None
             pending_contributions = ()
             pending_transfers = ()
+            payment_details = ()
             if state['calculation'] is not None:
                 part_names = {p[0]: p[1] for p in people}
                 active_set = {p[0] for p in people if p[3]}
@@ -1729,6 +1770,7 @@ class Authority:
                     transfers=transfers,
                     unfunded_sen=funding.unfunded_sen,
                 )
+                payment_details = self._readable_payment_details(meal_id, auth_user, settlement)
             result = DraftSnapshot(meal_id, state['revision'], state['financial_revision'],
                                    _receipt_digest(state['receipt']), _decode_receipt(state['receipt']),
                                    tuple(ItemState(i, revision) for i, revision in sorted(state['item_revisions'].items())),
@@ -1750,7 +1792,8 @@ class Authority:
                                    notion_export_status,
                                    notion_public_url,
                                    pending_contributions,
-                                   pending_transfers)
+                                   pending_transfers,
+                                   payment_details)
             self._db.execute('COMMIT')
             return result
         except AuthorityError:
@@ -1989,6 +2032,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, organizer_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, organizer_id)
 
             # Bump meal revision
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
@@ -2155,6 +2199,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, participant_id)
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
             _revision(state['revision'])
@@ -2462,6 +2507,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, participant_id)
 
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
@@ -2736,6 +2782,7 @@ class Authority:
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
             mem_up = self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
+            self._delete_payment_details(meal_id, data['participant_id'])
             _require(sess_up + inv_up + mem_up > 0, 'already_revoked')
         elif data['kind'] == 'RevokeMembership':
             part_up = self._db.execute('UPDATE participants SET active=0 WHERE meal_id=? AND id=? AND active=1',
@@ -2747,6 +2794,7 @@ class Authority:
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
             self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
+            self._delete_payment_details(meal_id, data['participant_id'])
             _require(part_up == 1, 'already_revoked')
         elif data['kind'] == 'RevokeInvitation':
             inv_up = self._db.execute('UPDATE invitations SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0 AND consumed=0 AND expires>?',
@@ -3786,6 +3834,108 @@ class Authority:
         except Exception:
             self._rollback()
             raise AuthorityError('storage_error') from None
+
+    # ------------------------------------------------------------------
+    # Payment details (.scratch/payment-details/SPEC.md)
+    # ------------------------------------------------------------------
+
+    def _finalized_settlement(self, meal_id):
+        state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
+        if state['calculation'] is None:
+            return None
+        people = self._db.execute('SELECT id,name,organizer,active FROM participants WHERE meal_id=? ORDER BY id',
+                                  (meal_id,)).fetchall()
+        return self._settlement_for(meal_id, state, people)[0]
+
+    def _readable_payment_details(self, meal_id, reader, settlement):
+        """SPEC P3: your own row, and those of the people you are currently told to pay."""
+        visible = {reader}
+        if settlement is not None:
+            visible.update(t.receiver_id for t in settlement.suggested_transfers if t.sender_id == reader)
+        # Never select qr_image here: this runs on every snapshot poll.
+        rows = self._db.execute('''SELECT participant_id, label, account, qr_sha256, updated_at
+            FROM payment_details WHERE meal_id=? ORDER BY participant_id''', (meal_id,)).fetchall()
+        return tuple(PaymentDetailsRecord(owner, label, account, sha is not None, sha and sha[:16], updated_at)
+                     for owner, label, account, sha, updated_at in rows
+                     if owner in visible)
+
+    def _delete_payment_details(self, meal_id, participant_id):
+        # SPEC P5: also called whenever a seat gets a new session, so the next holder cannot read
+        # these and payers are not sent to the last holder's account. secure_delete overwrites the
+        # freed pages in the main file; a copy can stay in the WAL until a later checkpoint reuses it.
+        self._db.execute('PRAGMA secure_delete=ON')
+        self._db.execute('DELETE FROM payment_details WHERE meal_id=? AND participant_id=?',
+                         (meal_id, participant_id))
+
+    def set_payment_details(self, credential, meal_id, participant_id, label, account, qr):
+        """Save how to pay the caller. ``qr`` is ``'keep'``, None, or ``(bytes, content_type)``.
+
+        ``participant_id`` is the seat the caller believes it holds. It grants nothing: a mismatch
+        is refused, because another tab may have moved this browser to a different seat."""
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(participant_id)
+        if label is not None:
+            _plain_line(label, 80)
+        if account is not None:
+            _pay_account(account)
+        if qr is not None and qr != 'keep':
+            _require(type(qr) is tuple and len(qr) == 2, 'invalid_image')
+            _require(type(qr[0]) is bytes and 1 <= len(qr[0]) <= PAYMENT_QR_MAX_BYTES, 'invalid_image')
+            _require(qr[1] in ('image/png', 'image/jpeg', 'image/webp'), 'invalid_image')
+
+        def body():
+            actor, _ = self._authenticate(verifier, meal_id)
+            _require(actor == participant_id, 'seat_changed')
+            settlement = self._finalized_settlement(meal_id)
+            _require(settlement is not None, 'not_finalized')
+            owed = next((b.outstanding_net_balance_sen for b in settlement.outstanding_net_balances
+                         if b.participant_id == actor), 0)
+            _require(owed > 0, 'not_a_creditor')
+            image, kind, sha = None, None, None
+            if qr == 'keep':
+                image, kind, sha = self._db.execute('''SELECT qr_image, qr_type, qr_sha256 FROM payment_details
+                    WHERE meal_id=? AND participant_id=?''', (meal_id, actor)).fetchone() or (None, None, None)
+            elif qr is not None:
+                image, kind = qr
+                sha = hashlib.sha256(image).hexdigest()
+            _require(account is not None or image is not None, 'payment_details_empty')
+            self._delete_payment_details(meal_id, actor)
+            now = self._now()
+            self._db.execute('''INSERT INTO payment_details
+                (meal_id, participant_id, label, account, updated_at, qr_type, qr_sha256, qr_image)
+                VALUES (?,?,?,?,?,?,?,?)''', (meal_id, actor, label, account, now, kind, sha, image))
+            return PaymentDetailsRecord(actor, label, account, sha is not None, sha and sha[:16], now)
+
+        return self._run_write(body)
+
+    def delete_payment_details(self, credential, meal_id, participant_id):
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(participant_id)
+
+        def body():
+            actor, _ = self._authenticate(verifier, meal_id)
+            _require(actor == participant_id, 'seat_changed')
+            self._delete_payment_details(meal_id, actor)
+
+        return self._run_write(body)
+
+    def get_payment_qr(self, credential, meal_id, participant_id):
+        """(image bytes, content type), under the same rule as the snapshot."""
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(participant_id)
+
+        def body():
+            reader, _ = self._authenticate(verifier, meal_id)
+            readable = self._readable_payment_details(meal_id, reader, self._finalized_settlement(meal_id))
+            _require(any(d.participant_id == participant_id and d.has_qr for d in readable),
+                     'payment_details_not_found')
+            return self._db.execute('''SELECT qr_image, qr_type FROM payment_details
+                WHERE meal_id=? AND participant_id=?''', (meal_id, participant_id)).fetchone()
+
+        return self._run_read(body)
 
     # ------------------------------------------------------------------
     # Account identity (.scratch/account-identity/SPEC.md)

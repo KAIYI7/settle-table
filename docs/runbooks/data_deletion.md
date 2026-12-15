@@ -23,6 +23,7 @@ Never ask for a password, an invite link or a recovery link.
 | A meal they organized gone | `delete-meal`. It disappears for everyone in it, so tell the organizer to warn the group first |
 | Only the receipt photo gone | `delete-photo`. Before the meal is finalized, the organizer can also do this in the app |
 | Their name out of someone else's meal | `remove-diner`. The bill stays correct for the others |
+| Only their payment details or QR code gone | They can press **Remove** under **How people pay you** in the meal. If they cannot open the meal any more, use `remove-diner`, which also removes their name |
 
 ## 3. Before you start
 
@@ -78,7 +79,7 @@ To remove one person instead, use their ID from the `delete-meal` list. Do the d
 docker compose exec settletable python -m settletable.admin remove-diner --db /data/settletable.sqlite --meal MEAL_ID --diner D1
 ```
 
-This clears their name and the notes and reasons they typed. Their name can survive in other places, so look for it in the meal ID (it is made from the meal's title), the receipt photo, item and charge names, and notes typed by other people. If it is in the meal ID, only `delete-meal` removes it.
+This clears their name and the notes and reasons they typed, and deletes the payment details and QR code they added to that meal. Their name can survive in other places, so look for it in the meal ID (it is made from the meal's title), the receipt photo, item and charge names, and notes typed by other people. If it is in the meal ID, only `delete-meal` removes it.
 
 If the meal was exported to Notion, exporting it again does not replace the old page. Ask the organizer to edit or delete that page.
 

@@ -3833,3 +3833,148 @@ input[type=number].ocr-edit-item-qty:focus {
   outline: 2px solid var(--border-focus);
   outline-offset: 3px;
 }
+
+/* ==========================================================================
+   How to pay someone, on the settle-up card
+   ========================================================================== */
+.pay-to,
+.pay-mine {
+  flex-basis: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-main);
+}
+
+.pay-mine {
+  margin-bottom: 1.5rem;
+}
+
+.pay-mine-title {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.pay-mine-title:focus {
+  outline: none;
+}
+
+.pay-to-account {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.pay-to-label {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.pay-to-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.pay-to-actions .btn,
+.pay-mine > .btn {
+  min-height: 44px;
+}
+
+.pay-to-note,
+.pay-help,
+.pay-to-empty {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.pay-to-stale {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: #f59e0b;
+}
+
+.pay-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.pay-form label {
+  margin: 10px 0 4px;
+  font-size: 0.85rem;
+  color: var(--text-main);
+}
+
+.pay-form .pay-help {
+  margin-top: 4px;
+}
+
+.pay-qr-field {
+  margin-top: 12px;
+}
+
+.pay-qr-preview {
+  display: block;
+  max-width: 160px;
+  max-height: 200px;
+  background: #fff;
+  border-radius: var(--radius-sm);
+}
+
+.pay-form-error {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: #fda4af;
+}
+
+.pay-form-error:empty {
+  display: none;
+}
+
+.pay-qr-dialog {
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 16px;
+  box-sizing: border-box;
+  overflow: auto;
+  color: var(--text-main);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.pay-qr-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.82);
+}
+
+.pay-qr-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+/* A white margin, because scanners need a quiet zone around the code. */
+.pay-qr-full {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 62dvh;
+  padding: 12px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: var(--radius-sm);
+}
+
+.pay-qr-full[hidden] {
+  display: none;
+}

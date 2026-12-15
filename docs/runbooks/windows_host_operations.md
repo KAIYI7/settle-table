@@ -724,6 +724,16 @@ print(f'  Schema Migration: public_url and share_with_diners verified present')
    - Otherwise, the programmatic post-migration verification above provides authoritative proof of data and schema integrity.
 
 #### Step 4: Practical Rollback Procedure (If Verification Fails)
+
+> **Rolling back to an image from before payment details (December 2026), without restoring the database:**
+> that version ignores the `payment_details` table, so it does not delete a seat's details when the seat
+> changes hands. Clear the table before starting the newer version again, or a new person in a seat could
+> read the previous person's bank details. People then add their details again.
+>
+> ```powershell
+> docker compose exec settletable python -c "import sqlite3; c = sqlite3.connect('/data/settletable.sqlite'); c.execute('PRAGMA secure_delete=ON'); c.execute('DELETE FROM payment_details'); c.commit()"
+> ```
+
 If container health check fails or post-migration verification is inconclusive:
 1. Ensure operations execute from repository root:
    ```powershell

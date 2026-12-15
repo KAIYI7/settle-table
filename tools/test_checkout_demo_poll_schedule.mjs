@@ -59,6 +59,7 @@ function makePage({ observed = true, respond }) {
     clearTimeout(id) { timers.delete(id); },
     updateMealUI() {}, showAlert() {},
     stopPolling() { state.pollTimer = null; }, startPolling() { state.pollTimer = 1; },
+    fetchSnapshot() {},
     clearSimulationTimers() {}, scheduleSimulationReads() {},
     async apiCall(url, method, body) {
       reads.push({ at: (now - T0) / 1000, url, method, body });
