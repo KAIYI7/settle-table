@@ -78,6 +78,9 @@ class ErasureCase(AccountTestCase):
         refused = do(carol, ReportTransfer, 'D2', 'O', 600, f'{tag}carolnote')
         do(org, DeclineTransfer, refused.report_id, f'{tag}orgrefusal')
 
+        authority.set_payment_details(org, meal, f'{tag}orgbank', f'{tag}orgaccount',
+                                      (make_minimal_png(16, 16), 'image/png'))
+
         revision = authority.snapshot(org, meal).revision
         authority.record_notion_export_completed(meal, revision, f'{tag}page', f'https://notion.so/{tag}page', 'd')
         with authority._db as db:
@@ -587,7 +590,9 @@ class RemoveDinerTests(ErasureCase):
             db.execute("UPDATE sessions SET expires=13600 WHERE meal_id=? AND participant_id='D1'", (GONE,))
             db.commit()
         self.assertNotIn('zqbobnote', out)
+        self.assertIn('payment details and QR code, deleted: none stored', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D1')[0], 0)
+        self.assertEqual(len(self.dump(GONE)['payment_details']), 1)  # the organizer's
 
         raw = self.raw_bytes()
         self.assertNotIn(b'zqbobname', raw)
@@ -613,11 +618,15 @@ class RemoveDinerTests(ErasureCase):
         # Reversed contribution, two declined reports, recorded transfer and its reversal.
         self.assertIn('Notes and reasons they typed, cleared: 5', out)
         self.assertIn('Stored requests with that text, cleared: 5', out)
+        self.assertIn('payment details and QR code, deleted: yes', out)
+        self.assertNotIn('zqorgaccount', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'O')[0], 0)
         raw = self.raw_bytes()
         for text in (b'zqorgname', b'zqorgreason', b'zqorgdecline', b'zqorgnote', b'zqorgreverse',
-                     b'zqorgrefusal'):
+                     b'zqorgrefusal', b'zqorgbank', b'zqorgaccount'):
             self.assertNotIn(text, raw)
+        self.assertEqual(self.dump(GONE)['payment_details'], [])
+        self.assertEqual(len(self.dump(KEPT)['payment_details']), 1)
         self.assertIn(b'zqbobnote', raw)
         self.assertIn(b'zqcarolnote', raw)
         self.assertEqual(self.finalized_amount('D2'), 7000)

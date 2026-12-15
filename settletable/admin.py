@@ -292,6 +292,7 @@ def remove_diner(db, meal_id, diner_id, confirm, out):
     out.write(f'Join requests renamed: {plan.join_requests}\n')
     out.write(f'Notes and reasons they typed, cleared: {plan.typed_texts}\n')
     out.write(f'Stored requests with that text, cleared: {plan.stored_commands}\n')
+    out.write(f'Their payment details and QR code, deleted: {"yes" if plan.payment_details else "none stored"}\n')
     out.write('Kept: their share of the bill and the recorded payments.\n')
     out.write('Check yourself: their name can also be in the meal ID, the receipt photo, item and charge names, '
               'and notes typed by other people.\n')
