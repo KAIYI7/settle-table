@@ -520,6 +520,12 @@ def _plain_line(value, maximum):
     _require(not any(unicodedata.category(c) in ('Cf', 'Zl', 'Zp') for c in value))
 
 
+def _pay_account(value):
+    # Copied into a banking app, so only characters that look like what they are.
+    _plain_line(value, 60)
+    _require(value.isascii() and any(c.isalnum() for c in value))
+
+
 def _tuple(value, maximum, minimum=0):
     _require(type(value) is tuple and minimum <= len(value) <= maximum)
 
@@ -2026,6 +2032,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, organizer_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, organizer_id)
 
             # Bump meal revision
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
@@ -2192,6 +2199,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, participant_id)
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
             _revision(state['revision'])
@@ -2499,6 +2507,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
+            self._delete_payment_details(meal_id, participant_id)
 
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
@@ -3851,19 +3860,25 @@ class Authority:
                      if owner in visible)
 
     def _delete_payment_details(self, meal_id, participant_id):
-        # Overwrite the freed pages: these are bank or phone numbers.
+        # SPEC P5: also called whenever a seat gets a new session, so the next holder cannot read
+        # these and payers are not sent to the last holder's account. secure_delete overwrites the
+        # freed pages in the main file; a copy can stay in the WAL until a later checkpoint reuses it.
         self._db.execute('PRAGMA secure_delete=ON')
         self._db.execute('DELETE FROM payment_details WHERE meal_id=? AND participant_id=?',
                          (meal_id, participant_id))
 
-    def set_payment_details(self, credential, meal_id, label, account, qr):
-        """Save how to pay the caller. ``qr`` is ``'keep'``, None, or ``(bytes, content_type)``."""
+    def set_payment_details(self, credential, meal_id, participant_id, label, account, qr):
+        """Save how to pay the caller. ``qr`` is ``'keep'``, None, or ``(bytes, content_type)``.
+
+        ``participant_id`` is the seat the caller believes it holds. It grants nothing: a mismatch
+        is refused, because another tab may have moved this browser to a different seat."""
         verifier = _verifier(credential)
         _id(meal_id)
+        _id(participant_id)
         if label is not None:
             _plain_line(label, 80)
         if account is not None:
-            _plain_line(account, 60)
+            _pay_account(account)
         if qr is not None and qr != 'keep':
             _require(type(qr) is tuple and len(qr) == 2, 'invalid_image')
             _require(type(qr[0]) is bytes and 1 <= len(qr[0]) <= PAYMENT_QR_MAX_BYTES, 'invalid_image')
@@ -3871,6 +3886,7 @@ class Authority:
 
         def body():
             actor, _ = self._authenticate(verifier, meal_id)
+            _require(actor == participant_id, 'seat_changed')
             settlement = self._finalized_settlement(meal_id)
             _require(settlement is not None, 'not_finalized')
             owed = next((b.outstanding_net_balance_sen for b in settlement.outstanding_net_balances
@@ -3893,12 +3909,14 @@ class Authority:
 
         return self._run_write(body)
 
-    def delete_payment_details(self, credential, meal_id):
+    def delete_payment_details(self, credential, meal_id, participant_id):
         verifier = _verifier(credential)
         _id(meal_id)
+        _id(participant_id)
 
         def body():
             actor, _ = self._authenticate(verifier, meal_id)
+            _require(actor == participant_id, 'seat_changed')
             self._delete_payment_details(meal_id, actor)
 
         return self._run_write(body)

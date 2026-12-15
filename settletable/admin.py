@@ -271,8 +271,8 @@ def delete_account(db, account_id, keep_meals, confirm, out):
                   f'{"" if linked else " (seat no longer linked)"}\n')
     _print_rows('Rows that belong to the account', plan.rows, out)
     if plan.seats:
-        out.write("\nThese meals keep this person's name, and a meal they organize may be left with nobody who can "
-                  'open it. Handle each one first with delete-meal or remove-diner.\n')
+        out.write("\nThese meals keep this person's name and any payment details they added, and a meal they "
+                  'organize may be left with nobody who can open it. Handle each one first with delete-meal or remove-diner.\n')
         if confirm is not None and not keep_meals:
             raise AdminError('this person is still in the meals above. Handle those first, then add --keep-meals for '
                              'any that stay')

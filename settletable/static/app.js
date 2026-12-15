@@ -51,6 +51,8 @@ const state = {
   account: null,
   credentialConflict: false,
   payForm: null,
+  payNotice: '', // '' | 'offline' | 'ended': whether payment details on screen can be trusted
+  payFailures: 0,
 };
 
 // The allocation sheet is rebuilt on each snapshot, so retain descriptors rather
@@ -1514,6 +1516,8 @@ function bindAccountSaveCard() {
 function renderCredentialConflict(mealId) {
   stopPolling();
   clearAlerts();
+  closePayQr();
+  state.payForm = null;
   state.mutationActive = false;
   state.allocationConflictPending = false;
   state.credentialConflict = true;
@@ -1913,6 +1917,7 @@ document.addEventListener('visibilitychange', () => {
     clearCheckoutDemoTimers();
   } else if (state.mealId && !state.pollTimer && !state.credentialConflict) {
     startPolling();
+    pollSnapshot(); // someone may be back to pay: do not show old details for another 3 seconds
     for (const [id, value] of state.paymentSimulations) {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
@@ -2013,9 +2018,15 @@ async function fetchSnapshot(force = false) {
         || prevJrJson !== currJrJson
         || prevInvJson !== currInvJson
         || JSON.stringify(prevSnap?.payment_details || []) !== JSON.stringify(snap.payment_details || [])
+        || state.payNotice !== ''
         || snap.account_seat !== prevSnap?.account_seat;
 
-      closeStalePayQr(snap);
+      state.payNotice = '';
+      state.payFailures = 0;
+      if (state.payForm && (state.payForm.mealId !== snap.meal_id || state.payForm.seat !== snap.current_participant_id)) {
+        state.payForm = null;
+      }
+      noticePayChanges(prevSnap, snap);
       if (force || hasChanged) {
         updateMealUI();
         if (snap.finalized && !prevFinalized) {
@@ -2047,6 +2058,7 @@ async function fetchSnapshot(force = false) {
     }
     if (seq === state.pollSeq) {
       if (err.status === 401) stopPolling();
+      distrustPayDetails(err.status === 401);
       if (state.allocationConflictPending) {
         showAlert('⚠️ Allocation Conflict: Refresh failed. Check your connection or session, close Details / Split if open, then use the refresh button to retry.', 'conflict');
       } else if (err.status === 401) {
@@ -5784,6 +5796,8 @@ const PAY_QR_MAX_SIDE = 1400;
 const PAY_ERROR_COPY = {
   not_a_creditor: "You're no longer owed money, so there is nothing to collect.",
   payment_details_empty: 'Add a phone or account number, or a QR image.',
+  bad_account: 'Use only ordinary letters, numbers and symbols in the phone or account number.',
+  seat_changed: 'This browser is now using a different seat in this meal. Nothing was saved.',
   invalid_input: 'Use plain text without hidden or special formatting characters.',
   invalid_image: "That image can't be used. Try a screenshot of the QR code.",
   not_finalized: 'Payment details can be added after the bill is finalized.',
@@ -5795,28 +5809,45 @@ function payErrorText(err) {
   return PAY_ERROR_COPY[err?.code] || "That didn't work. Check your connection and try again.";
 }
 
+// Banking and chat apps add invisible marks and unusual spaces or dashes to copied numbers.
+function cleanPayText(value) {
+  return value.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').replace(/\p{Zs}/gu, ' ').trim();
+}
+
+function cleanPayAccount(value) {
+  return cleanPayText(value).normalize('NFKC').replace(/[\p{Pd}\u2212]/gu, '-').trim();
+}
+
+function payDetailsUrl(mealId, participantId) {
+  return `/api/meals/${encodeURIComponent(mealId)}/payment-details/${encodeURIComponent(participantId)}`;
+}
+
 function payDetailsFor(snap, participantId) {
   return (snap?.payment_details || []).find(d => d.participant_id === participantId) || null;
 }
 
 function payQrUrl(mealId, details) {
-  return `/api/meals/${encodeURIComponent(mealId)}/payment-details/${encodeURIComponent(details.participant_id)}/qr?v=${encodeURIComponent(details.qr_version)}`;
+  return `${payDetailsUrl(mealId, details.participant_id)}/qr?v=${encodeURIComponent(details.qr_version)}`;
 }
 
 // What the payer sees next to the amount.
 function renderPayTo(snap, receiverId, receiverName) {
+  if (state.payNotice === 'ended') {
+    return '<p class="pay-to pay-to-empty">Payment details are hidden because your session ended. Open the meal again from your link.</p>';
+  }
   const details = payDetailsFor(snap, receiverId);
   if (!details) {
     return `<p class="pay-to pay-to-empty">${escapeHtml(receiverName)} hasn't added payment details yet.</p>`;
   }
   return `
     <div class="pay-to" data-pay-to="${escapeHtml(receiverId)}">
-      ${details.account ? `<div class="pay-to-account"><bdi>${escapeHtml(details.account)}</bdi></div>` : ''}
+      ${details.account ? `<div class="pay-to-account"><bdi dir="ltr">${escapeHtml(details.account)}</bdi></div>` : ''}
       ${details.label ? `<div class="pay-to-label"><bdi>${escapeHtml(details.label)}</bdi></div>` : ''}
       <div class="pay-to-actions">
         ${details.account ? `<button type="button" class="btn btn-secondary pay-copy-btn" id="pay-copy-${escapeHtml(receiverId)}" data-owner="${escapeHtml(receiverId)}" aria-label="Copy the number for ${escapeHtml(receiverName)}">Copy number</button>` : ''}
         ${details.has_qr ? `<button type="button" class="btn btn-secondary pay-qr-btn" id="pay-qr-${escapeHtml(receiverId)}" data-owner="${escapeHtml(receiverId)}" aria-label="Show the QR code for ${escapeHtml(receiverName)}">Show QR code</button>` : ''}
       </div>
+      ${state.payNotice === 'offline' ? '<p class="pay-to-stale">SettleTable can\'t be reached, so these details may be out of date.</p>' : ''}
       <p class="pay-to-note">Check the name your banking app shows before you send.</p>
     </div>
   `;
@@ -5826,8 +5857,8 @@ function renderPayTo(snap, receiverId, receiverName) {
 function renderMyPaymentDetails(snap, owedSen) {
   const mine = payDetailsFor(snap, state.currentUserId);
   const owed = owedSen > 0;
-  if (!owed && !mine) return '';
-  const form = state.payForm?.mealId === snap.meal_id && owed ? state.payForm : null;
+  if (state.payNotice === 'ended' || (!owed && !mine)) return '';
+  const form = state.payForm?.mealId === snap.meal_id && state.payForm.seat === state.currentUserId && owed ? state.payForm : null;
   let body;
   if (form) {
     const hasImage = form.qr === 'keep' ? Boolean(mine?.has_qr) : Boolean(form.qr);
@@ -5853,14 +5884,14 @@ function renderMyPaymentDetails(snap, owedSen) {
         </div>
         <p class="pay-form-error" id="pay-form-error" role="alert">${escapeHtml(form.error)}</p>
         <div class="pay-to-actions">
-          <button type="submit" class="btn btn-primary" id="pay-save-btn" ${off}>${form.busy ? 'Saving…' : 'Save'}</button>
+          <button type="submit" class="btn btn-primary" id="pay-save-btn" ${off}>${form.busy === 'image' ? 'Preparing image…' : form.busy ? 'Saving…' : 'Save'}</button>
           <button type="button" class="btn btn-secondary" id="pay-cancel-btn" ${off}>Cancel</button>
         </div>
       </form>
     `;
   } else if (mine) {
     body = `
-      ${mine.account ? `<div class="pay-to-account"><bdi>${escapeHtml(mine.account)}</bdi></div>` : ''}
+      ${mine.account ? `<div class="pay-to-account"><bdi dir="ltr">${escapeHtml(mine.account)}</bdi></div>` : ''}
       ${mine.label ? `<div class="pay-to-label"><bdi>${escapeHtml(mine.label)}</bdi></div>` : ''}
       <div class="pay-to-actions">
         ${mine.has_qr ? `<button type="button" class="btn btn-secondary pay-qr-btn" id="pay-qr-mine" data-owner="${escapeHtml(mine.participant_id)}">Show QR code</button>` : ''}
@@ -5938,6 +5969,7 @@ function openPayQr(snap, details, triggerId) {
   dialog.className = 'pay-qr-dialog';
   dialog.dataset.meal = snap.meal_id;
   dialog.dataset.owner = details.participant_id;
+  dialog.dataset.seat = state.currentUserId;
   dialog.dataset.version = details.qr_version;
   dialog.setAttribute('aria-labelledby', 'pay-qr-title');
   dialog.innerHTML = `
@@ -5965,19 +5997,51 @@ function openPayQr(snap, details, triggerId) {
   dialog.querySelector('#pay-qr-close-btn').focus();
 }
 
-// Never leave a replaced or withdrawn QR code on screen for someone about to pay.
-function closeStalePayQr(snap) {
+// Never leave a replaced or withdrawn number or QR code with someone about to pay, and say why it went.
+function noticePayChanges(prevSnap, snap) {
+  const me = snap.current_participant_id;
+  let interrupted = false;
   const dialog = document.getElementById('pay-qr-dialog');
-  if (!dialog) return;
-  const current = dialog.dataset.meal === snap.meal_id ? payDetailsFor(snap, dialog.dataset.owner) : null;
-  if (current?.has_qr && current.qr_version === dialog.dataset.version) return;
-  dialog.close();
-  showAlert('These payment details changed. Check them again before you pay.', 'conflict');
+  if (dialog) {
+    const shown = dialog.dataset.meal === snap.meal_id && dialog.dataset.seat === me
+      ? payDetailsFor(snap, dialog.dataset.owner) : null;
+    if (!shown?.has_qr || shown.qr_version !== dialog.dataset.version) {
+      dialog.close();
+      interrupted = true;
+    }
+  }
+  if (prevSnap?.meal_id !== snap.meal_id || prevSnap.current_participant_id !== me) return;
+  for (const before of prevSnap.payment_details || []) {
+    if (before.participant_id === me) continue;
+    const now = payDetailsFor(snap, before.participant_id);
+    if (now && ['account', 'label', 'qr_version'].every(key => now[key] === before[key])) continue;
+    const name = snap.participants?.find(p => p.id === before.participant_id)?.name || before.participant_id;
+    const stillOwed = (snap.settlement?.suggested_transfers || [])
+      .some(t => t.sender_id === me && t.receiver_id === before.participant_id);
+    if (now) showAlert(`${name} changed their payment details. Check the new ones before you pay.`, 'conflict');
+    else if (stillOwed) showAlert(`${name}'s payment details were removed. Ask them before you pay.`, 'conflict');
+    else if (interrupted) showAlert(`You don't need to pay ${name} any more.`, 'info');
+  }
+}
+
+// Polls are failing, so what is on screen may no longer be right.
+function distrustPayDetails(sessionEnded) {
+  state.payFailures += 1;
+  const notice = sessionEnded ? 'ended' : (state.payFailures >= 3 ? 'offline' : state.payNotice);
+  if (notice === state.payNotice) return;
+  state.payNotice = notice;
+  if (sessionEnded) {
+    closePayQr();
+    state.payForm = null;
+    if (state.snapshot) state.snapshot.payment_details = [];
+  }
+  if (state.snapshot?.finalized) updateMealUI();
 }
 
 function bindPaymentDetailsEvents(snap) {
   const mealId = snap.meal_id;
-  const mine = payDetailsFor(snap, state.currentUserId);
+  const seat = state.currentUserId;
+  const mine = payDetailsFor(snap, seat);
 
   document.querySelectorAll('.pay-copy-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -5999,7 +6063,7 @@ function bindPaymentDetailsEvents(snap) {
   });
 
   document.getElementById('pay-edit-btn')?.addEventListener('click', () => {
-    state.payForm = { mealId, account: mine?.account || '', label: mine?.label || '', qr: 'keep', error: '', busy: false };
+    state.payForm = { mealId, seat: state.currentUserId, account: mine?.account || '', label: mine?.label || '', qr: 'keep', error: '', busy: false };
     updateMealUI();
     document.getElementById('pay-account-input')?.focus();
   });
@@ -6007,7 +6071,7 @@ function bindPaymentDetailsEvents(snap) {
     if (!confirm('Remove your payment details from this meal?')) return;
     e.currentTarget.disabled = true;
     try {
-      await apiCall(`/api/meals/${mealId}/payment-details`, 'DELETE');
+      await apiCall(payDetailsUrl(mealId, seat), 'DELETE');
       showAlert('Payment details removed.', 'info');
     } catch (err) {
       showAlert(payErrorText(err), 'error');
@@ -6031,12 +6095,16 @@ function bindPaymentDetailsEvents(snap) {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
+    // Saving now would store the new text with the old image.
+    form.busy = 'image';
+    form.error = '';
+    redraw();
     try {
       form.qr = await preparePayQr(file);
-      form.error = '';
     } catch (err) {
       form.error = payErrorText(err);
     }
+    form.busy = false;
     redraw();
     document.getElementById('pay-qr-choose-btn')?.focus();
   });
@@ -6053,22 +6121,37 @@ function bindPaymentDetailsEvents(snap) {
   formEl.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (form.busy) return;
-    const account = form.account.trim();
-    const label = form.label.trim();
-    const hasImage = form.qr === 'keep' ? Boolean(mine?.has_qr) : Boolean(form.qr);
-    if (!account && !hasImage) {
-      form.error = PAY_ERROR_COPY.payment_details_empty;
+    const account = cleanPayAccount(form.account);
+    const label = cleanPayText(form.label);
+    const fail = (code) => {
+      form.error = PAY_ERROR_COPY[code];
       redraw();
       document.getElementById('pay-account-input')?.focus();
+    };
+    const hasImage = form.qr === 'keep' ? Boolean(mine?.has_qr) : Boolean(form.qr);
+    if (!account && !hasImage) {
+      fail('payment_details_empty');
       return;
     }
+    if (account && !(/^[ -~]+$/.test(account) && /[A-Za-z0-9]/.test(account))) {
+      fail('bad_account');
+      return;
+    }
+    form.account = account;
+    form.label = label;
     form.busy = true;
     form.error = '';
     redraw();
     try {
-      await apiCall(`/api/meals/${mealId}/payment-details`, 'POST', { label: label || null, account: account || null, qr: form.qr });
+      await apiCall(payDetailsUrl(mealId, form.seat), 'POST', { label: label || null, account: account || null, qr: form.qr });
     } catch (err) {
       form.busy = false;
+      if (err.code === 'seat_changed') {
+        if (state.payForm === form) state.payForm = null;
+        showAlert(PAY_ERROR_COPY.seat_changed, 'error');
+        fetchSnapshot(true);
+        return;
+      }
       form.error = payErrorText(err);
       redraw();
       document.getElementById('pay-save-btn')?.focus();

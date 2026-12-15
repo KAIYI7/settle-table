@@ -326,7 +326,7 @@ async function main() {
     }
     const inMeal = "document.getElementById('peer-settlement-card')";
 
-    console.log('[1/10] Finalized meal: Alice paid RM 60; Bob owes 20, Cara owes 10...');
+    console.log('[1/11] Finalized meal: Alice paid RM 60; Bob owes 20, Cara owes 10...');
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: 'Bob', organizer: false },
@@ -361,21 +361,28 @@ async function main() {
     assert((await bob.text('.pay-to-empty'))?.includes("Alice hasn't added payment details yet"), 'Bob should see that nothing was added');
     assert(await bob.ev("document.getElementById('my-payment-details') === null"), 'someone who owes has nothing to fill in');
 
-    console.log('[2/10] Form errors, and a half-filled form surviving a redraw...');
+    console.log('[2/11] Form errors, and a half-filled form surviving a redraw...');
     await alice.click('#pay-edit-btn');
     assert(await alice.ev("document.activeElement.id") === 'pay-account-input', 'the form should take focus');
     await alice.click('#pay-save-btn');
     assert((await alice.text('#pay-form-error')).includes('Add a phone or account number'), 'an empty form explains what is missing');
     await alice.ev(`(async () => { ${chooseFile("'not an image'", 'image/png')}; return true; })()`);
     await alice.wait("document.getElementById('pay-form-error').textContent.includes(\"can't be used\")");
-    await alice.ev("__setValue('pay-account-input', '012-345 6789'); __setValue('pay-label-input', 'Maybank, <b>Alice</b> & \"co\"'); true");
+    await alice.ev("__setValue('pay-account-input', '\\u202a012\\u2011345\\u00a06789\\u202c'); __setValue('pay-label-input', 'Maybank, <b>Alice</b> & \"co\"'); true");
     await alice.ev("document.getElementById('pay-label-input').focus(); true");
     await alice.ev('fetchSnapshot(true)');
-    assert(await alice.ev("document.getElementById('pay-account-input').value") === '012-345 6789', 'typed text must survive a redraw');
+    assert(await alice.ev("document.getElementById('pay-account-input').value.includes('6789')"), 'typed text must survive a redraw');
     assert(await alice.ev("document.activeElement.id") === 'pay-label-input', 'focus must survive a redraw');
 
-    console.log('[3/10] QR image is shrunk and loses its metadata...');
-    await alice.ev(CHOOSE_PHOTO);
+    console.log('[3/11] QR image is shrunk and loses its metadata...');
+    await alice.ev(`window.__realBitmap = window.createImageBitmap; window.createImageBitmap = async (f) => {
+      await new Promise((r) => { window.__releaseImage = r; }); return window.__realBitmap(f); }; true`);
+    await alice.ev(`{ ${CHOOSE_PHOTO.replace('(async () => {', 'window.__photo = (async () => {')}; true }`);
+    await alice.wait("document.getElementById('pay-save-btn').disabled && window.__releaseImage");
+    assert((await alice.text('#pay-save-btn')).includes('Preparing image'), 'Save must wait for the image');
+    await alice.ev("document.getElementById('pay-form').requestSubmit(); true");
+    assert(await alice.ev(`fetch('${PAY}/alice/qr').then((r) => r.status)`) === 404, 'nothing is saved while the image is prepared');
+    await alice.ev('window.__releaseImage(); window.createImageBitmap = window.__realBitmap; true');
     await alice.wait("document.querySelector('.pay-qr-preview')?.naturalWidth > 0", 30000);
     await screenshot(alice.page, 'owner-form-375');
     let layout = JSON.parse(await alice.ev(LAYOUT));
@@ -389,7 +396,7 @@ async function main() {
     assert(!stored.gps && !stored.exif, 'photo metadata must not be stored');
     console.log(`   ${stored.source} bytes became ${stored.size} (${stored.w}x${stored.h})`);
 
-    console.log('[4/10] The people told to pay see it without reloading; text is not treated as HTML...');
+    console.log('[4/11] The people told to pay see it without reloading; text is not treated as HTML...');
     for (const b of [bob, cara]) {
       await b.wait("document.querySelector('.pay-to .pay-to-account')");
       assert(await b.text('.pay-to-account') === '012-345 6789', 'account text');
@@ -400,7 +407,7 @@ async function main() {
     await bob.ev("document.querySelector('.pay-to').scrollIntoView({ block: 'center' }); true");
     await screenshot(bob.page, 'payer-375');
 
-    console.log('[5/10] Copy, and the QR viewer...');
+    console.log('[5/11] Copy, and the QR viewer...');
     await bob.ev("window.__copied = null; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; true");
     await bob.click('.pay-copy-btn');
     await bob.wait("window.__copied !== null");
@@ -421,7 +428,7 @@ async function main() {
     await bob.wait("!document.getElementById('pay-qr-dialog')");
     await bob.wait("document.activeElement.classList.contains('pay-qr-btn')");
 
-    console.log('[6/10] A QR code replaced while the payer is looking is taken off their screen...');
+    console.log('[6/11] A QR code replaced while the payer is looking is taken off their screen...');
     await bob.click('.pay-qr-btn');
     await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
     await alice.click('#pay-edit-btn');
@@ -432,33 +439,48 @@ async function main() {
     await alice.wait("document.querySelector('.pay-qr-preview')?.naturalWidth === 300");
     await alice.click('#pay-save-btn');
     await bob.wait("!document.getElementById('pay-qr-dialog')");
-    assert((await bob.text('#alert-container')).includes('payment details changed'), 'the payer is told why');
+    assert((await bob.text('#alert-container')).includes('Alice changed their payment details'), 'the payer is told why');
 
-    console.log('[7/10] Text-only edits keep the image; leaving the form without saving changes nothing...');
+    console.log('[7/11] Text-only edits keep the image; leaving the form without saving changes nothing...');
     await alice.wait("document.getElementById('pay-edit-btn')");
     await alice.click('#pay-edit-btn');
     await alice.ev("__setValue('pay-account-input', '999'); true");
     await alice.click('#pay-cancel-btn');
     assert(await alice.text('.pay-mine .pay-to-account') === '012-345 6789', 'cancel keeps the saved number');
     await alice.click('#pay-edit-btn');
-    await alice.ev("__setValue('pay-account-input', '555 0000'); true");
+    await alice.ev("__setValue('pay-account-input', '555 <i>0000</i>'); true");
     await alice.click('#pay-save-btn');
-    await bob.wait("document.querySelector('.pay-to-account')?.innerText === '555 0000' && document.querySelector('.pay-qr-btn')");
+    await bob.wait("document.querySelector('.pay-to-account')?.innerText === '555 <i>0000</i>' && document.querySelector('.pay-qr-btn')");
 
-    console.log('[8/10] Settling ends access...');
+    console.log('[8/11] Settling ends access...');
+    await alice.click('#pay-edit-btn');
+    await alice.ev("__setValue('pay-account-input', '5550000'); true");
+    await alice.click('#pay-save-btn');
+    await bob.ev('stopPolling(); true');
+    await alice.wait("document.querySelector('.pay-mine .pay-to-account')?.innerText === '5550000'");
+    await bob.ev("window.__t = Date.now(); document.dispatchEvent(new Event('visibilitychange')); true");
+    await bob.wait("document.querySelector('.pay-to-account')?.innerText === '5550000'");
+    assert(await bob.ev('Date.now() - window.__t') < 2500, 'coming back to the tab must refresh at once');
+    await bob.ev("window.__fetch = window.fetch; window.fetch = () => Promise.reject(new Error('offline')); true");
+    await bob.wait("document.querySelector('.pay-to-stale')");
+    await bob.ev('window.fetch = window.__fetch; true');
+    await bob.wait("document.querySelector('.pay-to') && !document.querySelector('.pay-to-stale')");
+    await bob.click('.pay-qr-btn');
+    await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
     await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'bob', receiver_id: 'alice', amount_sen: 2000, note: null })");
-    await bob.wait("!document.querySelector('.pay-to')");
+    await bob.wait("!document.querySelector('.pay-to') && !document.getElementById('pay-qr-dialog')");
+    assert((await bob.text('#alert-container')).includes("don't need to pay Alice"), 'a recorded payment must not read like a request to pay again');
     assert(await bob.ev(`fetch('${PAY}/alice/qr').then((r) => r.status)`) === 404, 'a settled payer can no longer load the image');
     assert(await cara.ev("Boolean(document.querySelector('.pay-to'))"), 'Cara still owes and still sees it');
 
-    console.log('[9/10] Removing...');
+    console.log('[9/11] Removing...');
     await alice.click('#pay-remove-btn');
     await alice.wait("document.getElementById('pay-edit-btn')?.textContent.includes('Add payment details')");
     await cara.wait("document.querySelector('.pay-to-empty')");
     await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'cara', receiver_id: 'alice', amount_sen: 1000, note: null })");
     await alice.wait("state.snapshot.settlement.is_settled && !document.getElementById('my-payment-details')");
 
-    console.log('[10/10] An organizer who owes a diner sees that diner\'s details once...');
+    console.log('[10/11] An organizer who owes a diner sees that diner\'s details once...');
     const second = `${MEAL}-2`;
     await alice.ev(`__post('/api/meals/${second}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: 'Bob', organizer: false }] })`);
@@ -477,6 +499,22 @@ async function main() {
     await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-to')");
     assert(await alice.ev("document.querySelectorAll('.pay-to').length") === 1, 'shown once to the organizer');
     assert(await alice.text('.pay-to-account') === '777', 'the organizer sees the diner\'s number');
+
+    console.log('[11/11] Another seat in the same browser, leaving the meal, and an ended session...');
+    await bob.click('#pay-edit-btn');
+    await bob.ev("stopPolling(); __setValue('pay-account-input', 'bobs-number'); true");
+    // Another tab moves this browser to Alice's seat: take over the cookie through organizer recovery.
+    const claim = await alice.ev(`__post('/api/meals/${second}/organizer-claims', { claim_ttl: 600 })`);
+    const moved = await bob.ev(`__post('/api/meals/${second}/organizer-claims/claim', { claim_token: ${JSON.stringify(claim.body.token)} })`);
+    assert(moved.status === 200, `recovery ${JSON.stringify(moved)}`);
+    await bob.click('#pay-save-btn');
+    await bob.wait("document.querySelector('#alert-container').textContent.includes('different seat')");
+    await bob.wait("state.currentUserId === 'alice' && !document.getElementById('pay-form') && !state.payForm");
+    assert(await bob.ev("state.snapshot.payment_details.every((d) => d.account !== 'bobs-number')"), 'the number must not land on another seat');
+    await alice.wait("document.querySelector('.pay-to-empty')?.textContent.includes('session ended')");
+    assert(await alice.ev("!document.querySelector('.pay-to-account') && !document.getElementById('my-payment-details')"), 'details are hidden after the session ends');
+    await bob.ev("state.payForm = { mealId: 'x', seat: 'x' }; location.hash = '#/'; true");
+    await bob.wait('state.payForm === null');
 
     console.log('✅ Payment details E2E passed');
   } finally {

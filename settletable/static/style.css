@@ -3897,6 +3897,12 @@ input[type=number].ocr-edit-item-qty:focus {
   color: var(--text-muted);
 }
 
+.pay-to-stale {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: #f59e0b;
+}
+
 .pay-form {
   display: flex;
   flex-direction: column;
