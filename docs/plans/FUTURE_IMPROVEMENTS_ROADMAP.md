@@ -69,7 +69,7 @@ These improvements protect production availability and prevent data loss on the 
 These features dramatically reduce friction during the actual dining and payment experience.
 
 ### 4.1 DuitNow QR & Creditor Payment Handles on Peer Settlements (⭐️ Quick Win)
-- **Status**: Merged in PR #86 on 2026-12-16, not deployed. As built: [`.scratch/payment-details/SPEC.md`](../../.scratch/payment-details/SPEC.md). It differs from the proposal below: the image is stored in the database, and only people told to pay that person can see the details.
+- **Status**: Merged in PR #86 and deployed on 2026-12-16. As built: [`.scratch/payment-details/SPEC.md`](../../.scratch/payment-details/SPEC.md). It differs from the proposal below: the image is stored in the database, and only people told to pay that person can see the details.
 - **Problem**: When a meal is finalized, SettleTable tells Bob: *"Pay RM 14.50 to Alice"*. Bob must leave the browser, open WhatsApp, message Alice for her bank details or DuitNow QR, wait for her reply, and open his banking app.
 - **Proposed Solution**:
   - In the **Peer Settlements & Reimbursements** card, allow any creditor (e.g. Alice) to optionally provide a **Payment Handle**:
