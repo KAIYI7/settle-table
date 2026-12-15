@@ -5807,14 +5807,21 @@ const PAY_ERROR_COPY = {
   invalid_input: 'Use plain text without hidden or special formatting characters.',
   invalid_image: "That image can't be used. Try a screenshot of the QR code.",
   not_finalized: 'Payment details can be added after the bill is finalized.',
-  invalid_session: 'Your session ended. Ask the organizer for a new invite.',
   busy: 'The server is busy. Try again in a moment.',
 };
 
-const PAY_ENDED_COPY = 'Payment details are hidden because your session ended. Ask the organizer for a new invite, or sign in if you saved this meal to your account.';
 const PAY_STALE_MS = 10000;
 
+function payRejoinText() {
+  return `${state.isOrganizer ? 'Use your organizer recovery link' : 'Ask the organizer for a new invite'}, or sign in if you saved this meal to your account.`;
+}
+
+function payEndedText() {
+  return `Payment details are hidden because your session ended. ${payRejoinText()}`;
+}
+
 function payErrorText(err) {
+  if (err?.code === 'invalid_session') return `Your session ended. ${payRejoinText()}`;
   return PAY_ERROR_COPY[err?.code] || "That didn't work. Check your connection and try again.";
 }
 
@@ -5846,7 +5853,7 @@ function renderPayStale() {
 // What the payer sees next to the amount.
 function renderPayTo(snap, receiverId, receiverName) {
   if (state.payNotice === 'ended') {
-    return `<p class="pay-to pay-to-empty">${PAY_ENDED_COPY}</p>`;
+    return `<p class="pay-to pay-to-empty">${payEndedText()}</p>`;
   }
   const details = payDetailsFor(snap, receiverId);
   if (!details) {
@@ -6064,7 +6071,7 @@ function hidePayDetails() {
   document.querySelectorAll('.pay-to').forEach(el => {
     const note = document.createElement('p');
     note.className = 'pay-to pay-to-empty';
-    note.textContent = PAY_ENDED_COPY;
+    note.textContent = payEndedText();
     el.replaceWith(note);
   });
 }

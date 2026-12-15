@@ -537,6 +537,7 @@ async function main() {
     await bob.wait("state.currentUserId === 'alice' && !document.getElementById('pay-form') && !state.payForm");
     assert(await bob.ev("state.snapshot.payment_details.every((d) => d.account !== 'bobs-number')"), 'the number must not land on another seat');
     await alice.wait("document.querySelector('.pay-to-empty')?.textContent.includes('session ended')");
+    assert((await alice.text('.pay-to-empty')).includes('organizer recovery link'), 'an organizer is pointed to the recovery link');
     assert(await alice.ev("!document.querySelector('.pay-to-account') && !document.getElementById('my-payment-details')"), 'details are hidden after the session ends');
     assert(await alice.ev("!document.querySelector('#pay-qr-dialog[open]') && !state.pollTimer"), 'an ended session closes the viewer');
     // A session that works again brings back live updates, and the notice does not follow them.
