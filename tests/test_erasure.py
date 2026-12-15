@@ -78,7 +78,7 @@ class ErasureCase(AccountTestCase):
         refused = do(carol, ReportTransfer, 'D2', 'O', 600, f'{tag}carolnote')
         do(org, DeclineTransfer, refused.report_id, f'{tag}orgrefusal')
 
-        authority.set_payment_details(org, meal, f'{tag}orgbank', f'{tag}orgaccount',
+        authority.set_payment_details(org, meal, 'O', f'{tag}orgbank', f'{tag}orgaccount',
                                       (make_minimal_png(16, 16), 'image/png'))
 
         revision = authority.snapshot(org, meal).revision
