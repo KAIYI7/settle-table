@@ -105,7 +105,7 @@ Signing in with Google again later creates a new, empty account. They can remove
   - any other computer that used to run the site: its Docker volume and its backups;
   - if you ever restored a backup, the old copies it left next to the database, named `.pre_restore_archive_…` or `….pre_restore_….bak`.
 - **Notion:** if the dry run showed an export, ask the organizer to delete that page. You can't do it for them.
-- **Their own browser** may still list the meal under recent meals. The link no longer opens.
+- **Their own browser** may still list the meal under recent meals. The link no longer opens. A browser that opened the meal may also hold a summary of that person's own part for offline use. It goes when they next open the meal online, or the first time they open the app more than 24 hours after last seeing the bill.
 
 ## 8. Keep a record and reply
 
