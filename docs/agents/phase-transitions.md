@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-16 — Alerts when the site is down or a backup fails, roadmap item 3.2 (PR #87)
+
+**Orchestrator decision: PASS / MERGED / TURNED ON.** [PR #87](https://github.com/KAIYI7/settle-table/pull/87) adds a scheduled GitHub check of the live site and the nightly backup. The owner left the choice and order of this work to the orchestrator. Risk class **MEDIUM**: operations only; the app, its data and its image are unchanged, so there was no deploy. Spec: [`.scratch/health-alerts/SPEC.md`](../../.scratch/health-alerts/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after two rounds by a reviewer who did not write the code. One major finding fixed with tests: a lasting Cloudflare block would have sent an email for every run and hidden real outages. The two minor points and one nit from the second round were fixed in the final commit, which the reviewer did not see again |
+| Local regression | PASS: 956 Python tests on the final head `a0887b9`. Breaking each of seven checker rules in turn made the tests fail |
+| Hosted CI | PASS on the exact head `a0887b9` ([run 49730262358](https://github.com/KAIYI7/settle-table/actions/runs/49730262358)) |
+| Merge | PASS: `1ca810a`, non-fast-forward, parents `77b4f92` and `a0887b9`; its tree equals the reviewed head |
+| Live check | PASS, started by hand: GitHub's runner reached the site through Cloudflare, read the backup report, and opened and closed test issue 88, assigned to the owner |
+| Backup reports | Turned on by adding `report_repo` to the host's settings. The first value is the real result of the 04:00 run on 16 December, copied by hand through the same `gh` sign-in |
+| Not yet proven | The email reaching the owner, a run started by the schedule, and a report sent by the scheduled backup itself |
+
 ## 2026-12-16 — Payment details and QR code on the settle-up screen, roadmap item 4.1 (PR #86)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #86](https://github.com/KAIYI7/settle-table/pull/86) was merged, then deployed, after the owner approved each step. Risk class **HIGH**: new personal data, authorization and persistence. Spec: [`.scratch/payment-details/SPEC.md`](../../.scratch/payment-details/SPEC.md).
