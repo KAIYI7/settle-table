@@ -11,8 +11,8 @@
 | Hosted CI | PASS on the exact head `db05c79` ([run 49598357618](https://github.com/KAIYI7/settle-table/actions/runs/49598357618)): `tests`, `docker-smoke` and `offsite-backup-windows` |
 | Merge | PASS: `c4f145c`, non-fast-forward, parents `2b22899` and `db05c79`; its tree equals the reviewed head |
 | Deploy | PASS: image `11b85963eb2c` built from `c1b7dd5`; upgrade rehearsed on a copy of the 13 December backup; backup taken with the app stopped; container healthy about 9 seconds after the stop began; every existing table and all 5 photos identical to the backup; integrity check ok; the public site serves the new `app.js` and privacy page; signed-out saves and image reads get 401. Rollback: image `settletable:pre-paydetails-20261216` (`9fa7b0983ef9`) and backup `C:/Users/user/SettleTableBackups/pre-paydetails-20261216` |
-| Owner check on production | PASS (2026-12-16): the owner uploaded a real Malaysia National QR code (Touch 'n Go eWallet), opened it in the viewer, scanned it, and reported that it works |
-| Not tested | The payer's view on production, other banks' QR codes, screen readers, and a full restore with details stored |
+| Owner check on production | PASS (2026-12-16): the owner uploaded a real Malaysia National QR code (Touch 'n Go eWallet), opened it in the viewer, scanned it, and reported that it works. They then joined as the diner who owes through an invite link and saw the same code in the payer's viewer (screenshot reviewed) |
+| Not tested | Copying a number on production, other banks' QR codes, screen readers, and a full restore with details stored |
 
 ## 2026-12-13 — Site logo (PR #85)
 
