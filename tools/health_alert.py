@@ -156,8 +156,9 @@ def check(issues, url, report, *, get=fetch, sleep=time.sleep, now=None, out=pri
         except CannotTell as error:
             # Leave any outage issue as it is, and say once that nobody is watching.
             return f'{error}; {sync(issues, BLOCKED_TITLE, str(error), BLOCKED_HELP, now)}'
+        done = sync(issues, SITE_TITLE, problem, SITE_HELP, now)  # first, so nothing can hold up an outage alert
         sync(issues, BLOCKED_TITLE, None, BLOCKED_HELP, now)
-        return f'{problem or "ok"}; {sync(issues, SITE_TITLE, problem, SITE_HELP, now)}'
+        return f'{problem or "ok"}; {done}'
 
     def check_backup():
         if not report:

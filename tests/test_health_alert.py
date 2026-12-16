@@ -1,6 +1,8 @@
 """Tests for the site and backup alerts (.scratch/health-alerts/SPEC.md). Nothing leaves this machine."""
+import contextlib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 import subprocess
 import threading
@@ -183,6 +185,12 @@ class AlertTests(unittest.TestCase):
             self.assertEqual(self.run_check(github), 1)
         self.assertEqual(github.comments, [])
 
+    def test_a_blocked_alert_that_will_not_close_does_not_hide_an_outage(self):
+        github = FakeGitHub((ha.BLOCKED_TITLE, ha.BOT))
+        github.refuse_close = True
+        self.assertEqual(self.run_check(github, OSError()), 1)
+        self.assertIn(ha.SITE_TITLE, github.open_titles())
+
     def test_turning_backup_reports_off_closes_their_alert(self):
         github = FakeGitHub((ha.BACKUP_TITLE, ha.BOT))
         self.assertEqual(self.run_check(github, report=''), 0)
@@ -195,7 +203,7 @@ class AlertTests(unittest.TestCase):
                'BACKUP_REPORT': 'failed 2026-12-16T11:00:00+00:00'}
         issues = ha.Issues('me/repo', 'me', github)
         with patch.dict('os.environ', env), patch.object(ha, 'Issues', return_value=issues) as made, \
-                patch.object(ha, 'site_problem', return_value='down') as site, patch('builtins.print'):
+                patch.object(ha, 'site_problem', return_value='down') as site, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ha.main(['check']), 0)
             self.assertEqual(github.open_titles(), [ha.SITE_TITLE, ha.BACKUP_TITLE])
             self.assertEqual((made.call_args.args, site.call_args.args[0]), (('me/repo', 'me'), 'u'))

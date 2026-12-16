@@ -348,7 +348,7 @@ It prints the last good backup and `OK`, or `FAILING` with the reason and exit c
   ```powershell
   gh variable list --repo KAIYI7/settle-table
   ```
-- To stop watching backups, run setup with `--report-repo ""`, then remove the last report, or it becomes a false alert after 36 hours:
+- To stop watching backups, run `setup --report-repo=` with nothing after the `=`, then remove the last report, or it becomes a false alert after 36 hours:
   ```powershell
   gh variable delete SETTLETABLE_BACKUP_REPORT --repo KAIYI7/settle-table
   ```
