@@ -363,7 +363,7 @@ It prints the last good backup and `OK`, or `FAILING` with the reason and exit c
   ```powershell
   gh workflow enable health-alerts.yml
   ```
-- GitHub can start a check late, sometimes by more than 30 minutes. It may also skip some. It turns the schedule off after 60 days without activity in the repository, possibly without telling you; the `enable` command above turns it on again.
+- GitHub can start a check late, sometimes by more than 30 minutes. It may also skip some. It turns the schedule off after 60 days without activity in the repository, possibly without telling you; the `enable` command above turns it on again. To see when it last ran by itself, use `gh run list --workflow health-alerts.yml --event schedule --limit 5`. If it has stopped although it is enabled, commit a change to the `cron` line.
 - The repository is public, so the issues are too. They say only what is down and since when.
 - `the result could not be reported` in `backup.log` means the backup is fine but GitHub was not told. If that continues, sign in again with `gh auth login`, or you get a false alert after 36 hours.
 
