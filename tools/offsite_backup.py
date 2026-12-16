@@ -422,7 +422,7 @@ def find_gh():
 def report_result(config, ok):
     """Tell GitHub how the run went. The repository is public: send only the result and the time.
 
-    Never raises. If this does not get through, the workflow alerts once the last report is too old."""
+    A failure here is only logged. If this does not get through, the workflow alerts once the last report is too old."""
     if not config.report_repo:
         return
     try:
@@ -450,8 +450,10 @@ def run_backup(config, state_dir, *, passphrase=None, snapshot=docker_snapshot):
             clear_plaintext(state_dir)
         except BaseException as error:
             state['last_run'].update(finished=_now().isoformat(), ok=False, error=str(error) or type(error).__name__)
-            write_json(state_dir / 'state.json', state)
-            report_result(config, False)
+            try:
+                write_json(state_dir / 'state.json', state)
+            finally:  # a full disk must not silence the alert too
+                report_result(config, False)
             raise
         state['last_run'].update(finished=_now().isoformat(), ok=True, archive=entry['name'])
         write_json(state_dir / 'state.json', state)

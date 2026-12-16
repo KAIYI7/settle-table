@@ -25,11 +25,16 @@ RUNBOOK = 'docs/runbooks/windows_host_operations.md'
 
 SITE_TITLE = 'Alert: SettleTable is not answering'
 BACKUP_TITLE = 'Alert: the nightly SettleTable backup needs attention'
+BLOCKED_TITLE = 'Alert: SettleTable cannot be checked'
 TEST_TITLE = 'Test: SettleTable alerts work'
 SITE_HELP = ('Check that the laptop is on, awake and online, and that Docker Desktop is running. '
              f'Then see `{RUNBOOK}`.')
 BACKUP_HELP = ('On the laptop, in the main checkout, run `py -3.14 tools\\offsite_backup.py status`. '
                f'It prints the reason. Fixes are in `{RUNBOOK}`, section 6.1.6.')
+
+
+BLOCKED_HELP = ('The site may be fine, but outages are not noticed while this lasts. Open the site yourself, then look for '
+                'blocked requests to `/healthz` in the Cloudflare dashboard, under Security.')
 
 
 class CannotTell(RuntimeError):
@@ -51,6 +56,7 @@ def site_problem(url, get=fetch, sleep=time.sleep):
     """None when the site is healthy, else a short public description."""
     problem = None
     for attempt in range(ATTEMPTS):
+        blocked = False
         if attempt:
             sleep(WAIT_SECONDS)
         try:
@@ -58,8 +64,10 @@ def site_problem(url, get=fetch, sleep=time.sleep):
         except Exception as error:  # DNS, TLS, timeout, connection reset or a cut-off answer
             problem = f'no answer ({type(error).__name__})'
             continue
-        if headers.get('cf-mitigated'):
-            raise CannotTell('Cloudflare challenged the checker instead of passing the request on')
+        # Cloudflare answered for itself: a challenge, a block or a rate limit. The app sends none of these here.
+        if headers.get('cf-mitigated') or status in (403, 429):
+            blocked = True
+            continue
         if status != 200:
             problem = f'HTTP {status}'
             continue
@@ -70,6 +78,8 @@ def site_problem(url, get=fetch, sleep=time.sleep):
         if healthy:
             return None
         problem = 'an unexpected answer'
+    if blocked:
+        raise CannotTell('Cloudflare stopped the checker before it reached the site')
     return problem
 
 
@@ -116,11 +126,12 @@ class Issues:
         return self._api('POST', 'issues', {'title': title, 'body': body, 'assignees': [self.owner]})['number']
 
     def close(self, number, comment):
-        self._api('POST', f'issues/{number}/comments', {'body': comment})
+        # Close first: if that keeps failing, the owner must not get a new comment every run.
         self._api('PATCH', f'issues/{number}', {'state': 'closed', 'state_reason': 'completed'})
+        self._api('POST', f'issues/{number}/comments', {'body': comment})
 
 
-def sync(issues, title, problem, help_text, now):
+def sync(issues, title, problem, help_text, now, closing='Working again'):
     """Open one issue for a new problem, or close it once the problem is gone."""
     numbers = issues.find(title)
     stamp = f'{now:%Y-%m-%d %H:%M} UTC'
@@ -131,24 +142,34 @@ def sync(issues, title, problem, help_text, now):
     if problem:
         return f'issue {numbers[0]} is already open'
     for number in numbers:
-        issues.close(number, f'Working again at {stamp}.')
+        issues.close(number, f'{closing} at {stamp}.')
     return f'closed {len(numbers)} issue(s)' if numbers else 'nothing to do'
 
 
 def check(issues, url, report, *, get=fetch, sleep=time.sleep, now=None, out=print):
-    """Returns the exit code: 1 when a check or an alert could not be done."""
+    """Returns the exit code: 1 when GitHub would not let an alert be read, opened or closed."""
     now = now or datetime.now(timezone.utc)
-    checks = [('site', SITE_TITLE, lambda: site_problem(url, get, sleep), SITE_HELP)]
-    if report:
-        checks.append(('backup', BACKUP_TITLE, lambda: backup_problem(report, now), BACKUP_HELP))
-    else:
-        out('backup: not reported yet, so not checked')
+
+    def check_site():
+        try:
+            problem = site_problem(url, get, sleep)
+        except CannotTell as error:
+            # Leave any outage issue as it is, and say once that nobody is watching.
+            return f'{error}; {sync(issues, BLOCKED_TITLE, str(error), BLOCKED_HELP, now)}'
+        sync(issues, BLOCKED_TITLE, None, BLOCKED_HELP, now)
+        return f'{problem or "ok"}; {sync(issues, SITE_TITLE, problem, SITE_HELP, now)}'
+
+    def check_backup():
+        if not report:
+            return f'not reported, so not checked; {sync(issues, BACKUP_TITLE, None, BACKUP_HELP, now, "No longer checked")}'
+        problem = backup_problem(report, now)
+        return f'{problem or "ok"}; {sync(issues, BACKUP_TITLE, problem, BACKUP_HELP, now)}'
+
     failed = False
-    for name, title, look, help_text in checks:
+    for name, look in (('site', check_site), ('backup', check_backup)):
         # One check that cannot be done must not hide the other.
         try:
-            problem = look()
-            out(f'{name}: {problem or "ok"}; {sync(issues, title, problem, help_text, now)}')
+            out(f'{name}: {look()}')
         except Exception as error:
             failed = True
             out(f'{name}: could not be checked: {error}')

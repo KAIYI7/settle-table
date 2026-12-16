@@ -21,14 +21,19 @@ backup fails. The 13 December 2026 backup failed and was only found by looking.
 - **A4 One alert per problem.** A problem opens one GitHub issue assigned to the owner, and GitHub
   emails them. While it is open nothing more is sent. On recovery the issue gets a comment and is
   closed. Only issues opened by the workflow's own bot are read or closed.
-- **A5 Cannot tell is not a problem.** If Cloudflare challenges the checker instead of passing the
-  request on, the run fails and no issue changes. GitHub emails about the failed run.
+- **A5 Cannot tell is its own alert.** If Cloudflare challenges, blocks or rate-limits the checker on
+  the last try, one "cannot be checked" issue opens and the outage issue is left as it is. If GitHub
+  itself refuses to open or close an issue, the run fails.
 - **A6 Public.** Issues, variables used in runs and logs of this repository are public. They say
   only that the site or backup has a problem, and when. Error text, paths, meal counts and archive
   names stay in `backup.log` on the laptop.
 
 ## Limits
 
-- GitHub starts scheduled runs late when busy, sometimes by more than 30 minutes.
-- GitHub turns off schedules in a public repository after 60 days without activity, with an email first.
+- GitHub starts scheduled runs late when busy, sometimes by more than 30 minutes, and may skip some.
+- GitHub turns off schedules in a public repository after 60 days without activity. Do not count on
+  being told.
+- A site that keeps going up and down sends one alert each time it goes down.
+- The workflow names this repository and skips every run if the repository is renamed.
+- Nothing alerts if reporting was never set up correctly, so setup ends with checking the variable.
 - Only `/healthz` is checked. A fault that leaves it working is not noticed.

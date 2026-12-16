@@ -5,6 +5,8 @@ import json
 import subprocess
 import threading
 import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from tools import health_alert as ha
 
@@ -20,15 +22,17 @@ class FakeGitHub:
     def __init__(self, *existing):
         self.issues = [dict(number=n, title=title, user={'login': who}, state='open')
                        for n, (title, who) in enumerate(existing, 1)]
-        self.comments, self.refuse = [], False
+        self.comments, self.refuse, self.refuse_close = [], False, False
 
     def __call__(self, command, input=None, **_):
-        if self.refuse:
+        if self.refuse or (self.refuse_close and command[3] == 'PATCH'):
             return subprocess.CompletedProcess(command, 1, '', 'HTTP 503')
         method, path = command[3], command[4].removeprefix('repos/me/repo/')
         fields = json.loads(input) if input else {}
         if method == 'GET':
-            result = [i for i in self.issues if i['state'] == 'open']
+            query = parse_qs(urlsplit(path).query)
+            result = [i for i in self.issues if query['state'][0] in ('all', i['state'])
+                      and i['user']['login'] == query['creator'][0]]
         elif path == 'issues':
             result = dict(fields, number=len(self.issues) + 1, user=BOT, state='open')
             self.issues.append(result)
@@ -71,13 +75,18 @@ class SiteTests(unittest.TestCase):
                 self.assertEqual(sum(self.waits), 90)
 
     def test_a_cloudflare_challenge_says_nothing_about_the_site(self):
-        with self.assertRaises(ha.CannotTell):
-            self.look((403, {'cf-mitigated': 'challenge'}, b''))
+        for answer in ((503, {'cf-mitigated': 'challenge'}, b''), (403, {}, b''), (429, {}, b'')):
+            with self.subTest(answer), self.assertRaises(ha.CannotTell):
+                self.look(answer)
+            self.assertIsNone(self.look(answer, GOOD))  # once is not enough
+            self.assertEqual(self.look(answer, (502, {}, b'')), 'HTTP 502')
 
     def test_fetch_reads_real_answers_and_real_silence(self):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(200 if self.path == '/good' else 503)
+                if self.path == '/challenge':
+                    self.send_header('cf-mitigated', 'challenge')
                 self.end_headers()
                 self.wfile.write(GOOD[2])
 
@@ -89,6 +98,8 @@ class SiteTests(unittest.TestCase):
         try:
             self.assertIsNone(ha.site_problem(f'{url}/good'))
             self.assertEqual(ha.site_problem(f'{url}/bad', sleep=lambda _: None), 'HTTP 503')
+            with self.assertRaises(ha.CannotTell):
+                ha.site_problem(f'{url}/challenge', sleep=lambda _: None)
         finally:
             server.shutdown()
             server.server_close()
@@ -98,11 +109,11 @@ class SiteTests(unittest.TestCase):
 class BackupTests(unittest.TestCase):
     def test_recent_success_is_fine(self):
         self.assertIsNone(ha.backup_problem(FRESH, NOW))
-        self.assertIsNone(ha.backup_problem(f'ok {(NOW - ha.BACKUP_MAX_AGE).isoformat()}', NOW))
+        self.assertIsNone(ha.backup_problem(f'ok {(NOW - timedelta(hours=36)).isoformat()}', NOW))
 
     def test_a_failed_or_missing_backup_is_a_problem(self):
         self.assertIn('failed', ha.backup_problem('failed 2026-12-16T11:59:00+00:00', NOW))
-        old = NOW - ha.BACKUP_MAX_AGE - timedelta(minutes=1)
+        old = NOW - timedelta(hours=36, minutes=1)
         self.assertIn('no backup has been reported since', ha.backup_problem(f'ok {old.isoformat()}', NOW))
 
     def test_a_report_that_makes_no_sense_is_a_problem_and_is_not_repeated(self):
@@ -155,11 +166,41 @@ class AlertTests(unittest.TestCase):
         self.run_check(github, OSError())
         self.assertEqual(len(github.open_titles()), 2)
 
-    def test_not_being_able_to_tell_changes_nothing_but_fails_the_run(self):
+    def test_a_blocked_checker_is_one_alert_and_leaves_the_outage_alert_alone(self):
         github = FakeGitHub((ha.SITE_TITLE, ha.BOT))
-        challenge = (403, {'cf-mitigated': 'challenge'}, b'')
-        self.assertEqual(self.run_check(github, challenge, 'failed 2026-12-16T11:00:00+00:00'), 1)
-        self.assertEqual(github.open_titles(), [ha.SITE_TITLE, ha.BACKUP_TITLE])  # backup still checked
+        for _ in range(3):
+            self.assertEqual(self.run_check(github, (403, {}, b''), 'failed 2026-12-16T11:00:00+00:00'), 0)
+        self.assertEqual(github.open_titles(), [ha.SITE_TITLE, ha.BLOCKED_TITLE, ha.BACKUP_TITLE])
+        self.run_check(github, OSError())
+        self.assertEqual(github.open_titles(), [ha.SITE_TITLE])
+        self.run_check(github)
+        self.assertEqual(github.open_titles(), [])
+
+    def test_an_issue_that_will_not_close_is_not_commented_on_every_run(self):
+        github = FakeGitHub((ha.SITE_TITLE, ha.BOT))
+        github.refuse_close = True
+        for _ in range(3):
+            self.assertEqual(self.run_check(github), 1)
+        self.assertEqual(github.comments, [])
+
+    def test_turning_backup_reports_off_closes_their_alert(self):
+        github = FakeGitHub((ha.BACKUP_TITLE, ha.BOT))
+        self.assertEqual(self.run_check(github, report=''), 0)
+        self.assertEqual(github.open_titles(), [])
+        self.assertIn('No longer checked', github.comments[0][1])
+
+    def test_the_workflow_command_passes_everything_on(self):
+        github = FakeGitHub()
+        env = {'GITHUB_REPOSITORY': 'me/repo', 'GITHUB_REPOSITORY_OWNER': 'me', 'HEALTH_URL': 'u',
+               'BACKUP_REPORT': 'failed 2026-12-16T11:00:00+00:00'}
+        issues = ha.Issues('me/repo', 'me', github)
+        with patch.dict('os.environ', env), patch.object(ha, 'Issues', return_value=issues) as made, \
+                patch.object(ha, 'site_problem', return_value='down') as site, patch('builtins.print'):
+            self.assertEqual(ha.main(['check']), 0)
+            self.assertEqual(github.open_titles(), [ha.SITE_TITLE, ha.BACKUP_TITLE])
+            self.assertEqual((made.call_args.args, site.call_args.args[0]), (('me/repo', 'me'), 'u'))
+            ha.main(['test'])
+        self.assertEqual(github.issues[-1]['title'], ha.TEST_TITLE)
 
     def test_github_refusing_fails_the_run(self):
         github = FakeGitHub()

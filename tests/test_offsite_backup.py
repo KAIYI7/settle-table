@@ -489,6 +489,23 @@ class ReportTests(BackupCase):
     def fail_snapshot(self, _config, _folder):
         raise ob.BackupError('C:/private/path is not available')
 
+    def test_an_interrupted_run_and_a_full_disk_are_still_reported_as_failed(self):
+        def interrupted(_config, _folder):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.backup(snapshot=interrupted)
+        self.assertFalse(self.state()['last_run']['ok'])
+        real, writes = ob.write_json, []
+
+        def disk_full(path, value):
+            writes.append(path)
+            if len(writes) > 1:
+                raise OSError('no space left')
+            real(path, value)
+        with patch.object(ob, 'write_json', disk_full), self.assertRaises(OSError):
+            self.backup(snapshot=self.fail_snapshot)
+        self.assertEqual([cmd[-1].split()[0] for cmd, _ in self.sent], ['failed', 'failed'])
+
     def test_a_report_that_does_not_get_through_never_fails_a_backup(self):
         for answer in (subprocess.CompletedProcess([], 1, '', 'HTTP 401'), ob.BackupError('no gh'), OSError('x')):
             self.answer = answer
