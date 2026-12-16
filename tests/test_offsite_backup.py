@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from settletable import authority as auth
-from tools import offsite_backup as ob
+from tools import health_alert, offsite_backup as ob
 from tools.backup_restore import perform_quiescent_backup
 
 PASSPHRASE = 'synthetic test phrase "$%^& 1'
@@ -140,7 +140,7 @@ class DockerSnapshotTests(unittest.TestCase):
         self.assertIn('run said no', self.run_with({'run': 1})[1])
 
 
-class OffsiteBackupTests(unittest.TestCase):
+class BackupCase(unittest.TestCase):
     """The whole path with real 7-Zip; only the Docker step is replaced by a direct call."""
 
     def setUp(self):
@@ -199,6 +199,8 @@ class OffsiteBackupTests(unittest.TestCase):
         self.assertIn(text, last['error'])
         self.assertFalse((self.state_dir / 'work').exists(), 'plaintext left behind')
 
+
+class OffsiteBackupTests(BackupCase):
     def test_restore_drill_gives_back_a_working_database_and_photo(self):
         entry = self.backup()
         self.assertEqual(self.archives(), [entry['name']])
@@ -428,6 +430,9 @@ class OffsiteBackupTests(unittest.TestCase):
             # Enter keeps the stored passphrase. A prompt left open does not block the nightly run.
             typed.side_effect = lambda _: self.assertFalse(ob.is_running(self.state_dir)) or ''
             self.assertEqual(command('setup', '--keep-daily', '3'), 0)
+            self.assertEqual(command('setup', '--report-repo', 'me/repo'), 0)
+            self.assertEqual(ob.load_config(self.state_dir).report_repo, 'me/repo')
+            self.assertEqual(command('setup', '--report-repo', ''), 0)
             self.assertEqual(command('status'), 1)
             self.assertEqual(command('run'), 0)
             self.assertEqual(command('status'), 0)
@@ -448,6 +453,62 @@ class OffsiteBackupTests(unittest.TestCase):
         self.assertIn('dated in the future', self.problems(now - timedelta(days=300))[0])
         (self.dest / entry['name']).unlink()
         self.assertIn('missing or changed', self.problems()[0])
+
+
+class ReportTests(BackupCase):
+    """What a run tells GitHub, which is public."""
+
+    def setUp(self):
+        super().setUp()
+        self.config.report_repo = 'me/repo'
+        self.sent, self.answer = [], subprocess.CompletedProcess([], 0, '', '')
+        real = ob.run_tool
+
+        def run_tool(cmd, **kwargs):
+            if 'variable' not in cmd:
+                return real(cmd, **kwargs)
+            self.sent.append((cmd, self.state()['last_run']['ok']))
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+        patcher = patch.object(ob, 'run_tool', run_tool)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_success_and_failure_are_reported_after_they_are_recorded(self):
+        self.backup()
+        self.assert_fails('not available', snapshot=self.fail_snapshot)
+        (good, good_state), (bad, bad_state) = self.sent
+        self.assertEqual((good_state, bad_state), (True, False))
+        self.assertEqual(good[1:-1], ['variable', 'set', 'SETTLETABLE_BACKUP_REPORT', '--repo', 'me/repo', '--body'])
+        now = datetime.now(timezone.utc)
+        self.assertIsNone(health_alert.backup_problem(good[-1], now))  # the two tools agree on the format
+        self.assertIn('failed', health_alert.backup_problem(bad[-1], now))
+        self.assertRegex(bad[-1], r'^failed \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$')  # no error text
+
+    def fail_snapshot(self, _config, _folder):
+        raise ob.BackupError('C:/private/path is not available')
+
+    def test_a_report_that_does_not_get_through_never_fails_a_backup(self):
+        for answer in (subprocess.CompletedProcess([], 1, '', 'HTTP 401'), ob.BackupError('no gh'), OSError('x')):
+            self.answer = answer
+            with self.assertLogs(ob.log, 'WARNING') as logged:
+                self.backup()
+            self.assertIn('could not be reported', logged.output[-1])
+            self.assertTrue(self.state()['last_run']['ok'])
+
+    def test_a_second_run_that_finds_one_running_reports_nothing(self):
+        with ob.exclusive(self.state_dir), patch.object(ob.time, 'sleep'), self.assertRaises(ob.BackupError):
+            self.backup()
+        self.assertEqual(self.sent, [])
+
+    def test_reporting_is_off_until_it_is_set(self):
+        self.config.report_repo = ob.Config(dest='x').report_repo
+        self.backup()
+        self.assertEqual(self.sent, [])
+        for bad in ('repo', 'a/b/c', '--help', 'a/b c'):
+            with self.assertRaises(ob.BackupError):
+                ob.Config(dest='x', report_repo=bad)
 
 
 class CommandLineTests(unittest.TestCase):
