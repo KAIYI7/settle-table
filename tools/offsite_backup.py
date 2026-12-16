@@ -9,6 +9,8 @@ Automates the procedure in docs/runbooks/windows_host_operations.md section 6.1.
 5. Old archives made by this tool are pruned. The newest verified one never is.
 
 Any failure exits non-zero, writes an ERROR line to backup.log and is shown by `status`.
+With --report-repo set, each run also tells GitHub whether it worked, and
+.github/workflows/health-alerts.yml alerts the owner about a failed or missing backup.
 Only the Python standard library, Docker and 7-Zip are needed.
 
   setup         choose the folder and store the passphrase (interactive, run by the owner)
@@ -45,6 +47,7 @@ CONTAINER_NAME = 'settletable_offsite_backup'
 TIMESTAMP = r'\d{8}_\d{6}Z'
 ARCHIVE_RE = re.compile(rf'settletable_backup_({TIMESTAMP})\.7z')
 MIN_PASSPHRASE = 12
+REPORT_VARIABLE = 'SETTLETABLE_BACKUP_REPORT'
 
 log = logging.getLogger('settletable.offsite_backup')
 
@@ -65,10 +68,13 @@ class Config:
     max_age_hours: int = 36
     ready_timeout: int = 900     # Docker Desktop and Google Drive start slowly after a wake or login.
     upload_timeout: int = 1800
+    report_repo: str = ''        # owner/name of the GitHub repository that raises alerts; '' is off.
 
     def __post_init__(self):
         if self.keep_daily < 1 or self.keep_weekly < 0:
             raise BackupError('keep_daily must be at least 1 and keep_weekly at least 0')
+        if self.report_repo and not re.fullmatch(r'[\w-]+/[\w.-]+', self.report_repo, re.ASCII):
+            raise BackupError('report_repo must look like owner/name')
 
 
 # --- passphrase -------------------------------------------------------------
@@ -408,6 +414,27 @@ def prune(config, state, protect):
 
 # --- commands ---------------------------------------------------------------
 
+def find_gh():
+    program_files = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'GitHub CLI' / 'gh.exe'
+    return str(program_files) if program_files.is_file() else shutil.which('gh') or 'gh'
+
+
+def report_result(config, ok):
+    """Tell GitHub how the run went. The repository is public: send only the result and the time.
+
+    A failure here is only logged. If this does not get through, the workflow alerts once the last report is too old."""
+    if not config.report_repo:
+        return
+    try:
+        result = run_tool([find_gh(), 'variable', 'set', REPORT_VARIABLE, '--repo', config.report_repo,
+                           '--body', f'{"ok" if ok else "failed"} {_now():%Y-%m-%dT%H:%M:%S+00:00}'], timeout=60)
+        if result.returncode != 0:
+            raise BackupError(_tail(result))
+        log.info('result reported to %s', config.report_repo)
+    except Exception as error:
+        log.warning('the result could not be reported to %s: %s', config.report_repo, error)
+
+
 def run_backup(config, state_dir, *, passphrase=None, snapshot=docker_snapshot):
     """Take one backup. Raises on any failure, after recording it in state.json."""
     state_dir = Path(state_dir).resolve()
@@ -423,10 +450,14 @@ def run_backup(config, state_dir, *, passphrase=None, snapshot=docker_snapshot):
             clear_plaintext(state_dir)
         except BaseException as error:
             state['last_run'].update(finished=_now().isoformat(), ok=False, error=str(error) or type(error).__name__)
-            write_json(state_dir / 'state.json', state)
+            try:
+                write_json(state_dir / 'state.json', state)
+            finally:  # a full disk must not silence the alert too
+                report_result(config, False)
             raise
         state['last_run'].update(finished=_now().isoformat(), ok=True, archive=entry['name'])
         write_json(state_dir / 'state.json', state)
+        report_result(config, True)
         return entry
 
 
@@ -575,7 +606,8 @@ def setup_command(args):
     settings = {'dest': None}
     if (args.state_dir / 'config.json').is_file():
         settings = asdict(load_config(args.state_dir))
-    given = ('dest', 'confirm_drive_upload', 'seven_zip', 'volume', 'image', 'keep_daily', 'keep_weekly')
+    given = ('dest', 'confirm_drive_upload', 'seven_zip', 'volume', 'image', 'keep_daily', 'keep_weekly',
+             'report_repo')
     settings.update({name: getattr(args, name) for name in given if getattr(args, name) is not None})
     if not settings['dest'] or 'confirm_drive_upload' not in settings:
         raise BackupError('the first setup needs --dest, and either --confirm-drive-upload (a Google Drive folder) '
@@ -655,6 +687,8 @@ def main(argv=None):
     setup.add_argument('--image', help=f'default: {Config.image}')
     setup.add_argument('--keep-daily', type=int, help=f'default: {Config.keep_daily}')
     setup.add_argument('--keep-weekly', type=int, help=f'default: {Config.keep_weekly}')
+    setup.add_argument('--report-repo', help='owner/name of the GitHub repository that alerts you about a failed '
+                       "or missing backup, through this account's gh sign-in ('' turns it off)")
     setup.set_defaults(handler=setup_command)
     commands.add_parser('run', help='take one backup now').set_defaults(handler=run_command)
     commands.add_parser('status', help='show the last result').set_defaults(handler=status_command)

@@ -50,6 +50,7 @@ These improvements protect production availability and prevent data loss on the 
   - Zero sensitive database bytes stored unencrypted outside the primary host.
 
 ### 3.2 Automated Cloudflare Tunnel Health Alerting
+- **Status**: Implemented differently, as a GitHub Actions check of the live site and the nightly backup: [`.scratch/health-alerts/SPEC.md`](../../.scratch/health-alerts/SPEC.md). It also notices a broken app behind a healthy tunnel, and needs no dashboard setup.
 - **Problem**: SettleTable is exposed via a Cloudflare Named Tunnel (`cloudflared`) on residential internet. If the Windows host reboots for system updates, enters sleep mode, or experiences a network interruption, the service becomes unreachable without notifying the operator.
 - **Proposed Solution**:
   - Configure Cloudflare Zero Trust Tunnel Health notifications (built-in Cloudflare dashboard feature) to dispatch a webhook alert to Telegram, Discord, or Email whenever tunnel connector status changes from `HEALTHY` to `DOWN`.

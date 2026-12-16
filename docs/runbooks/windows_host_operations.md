@@ -334,7 +334,38 @@ For real dining events, backups contain sensitive receipts, participant names, a
 ```powershell
 py -3.14 tools\offsite_backup.py status
 ```
-It prints the last good backup and `OK`, or `FAILING` with the reason and exit code 1. It fails if the last run failed or was cut off, if the last good backup is over 36 hours old or dated in the future, if that archive is missing from the folder, or if unencrypted working files were left behind. Task Scheduler's own view is `Get-ScheduledTaskInfo -TaskName 'SettleTable Offsite Backup'`, where `LastTaskResult` is 0 after a success. Nothing sends an alert, so this check matters. Run `restore-test` monthly.
+It prints the last good backup and `OK`, or `FAILING` with the reason and exit code 1. It fails if the last run failed or was cut off, if the last good backup is over 36 hours old or dated in the future, if that archive is missing from the folder, or if unencrypted working files were left behind. Task Scheduler's own view is `Get-ScheduledTaskInfo -TaskName 'SettleTable Offsite Backup'`, where `LastTaskResult` is 0 after a success. With alerts on (below), GitHub also emails you about a failed or missing backup, but it does not check that the archive is still in the folder. Run `restore-test` monthly.
+
+**Alerts (site down, or backup failed or missing):**
+
+`.github/workflows/health-alerts.yml` runs on GitHub about every 15 minutes. It asks the live site for `/healthz`, and reads the result that `run` reports after each backup. A problem opens an issue assigned to you, which GitHub emails you. The issue closes itself once the problem is gone, so do not close it by hand: if the problem is still there, the next check opens a new one. "Cannot be checked" means Cloudflare stopped the checker: the site may be fine, but outages go unnoticed until that is fixed.
+
+- Turn on backup reports once, in the main checkout. They use this Windows account's `gh` sign-in (check it with `gh auth status`). Setup asks for the passphrase; Enter keeps the stored one:
+  ```powershell
+  py -3.14 tools\offsite_backup.py setup --report-repo "KAIYI7/settle-table"
+  ```
+  Then take one backup with `run` and check that GitHub has its result. Without a first report, backups are not watched at all:
+  ```powershell
+  gh variable list --repo KAIYI7/settle-table
+  ```
+- To stop watching backups, run `setup --report-repo=` with nothing after the `=`, then remove the last report, or it becomes a false alert after 36 hours:
+  ```powershell
+  gh variable delete SETTLETABLE_BACKUP_REPORT --repo KAIYI7/settle-table
+  ```
+- Test that the email reaches you. This opens and closes a test issue:
+  ```powershell
+  gh workflow run health-alerts.yml -f test=true
+  ```
+- Before a planned outage of more than a minute, you can pause **all** alerts, including backups. Nothing reminds you to turn them on again:
+  ```powershell
+  gh workflow disable health-alerts.yml
+  ```
+  ```powershell
+  gh workflow enable health-alerts.yml
+  ```
+- GitHub can start a check late, sometimes by more than 30 minutes. It may also skip some. It turns the schedule off after 60 days without activity in the repository, possibly without telling you; the `enable` command above turns it on again.
+- The repository is public, so the issues are too. They say only what is down and since when.
+- `the result could not be reported` in `backup.log` means the backup is fine but GitHub was not told. If that continues, sign in again with `gh auth login`, or you get a false alert after 36 hours.
 
 Settings, the stored passphrase, the record of archives and `backup.log` are in `%USERPROFILE%\SettleTableBackups\offsite-automation`.
 
