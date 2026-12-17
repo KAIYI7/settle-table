@@ -30,7 +30,9 @@ backup fails. The 13 December 2026 backup failed and was only found by looking.
 
 ## Limits
 
-- GitHub starts scheduled runs late when busy, sometimes by more than 30 minutes, and may skip some.
+- GitHub skips most scheduled runs. Measured on 16 and 17 December 2026: 2 runs in about 20 hours, for a
+  15 minute schedule. An outage can go unnoticed for hours, so Cloudflare's Tunnel Health Alert, set by
+  the owner, is the quick alert for a laptop that is off or offline.
 - GitHub turns off schedules in a public repository after 60 days without activity. Do not count on
   being told.
 - A site that keeps going up and down sends one alert each time it goes down.

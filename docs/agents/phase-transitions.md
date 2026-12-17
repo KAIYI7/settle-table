@@ -12,7 +12,8 @@
 | Merge | PASS: `1ca810a`, non-fast-forward, parents `77b4f92` and `a0887b9`; its tree equals the reviewed head |
 | Live check | PASS, started by hand: GitHub's runner reached the site through Cloudflare, read the backup report, and opened and closed test issue 88, assigned to the owner |
 | Backup reports | Turned on by adding `report_repo` to the host's settings. The first value is the real result of the 04:00 run on 16 December, copied by hand through the same `gh` sign-in |
-| Not yet proven | The email reaching the owner, a run started by the schedule, and a report sent by the scheduled backup itself |
+| Proven later | The test email reached the owner (2026-12-16, screenshot). The 04:00 backup on 2026-12-17 reported its own success. Two scheduled runs passed |
+| Falls short | GitHub made 2 scheduled runs in about 20 hours instead of one every 15 minutes, also after [PR #89](https://github.com/KAIYI7/settle-table/pull/89) (`66a85a2`) changed the times. Good enough for backups, too slow for outages. Cloudflare's Tunnel Health Alert is recommended to the owner for those |
 
 ## 2026-12-16 — Payment details and QR code on the settle-up screen, roadmap item 4.1 (PR #86)
 
