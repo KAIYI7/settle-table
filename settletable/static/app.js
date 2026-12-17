@@ -53,6 +53,9 @@ const state = {
   payForm: null,
   payNotice: '', // '' | 'offline' | 'ended': whether payment details on screen can be trusted
   payFreshAt: 0,
+  transferForm: null, // the "I've Sent Payment" form, kept here so a poll's redraw does not empty it
+  shotEdit: null,     // a transfer screenshot the sender has chosen but not yet attached
+  shotRemoving: new Set(),
 };
 
 // The allocation sheet is rebuilt on each snapshot, so retain descriptors rather
@@ -1518,6 +1521,7 @@ function renderCredentialConflict(mealId) {
   clearAlerts();
   closePayQr();
   state.payForm = null;
+  dropTransferDrafts();
   state.mutationActive = false;
   state.allocationConflictPending = false;
   state.credentialConflict = true;
@@ -1847,6 +1851,7 @@ window.addEventListener('hashchange', () => {
   syncHeaderHeight();
   closePayQr();
   state.payForm = null;
+  dropTransferDrafts();
   route();
 });
 window.addEventListener('DOMContentLoaded', async () => {
@@ -2018,6 +2023,7 @@ async function fetchSnapshot(force = false) {
         || prevJrJson !== currJrJson
         || prevInvJson !== currInvJson
         || JSON.stringify(prevSnap?.payment_details || []) !== JSON.stringify(snap.payment_details || [])
+        || JSON.stringify(prevSnap?.transfer_screenshots || []) !== JSON.stringify(snap.transfer_screenshots || [])
         || state.payNotice === 'ended'
         || snap.account_seat !== prevSnap?.account_seat;
 
@@ -2028,6 +2034,7 @@ async function fetchSnapshot(force = false) {
         state.payForm = null;
       }
       noticePayChanges(prevSnap, snap);
+      noticeShotChanges(prevSnap, snap);
       if (force || hasChanged) {
         updateMealUI();
         if (snap.finalized && !prevFinalized) {
@@ -5935,7 +5942,8 @@ function renderMyPaymentDetails(snap, owedSen) {
 }
 
 // Redrawing on a canvas shrinks the image and drops photo metadata such as location.
-async function preparePayQr(file) {
+// Each size tries the encodings in order before the image is made smaller.
+async function redrawImage(file, { maxBytes, fit, attempts, shrink, encodings }) {
   const invalid = () => Object.assign(new Error('invalid_image'), { code: 'invalid_image' });
   if (file.size > 20 * 1024 * 1024) throw invalid();
   let bitmap;
@@ -5945,8 +5953,8 @@ async function preparePayQr(file) {
     throw invalid();
   }
   try {
-    let scale = Math.min(1, PAY_QR_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-    for (let attempt = 0; attempt < 4; attempt++, scale *= 0.75) {
+    let scale = Math.min(1, fit(bitmap.width, bitmap.height));
+    for (let attempt = 0; attempt < attempts; attempt++, scale *= shrink) {
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -5955,9 +5963,9 @@ async function preparePayQr(file) {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      for (const [type, quality] of [['image/png'], ['image/jpeg', 0.9]]) {
+      for (const [type, quality] of encodings) {
         const blob = await new Promise(resolve => canvas.toBlob(resolve, type, quality));
-        if (blob && blob.type === type && blob.size <= PAY_QR_MAX_BYTES) {
+        if (blob && blob.type === type && blob.size <= maxBytes) {
           const url = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(reader.result);
@@ -5972,6 +5980,13 @@ async function preparePayQr(file) {
   } finally {
     bitmap.close();
   }
+}
+
+function preparePayQr(file) {
+  return redrawImage(file, {
+    maxBytes: PAY_QR_MAX_BYTES, fit: (w, h) => PAY_QR_MAX_SIDE / Math.max(w, h),
+    attempts: 4, shrink: 0.75, encodings: [['image/png'], ['image/jpeg', 0.9]],
+  });
 }
 
 function closePayQr() {
@@ -6065,6 +6080,7 @@ function markStalePayDetails() {
 function hidePayDetails() {
   setPayNotice('ended');
   closePayQr();
+  hideTransferScreenshots();
   state.payForm = null;
   if (state.snapshot) state.snapshot.payment_details = [];
   document.getElementById('my-payment-details')?.remove();
@@ -6200,6 +6216,493 @@ function bindPaymentDetailsEvents(snap) {
     showAlert('Payment details saved.', 'success');
     await fetchSnapshot(true);
     document.getElementById('pay-mine-title')?.focus();
+  });
+}
+
+// --- Transfer screenshot on a reported reimbursement (SPEC transfer-screenshot) ---
+const SHOT_MAX_BYTES = 512 * 1024;
+const SHOT_HINT = 'Check your bank or e-wallet before confirming.';
+const SHOT_ERROR_COPY = {
+  invalid_image: "That file can't be used. Choose a screenshot image (PNG or JPEG), not a PDF.",
+  resource_limit: 'You have screenshots on too many waiting payments. Remove one first.',
+  invalid_report_status: 'This payment has already been answered, so the screenshot was not added.',
+  transfer_screenshot_not_found: 'This payment report is no longer yours to change.',
+  busy: 'The server is busy. Try again in a moment.',
+};
+
+function shotErrorText(err) {
+  return SHOT_ERROR_COPY[err?.code] || payErrorText(err);
+}
+
+function shotUrl(mealId, reportId) {
+  return `/api/meals/${encodeURIComponent(mealId)}/transfer-screenshots/${encodeURIComponent(reportId)}`;
+}
+
+function shotFor(snap, reportId) {
+  return (snap?.transfer_screenshots || []).find(s => s.report_id === reportId) || null;
+}
+
+function shotImageUrl(mealId, shot) {
+  return `${shotUrl(mealId, shot.report_id)}?v=${encodeURIComponent(shot.version)}`;
+}
+
+function shotDataUrl(image) {
+  return `data:${image.content_type};base64,${image.data}`;
+}
+
+function pendingReport(snap, reportId) {
+  return (snap?.pending_transfers || []).find(t => t.report_id === reportId && t.status === 'pending') || null;
+}
+
+// Bank screenshots are tall with small text: keep the original size while lower JPEG quality
+// still fits, and only then make it smaller.
+function prepareShot(file) {
+  return redrawImage(file, {
+    maxBytes: SHOT_MAX_BYTES, fit: (w, h) => Math.min(4096 / Math.max(w, h), 1440 / Math.min(w, h)),
+    attempts: 5, shrink: 0.8, encodings: [['image/png'], ['image/jpeg', 0.9], ['image/jpeg', 0.8], ['image/jpeg', 0.7]],
+  });
+}
+
+// One file input outside #app, so a redraw while the picker is open cannot detach it.
+function chooseShotFile(onFile) {
+  let input = document.getElementById('shot-file-input');
+  if (!input) {
+    input = document.createElement('input');
+    input.type = 'file';
+    input.id = 'shot-file-input';
+    input.accept = 'image/png,image/jpeg,image/webp';
+    input.hidden = true;
+    input.setAttribute('aria-label', 'Transfer screenshot');
+    document.body.appendChild(input);
+  }
+  input.value = '';
+  input.onchange = () => {
+    input.onchange = null;
+    const file = input.files?.[0];
+    if (file) onFile(file);
+  };
+  input.click();
+}
+
+// Prepare a chosen file into ``draft.image``, redrawing around it. ``focusId`` gets focus after.
+async function loadShotInto(draft, file, isCurrent, focusId) {
+  draft.busy = 'image';
+  draft.error = '';
+  if (isCurrent()) updateMealUI();
+  try {
+    draft.image = await prepareShot(file);
+  } catch (err) {
+    draft.error = shotErrorText(err);
+  }
+  draft.busy = false;
+  if (isCurrent()) {
+    updateMealUI();
+    document.getElementById(focusId)?.focus();
+  }
+}
+
+function dropTransferDrafts() {
+  closeShot();
+  state.transferForm = null;
+  state.shotEdit = null;
+}
+
+function transferFormFor(snap) {
+  const form = state.transferForm;
+  return form && form.mealId === snap.meal_id && form.seat === state.currentUserId ? form : null;
+}
+
+function renderShotField(form, receiverName) {
+  const off = form.busy ? 'disabled' : '';
+  const who = receiverName ? `<bdi>${escapeHtml(receiverName)}</bdi>` : 'the person you paid';
+  return `
+    <div class="shot-field">
+      <div class="shot-field-label">Transfer screenshot (optional)</div>
+      <p class="pay-help">It helps ${who} find your payment. Crop out your balance and anything else you don't want to share. Only ${who} and you can see it.</p>
+      ${form.image ? `<img class="shot-preview" src="${escapeHtml(shotDataUrl(form.image))}" alt="Your transfer screenshot" />
+        <p class="pay-help">Check that the time and reference number are easy to read.</p>` : ''}
+      <div class="pay-to-actions">
+        <button type="button" class="btn btn-secondary" id="xfer-shot-choose-btn" ${off}>${form.image ? 'Replace screenshot' : 'Add screenshot'}</button>
+        ${form.image ? `<button type="button" class="btn btn-secondary" id="xfer-shot-remove-btn" ${off}>Remove screenshot</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+// The "Report Sent Reimbursement" form. Everything typed lives in state.transferForm.
+function renderTransferForm(snap, creditors) {
+  const form = transferFormFor(snap);
+  const toggle = `
+    <button type="button" id="toggle-custom-diner-transfer-btn" class="btn btn-secondary btn-sm" aria-expanded="${form ? 'true' : 'false'}" style="font-size: 0.75rem; padding: 3px 10px;">
+      ➕ Report Reimbursement
+    </button>`;
+  if (!form) return `<div style="margin-top: 8px;">${toggle}</div>`;
+  const known = creditors.some(c => c.participant_id === form.receiver);
+  // Never fall back to someone the sender did not choose.
+  const options = (known ? '' : '<option value="" selected>Choose who you paid</option>') + creditors.map(c =>
+    `<option value="${escapeHtml(c.participant_id)}" ${c.participant_id === form.receiver ? 'selected' : ''}>${escapeHtml(c.name)} (receives ${formatSen(c.outstanding_net_balance_sen)})</option>`
+  ).join('');
+  const receiverName = known ? creditors.find(c => c.participant_id === form.receiver).name : '';
+  const off = form.busy ? 'disabled' : '';
+  return `
+    <div style="margin-top: 8px;">
+      ${toggle}
+      <div id="diner-report-transfer-form" class="xfer-form" style="margin-top: 8px; padding: 10px 12px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px;">
+        <div style="font-weight: 600; font-size: 0.88rem; margin-bottom: 6px; color: #fca5a5;">
+          Report Sent Reimbursement
+        </div>
+        <div style="font-size: 0.78rem; color: var(--text-dim); margin-bottom: 8px;">
+          Report a reimbursement you've transferred. The recipient will be notified to confirm they received the funds before balances update.
+        </div>
+        <div style="margin-bottom: 8px;">
+          <label for="diner-xfer-receiver-select" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Recipient (Creditor):</label>
+          <select id="diner-xfer-receiver-select" class="form-input" style="width: 100%;" ${off}>
+            ${options}
+          </select>
+        </div>
+        <div style="margin-bottom: 8px;">
+          <label for="diner-xfer-amount-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Amount (RM):</label>
+          <input type="text" id="diner-xfer-amount-input" class="form-input" placeholder="e.g. 15.00" inputmode="decimal" autocomplete="off" value="${escapeHtml(form.amount)}" style="width: 100%; font-size: 0.95rem; font-weight: 600;" ${off} />
+        </div>
+        <div style="margin-bottom: 10px;">
+          <label for="diner-xfer-note-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Reference / Note (Optional):</label>
+          <input type="text" id="diner-xfer-note-input" class="form-input" placeholder="e.g. DuitNow reference or cash handed" value="${escapeHtml(form.note)}" style="width: 100%; font-size: 0.85rem;" ${off} />
+        </div>
+        ${renderShotField(form, receiverName)}
+        <p class="pay-form-error" id="xfer-form-error" role="alert">${escapeHtml(form.error)}</p>
+        <div style="display: flex; gap: 8px; margin-top: 10px;">
+          <button type="button" id="submit-diner-transfer-btn" class="btn btn-primary btn-sm" style="flex: 1;" ${off}>
+            ${form.busy === 'image' ? 'Preparing image…' : form.busy ? 'Submitting…' : 'Submit Sent Payment Report'}
+          </button>
+          <button type="button" id="cancel-diner-transfer-form-btn" class="btn btn-secondary btn-sm" ${off}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// Under the pending list: the sender manages the image, the receiver can open it.
+function renderShotPanels(snap, pendingTransfers) {
+  const me = state.currentUserId;
+  const panels = pendingTransfers.map(t => {
+    const shot = shotFor(snap, t.report_id);
+    const id = escapeHtml(t.report_id);
+    if (t.receiver_id === me) {
+      if (!shot) return '';
+      return `
+        <div class="shot-panel" data-report="${id}">
+          <div class="shot-panel-title"><bdi>${escapeHtml(t.sender_name)}</bdi> attached a transfer screenshot for ${formatSen(t.amount_sen)}.</div>
+          <div class="pay-to-actions">
+            <button type="button" class="btn btn-secondary shot-view-btn" id="shot-view-${id}" data-report="${id}">View transfer screenshot</button>
+          </div>
+          <p class="pay-help">It is not proof of payment. ${SHOT_HINT}</p>
+        </div>`;
+    }
+    if (t.sender_id !== me) return '';
+    const edit = state.shotEdit?.mealId === snap.meal_id && state.shotEdit.seat === me && state.shotEdit.reportId === t.report_id
+      ? state.shotEdit : null;
+    const title = `<div class="shot-panel-title">Transfer screenshot for ${formatSen(t.amount_sen)} to <bdi>${escapeHtml(t.receiver_name)}</bdi></div>`;
+    if (edit) {
+      const off = edit.busy ? 'disabled' : '';
+      return `
+        <div class="shot-panel" data-report="${id}">
+          ${title}
+          ${edit.image ? `<img class="shot-preview" src="${escapeHtml(shotDataUrl(edit.image))}" alt="The screenshot you chose" />
+            <p class="pay-help">Check that the time and reference number are easy to read, and that your balance is cropped out.</p>` : ''}
+          <p class="pay-form-error" role="alert">${escapeHtml(edit.error)}</p>
+          <div class="pay-to-actions">
+            ${edit.image ? `<button type="button" class="btn btn-primary" id="shot-save-btn" data-report="${id}" ${off}>${edit.busy === 'saving' ? 'Attaching…' : 'Attach screenshot'}</button>` : ''}
+            <button type="button" class="btn btn-secondary" id="shot-choose-btn" data-report="${id}" ${off}>${edit.busy === 'image' ? 'Preparing image…' : edit.image ? 'Choose another' : 'Choose screenshot'}</button>
+            <button type="button" class="btn btn-secondary" id="shot-cancel-btn" ${off}>Cancel</button>
+          </div>
+        </div>`;
+    }
+    if (shot) {
+      return `
+        <div class="shot-panel" data-report="${id}">
+          ${title}
+          <p class="pay-help">Attached. Only you and <bdi>${escapeHtml(t.receiver_name)}</bdi> can see it. It is deleted when they answer.</p>
+          <div class="pay-to-actions">
+            <button type="button" class="btn btn-secondary shot-view-btn" id="shot-view-${id}" data-report="${id}">View</button>
+            <button type="button" class="btn btn-secondary shot-replace-btn" data-report="${id}">Replace</button>
+            <button type="button" class="btn btn-secondary shot-remove-btn" data-report="${id}">Remove</button>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="shot-panel" data-report="${id}">
+        ${title}
+        <p class="pay-help">Optional. It helps <bdi>${escapeHtml(t.receiver_name)}</bdi> find your payment.</p>
+        <div class="pay-to-actions">
+          <button type="button" class="btn btn-secondary shot-replace-btn" data-report="${id}">Add screenshot</button>
+        </div>
+      </div>`;
+  }).join('');
+  return panels ? `<div class="shot-panels">${panels}</div>` : '';
+}
+
+function closeShot() {
+  document.getElementById('shot-dialog')?.close();
+}
+
+// A dialog outside #app, so a snapshot redraw does not close it.
+function openShot(snap, report, shot, triggerId) {
+  closeShot();
+  const mine = report.sender_id === state.currentUserId;
+  const src = shotImageUrl(snap.meal_id, shot);
+  const dialog = document.createElement('dialog');
+  dialog.id = 'shot-dialog';
+  dialog.className = 'pay-qr-dialog shot-dialog';
+  dialog.dataset.meal = snap.meal_id;
+  dialog.dataset.seat = state.currentUserId;
+  dialog.dataset.report = report.report_id;
+  dialog.dataset.version = shot.version;
+  dialog.setAttribute('aria-labelledby', 'shot-title');
+  dialog.innerHTML = `
+    <h2 id="shot-title">${mine ? `Your screenshot for ${formatSen(report.amount_sen)} to <bdi>${escapeHtml(report.receiver_name)}</bdi>`
+      : `Transfer screenshot from <bdi>${escapeHtml(report.sender_name)}</bdi>, ${formatSen(report.amount_sen)}`}</h2>
+    <p class="pay-help">${mine ? `This is what ${escapeHtml(report.receiver_name)} sees.` : `It is not proof of payment. ${SHOT_HINT}`}</p>
+    <img class="shot-full" src="${escapeHtml(src)}" alt="Transfer screenshot" />
+    <p class="pay-form-error" role="alert"></p>
+    <div class="pay-to-actions">
+      <a class="btn btn-secondary" href="${escapeHtml(src)}" target="_blank" rel="noopener noreferrer">Open full size</a>
+      <button type="button" class="btn btn-primary" id="shot-close-btn">Close</button>
+    </div>
+  `;
+  dialog.querySelector('img').addEventListener('error', (e) => {
+    e.currentTarget.hidden = true;
+    dialog.querySelector('.pay-form-error').textContent = "The screenshot couldn't be loaded. It may have been removed. Close this and try again.";
+  });
+  dialog.querySelector('#shot-close-btn').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    document.getElementById(triggerId)?.focus();
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  dialog.querySelector('#shot-close-btn').focus();
+}
+
+// Never leave a replaced or withdrawn image on screen, and say why it went.
+function noticeShotChanges(prevSnap, snap) {
+  const me = snap.current_participant_id;
+  const dialog = document.getElementById('shot-dialog');
+  if (dialog) {
+    const same = dialog.dataset.meal === snap.meal_id && dialog.dataset.seat === me;
+    const now = same ? shotFor(snap, dialog.dataset.report) : null;
+    if (now?.version !== dialog.dataset.version) {
+      dialog.close();
+      const report = same ? pendingReport(snap, dialog.dataset.report) : null;
+      if (report && report.receiver_id === me) {
+        showAlert(`${report.sender_name} ${now ? 'changed' : 'removed'} the transfer screenshot.`, 'conflict');
+      }
+    }
+  }
+  const edit = state.shotEdit;
+  if (edit && (edit.mealId !== snap.meal_id || edit.seat !== me || !pendingReport(snap, edit.reportId))) state.shotEdit = null;
+  if (prevSnap?.meal_id !== snap.meal_id || prevSnap.current_participant_id !== me) return;
+  for (const before of prevSnap.transfer_screenshots || []) {
+    const report = pendingReport(snap, before.report_id);
+    if (!report || report.sender_id !== me || shotFor(snap, before.report_id)) continue;
+    if (state.shotRemoving.delete(before.report_id)) continue;
+    // Usually because someone new holds one of the two seats; or another tab of yours removed it.
+    showAlert(`Your transfer screenshot for ${formatSen(report.amount_sen)} to ${report.receiver_name} is no longer attached. You can add it again.`, 'info');
+  }
+}
+
+function hideTransferScreenshots() {
+  closeShot();
+  if (state.snapshot) state.snapshot.transfer_screenshots = [];
+  document.querySelectorAll('.shot-panel').forEach(el => el.remove());
+}
+
+async function saveShot(mealId, reportId, image) {
+  return apiCall(shotUrl(mealId, reportId), 'POST', image);
+}
+
+function bindTransferScreenshotEvents(snap) {
+  const mealId = snap.meal_id;
+  const seat = state.currentUserId;
+  const redraw = () => { if (state.mealId === mealId) updateMealUI(); };
+
+  document.querySelectorAll('.shot-view-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const report = pendingReport(snap, btn.dataset.report);
+      const shot = shotFor(snap, btn.dataset.report);
+      if (report && shot) openShot(snap, report, shot, btn.id);
+    });
+  });
+  document.querySelectorAll('.shot-replace-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const edit = { mealId, seat, reportId: btn.dataset.report, image: null, error: '', busy: false };
+      chooseShotFile((file) => {
+        state.shotEdit = edit;
+        loadShotInto(edit, file, () => state.shotEdit === edit, 'shot-save-btn');
+      });
+    });
+  });
+  document.querySelectorAll('.shot-remove-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Remove this transfer screenshot?')) return;
+      btn.disabled = true;
+      state.shotRemoving.add(btn.dataset.report);
+      try {
+        await apiCall(shotUrl(mealId, btn.dataset.report), 'DELETE');
+        showAlert('Transfer screenshot removed.', 'info');
+      } catch (err) {
+        state.shotRemoving.delete(btn.dataset.report);
+        showAlert(shotErrorText(err), 'error');
+      }
+      await fetchSnapshot(true);
+    });
+  });
+
+  const edit = state.shotEdit;
+  if (edit && document.getElementById('shot-cancel-btn')) {
+    const current = () => state.shotEdit === edit;
+    document.getElementById('shot-cancel-btn').addEventListener('click', () => {
+      state.shotEdit = null;
+      redraw();
+      document.querySelector(`.shot-panel[data-report="${CSS.escape(edit.reportId)}"] button`)?.focus();
+    });
+    document.getElementById('shot-choose-btn').addEventListener('click', () => {
+      chooseShotFile((file) => loadShotInto(edit, file, current, 'shot-save-btn'));
+    });
+    document.getElementById('shot-save-btn')?.addEventListener('click', async () => {
+      if (edit.busy || !edit.image) return;
+      edit.busy = 'saving';
+      edit.error = '';
+      redraw();
+      try {
+        await saveShot(edit.mealId, edit.reportId, edit.image);
+      } catch (err) {
+        edit.busy = false;
+        edit.error = shotErrorText(err);
+        if (current()) {
+          redraw();
+          document.getElementById('shot-save-btn')?.focus();
+        }
+        return;
+      }
+      if (current()) state.shotEdit = null;
+      if (state.mealId !== mealId) return;
+      showAlert('Transfer screenshot attached.', 'success');
+      await fetchSnapshot(true);
+      document.getElementById(`shot-view-${edit.reportId}`)?.focus();
+    });
+  }
+}
+
+// "I've Sent Payment", the toggle, and the report form.
+function bindTransferFormEvents(snap) {
+  const mealId = snap.meal_id;
+  const open = (receiver, amount) => {
+    const now = transferFormFor(snap);
+    // An image chosen for one person is never carried over to another.
+    if (!now || now.receiver !== receiver) {
+      state.transferForm = { mealId, seat: state.currentUserId, receiver, amount, note: '', image: null, error: '', busy: false };
+    }
+    updateMealUI();
+    const formEl = document.getElementById('diner-report-transfer-form');
+    formEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById(receiver ? 'diner-xfer-amount-input' : 'diner-xfer-receiver-select')?.focus({ preventScroll: true });
+  };
+  document.querySelectorAll('.diner-report-sent-btn').forEach(btn => {
+    btn.addEventListener('click', () => open(btn.getAttribute('data-receiver') || '', btn.getAttribute('data-amount') || ''));
+  });
+  document.getElementById('toggle-custom-diner-transfer-btn')?.addEventListener('click', () => {
+    if (transferFormFor(snap)) {
+      state.transferForm = null;
+      updateMealUI();
+      document.getElementById('toggle-custom-diner-transfer-btn')?.focus();
+    } else {
+      open('', '');
+    }
+  });
+
+  const form = transferFormFor(snap);
+  if (!form || !document.getElementById('diner-report-transfer-form')) return;
+  const current = () => state.transferForm === form;
+  const redraw = () => { if (current()) updateMealUI(); };
+  for (const [id, key] of [['diner-xfer-amount-input', 'amount'], ['diner-xfer-note-input', 'note']]) {
+    const input = document.getElementById(id);
+    input.addEventListener('input', () => { form[key] = input.value; });
+  }
+  const select = document.getElementById('diner-xfer-receiver-select');
+  select.addEventListener('change', () => {
+    form.receiver = select.value;
+    redraw();
+    document.getElementById('diner-xfer-receiver-select')?.focus();
+  });
+  document.getElementById('cancel-diner-transfer-form-btn').addEventListener('click', () => {
+    state.transferForm = null;
+    updateMealUI();
+    document.getElementById('toggle-custom-diner-transfer-btn')?.focus();
+  });
+  document.getElementById('xfer-shot-choose-btn').addEventListener('click', () => {
+    chooseShotFile((file) => loadShotInto(form, file, current, 'xfer-shot-choose-btn'));
+  });
+  document.getElementById('xfer-shot-remove-btn')?.addEventListener('click', () => {
+    form.image = null;
+    redraw();
+    document.getElementById('xfer-shot-choose-btn')?.focus();
+  });
+  document.getElementById('submit-diner-transfer-btn').addEventListener('click', async () => {
+    if (form.busy) return;
+    const fail = (message, focusId) => {
+      form.error = message;
+      redraw();
+      document.getElementById(focusId)?.focus();
+    };
+    if (!form.receiver) return fail('Choose who you paid.', 'diner-xfer-receiver-select');
+    if (form.receiver === form.seat) return fail('You cannot send reimbursement to yourself.', 'diner-xfer-receiver-select');
+    let amountSen;
+    try {
+      amountSen = parseSen(form.amount, false);
+    } catch (err) {
+      return fail(err.message || 'Invalid transfer amount.', 'diner-xfer-amount-input');
+    }
+    if (amountSen <= 0) return fail('Transfer amount must be greater than zero.', 'diner-xfer-amount-input');
+    const note = form.note.trim();
+    const image = form.image;
+    form.busy = true;
+    form.error = '';
+    redraw();
+    let reportId;
+    try {
+      const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', {
+        kind: 'ReportTransfer',
+        command_id: `rxfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        expected_revision: state.snapshot?.meal_id === mealId ? state.snapshot.revision : snap.revision,
+        sender_id: form.seat,
+        receiver_id: form.receiver,
+        amount_sen: amountSen,
+        note: note || null,
+      });
+      reportId = res.report_id;
+    } catch (err) {
+      form.busy = false;
+      if (err.code === 'revision_conflict') fetchSnapshot(true);
+      return fail(err.code === 'revision_conflict' ? 'Something in the meal just changed. Check the amount and submit again.'
+        : `Could not report it: ${err.code || err.message}`, 'submit-diner-transfer-btn');
+    }
+    if (current()) state.transferForm = null;
+    if (image && reportId) {
+      try {
+        await saveShot(mealId, reportId, image);
+      } catch (err) {
+        // The report stands; keep the image ready to try again.
+        state.shotEdit = { mealId, seat: form.seat, reportId, image, busy: false,
+          error: `Payment reported, but the screenshot was not attached. ${shotErrorText(err)}` };
+      }
+    }
+    if (state.mealId !== mealId) return;
+    showAlert(state.shotEdit?.reportId === reportId ? 'Reimbursement reported. The screenshot still needs attaching.'
+      : 'Reimbursement reported! Recipient can now confirm receipt ✓', state.shotEdit?.reportId === reportId ? 'conflict' : 'success');
+    await fetchSnapshot(true);
   });
 }
 
@@ -6360,6 +6863,7 @@ function renderPeerSettlementCard(snap) {
               ✕ Not Received
             </button>
           </div>
+          <div class="shot-hint">${SHOT_HINT}</div>
         `;
       } else if (isSender) {
         actionHtml = `
@@ -6423,6 +6927,7 @@ function renderPeerSettlementCard(snap) {
             </tbody>
           </table>
         </div>
+        ${renderShotPanels(snap, pendingTransfers)}
       </div>
     `;
   }
@@ -6600,47 +7105,7 @@ function renderPeerSettlementCard(snap) {
           `;
         }).join('');
 
-        const creditorOptions = creditors.map(c =>
-          `<option value="${escapeHtml(c.participant_id)}">${escapeHtml(c.name)} (receives ${formatSen(c.outstanding_net_balance_sen)})</option>`
-        ).join('');
-
-        const dinerXferFormHtml = `
-          <div style="margin-top: 8px;">
-            <button type="button" id="toggle-custom-diner-transfer-btn" class="btn btn-secondary btn-sm" style="font-size: 0.75rem; padding: 3px 10px;">
-              ➕ Report Reimbursement
-            </button>
-            <div id="diner-report-transfer-form" style="display: none; margin-top: 8px; padding: 10px 12px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px;">
-              <div style="font-weight: 600; font-size: 0.88rem; margin-bottom: 6px; color: #fca5a5;">
-                Report Sent Reimbursement
-              </div>
-              <div style="font-size: 0.78rem; color: var(--text-dim); margin-bottom: 8px;">
-                Report a reimbursement you've transferred. The recipient will be notified to confirm they received the funds before balances update.
-              </div>
-              <div style="margin-bottom: 8px;">
-                <label for="diner-xfer-receiver-select" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Recipient (Creditor):</label>
-                <select id="diner-xfer-receiver-select" class="form-input" style="width: 100%;">
-                  ${creditorOptions}
-                </select>
-              </div>
-              <div style="margin-bottom: 8px;">
-                <label for="diner-xfer-amount-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Amount (RM):</label>
-                <input type="text" id="diner-xfer-amount-input" class="form-input" placeholder="e.g. 15.00" inputmode="decimal" autocomplete="off" style="width: 100%; font-size: 0.95rem; font-weight: 600;" />
-              </div>
-              <div style="margin-bottom: 10px;">
-                <label for="diner-xfer-note-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Reference / Note (Optional):</label>
-                <input type="text" id="diner-xfer-note-input" class="form-input" placeholder="e.g. DuitNow reference or cash handed" style="width: 100%; font-size: 0.85rem;" />
-              </div>
-              <div style="display: flex; gap: 8px;">
-                <button type="button" id="submit-diner-transfer-btn" class="btn btn-primary btn-sm" style="flex: 1;">
-                  Submit Sent Payment Report
-                </button>
-                <button type="button" id="cancel-diner-transfer-form-btn" class="btn btn-secondary btn-sm">
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
+        const dinerXferFormHtml = renderTransferForm(snap, creditors);
 
         dinerPersonalCardHtml = `
           <div class="card" id="diner-personal-settlement-card" style="margin-bottom: 12px; padding: 12px 14px; background: rgba(239, 68, 68, 0.07); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px;">
@@ -9088,103 +9553,8 @@ function bindEvents(snap) {
     });
   });
 
-  // Diner "I've Sent Payment" Action Buttons
-  document.querySelectorAll('.diner-report-sent-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const receiver = btn.getAttribute('data-receiver');
-      const amount = btn.getAttribute('data-amount');
-
-      const rSelect = document.getElementById('diner-xfer-receiver-select');
-      const aInput = document.getElementById('diner-xfer-amount-input');
-      const form = document.getElementById('diner-report-transfer-form');
-
-      if (rSelect && receiver) rSelect.value = receiver;
-      if (aInput && amount) aInput.value = amount;
-      if (form) {
-        form.style.display = 'block';
-        form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    });
-  });
-
-  // Toggle Custom Diner Reimbursement Form
-  const toggleCustomXferBtn = document.getElementById('toggle-custom-diner-transfer-btn');
-  const dinerXferForm = document.getElementById('diner-report-transfer-form');
-  if (toggleCustomXferBtn && dinerXferForm) {
-    toggleCustomXferBtn.addEventListener('click', () => {
-      const isHidden = dinerXferForm.style.display === 'none';
-      dinerXferForm.style.display = isHidden ? 'block' : 'none';
-    });
-  }
-
-  const cancelDinerXferFormBtn = document.getElementById('cancel-diner-transfer-form-btn');
-  if (cancelDinerXferFormBtn && dinerXferForm) {
-    cancelDinerXferFormBtn.addEventListener('click', () => {
-      dinerXferForm.style.display = 'none';
-    });
-  }
-
-  // Submit Diner Sent Reimbursement Report
-  const submitDinerTransferBtn = document.getElementById('submit-diner-transfer-btn');
-  if (submitDinerTransferBtn && snap.settlement) {
-    submitDinerTransferBtn.addEventListener('click', async () => {
-      const rSelect = document.getElementById('diner-xfer-receiver-select');
-      const aInput = document.getElementById('diner-xfer-amount-input');
-      const nInput = document.getElementById('diner-xfer-note-input');
-      const currentUserId = state.currentUserId || snap.current_participant_id;
-      if (!rSelect || !aInput || !currentUserId) return;
-
-      const receiverId = rSelect.value;
-      if (!receiverId) {
-        showAlert('Please select a recipient.', 'error');
-        return;
-      }
-      if (receiverId === currentUserId) {
-        showAlert('You cannot send reimbursement to yourself.', 'error');
-        return;
-      }
-
-      let amountSen;
-      try {
-        amountSen = parseSen(aInput.value, false);
-      } catch (err) {
-        showAlert(err.message || 'Invalid transfer amount.', 'error');
-        return;
-      }
-      if (amountSen <= 0) {
-        showAlert('Transfer amount must be greater than zero.', 'error');
-        return;
-      }
-
-      submitDinerTransferBtn.disabled = true;
-      submitDinerTransferBtn.textContent = 'Submitting...';
-      try {
-        const cmdId = `rxfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const payload = {
-          kind: 'ReportTransfer',
-          command_id: cmdId,
-          expected_revision: snap.revision,
-          sender_id: currentUserId,
-          receiver_id: receiverId,
-          amount_sen: amountSen,
-          note: nInput && nInput.value.trim() ? nInput.value.trim() : null,
-        };
-        const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
-        if (res && res.ok) {
-          showAlert(`Reimbursement reported! Recipient can now confirm receipt ✓`, 'success');
-          await fetchSnapshot(true);
-        } else {
-          showAlert(`Failed: ${res?.error || 'Could not report reimbursement'}`, 'error');
-          submitDinerTransferBtn.disabled = false;
-          submitDinerTransferBtn.textContent = 'Submit Sent Payment Report';
-        }
-      } catch (err) {
-        showAlert(`Error: ${err.message || 'Reimbursement report failed'}`, 'error');
-        submitDinerTransferBtn.disabled = false;
-        submitDinerTransferBtn.textContent = 'Submit Sent Payment Report';
-      }
-    });
-  }
+  bindTransferFormEvents(snap);
+  bindTransferScreenshotEvents(snap);
 
   // Confirm Pending Transfer (Recipient Creditor)
   document.querySelectorAll('.confirm-pending-transfer-btn').forEach(btn => {
@@ -9193,7 +9563,7 @@ function bindEvents(snap) {
       const sender = btn.getAttribute('data-sender');
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
-      if (!confirm(`Confirm you received ${amount} from ${sender}? This will record the reimbursement on the official ledger.`)) return;
+      if (!confirm(`Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`)) return;
 
       btn.disabled = true;
       try {

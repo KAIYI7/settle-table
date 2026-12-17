@@ -85,6 +85,9 @@ These features dramatically reduce friction during the actual dining and payment
   - Stored strictly per-meal or per-session; no cross-meal tracking without explicit user consent.
   - Input sanitized to prevent XSS.
 
+### 4.1a Transfer screenshot on "I've Sent Payment"
+- **Status**: Built on 2026-12-17 at the owner's request. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md). The person who reports a payment can attach one image, which only they and the person paid can see, until the payment is answered.
+
 ### 4.2 Progressive Web App (PWA) & Offline Receipt Shell
 - **Problem**: Restaurant dining rooms and basements frequently suffer from spotty mobile reception. If a diner refreshes the browser while signal is lost, the page fails to load.
 - **Proposed Solution**:

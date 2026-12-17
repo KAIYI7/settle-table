@@ -271,8 +271,8 @@ def delete_account(db, account_id, keep_meals, confirm, out):
                   f'{"" if linked else " (seat no longer linked)"}\n')
     _print_rows('Rows that belong to the account', plan.rows, out)
     if plan.seats:
-        out.write("\nThese meals keep this person's name and any payment details they added, and a meal they "
-                  'organize may be left with nobody who can open it. Handle each one first with delete-meal or remove-diner.\n')
+        out.write("\nThese meals keep this person's name and any payment details or transfer screenshots they "
+                  'added, and a meal they organize may be left with nobody who can open it. Handle each one first with delete-meal or remove-diner.\n')
         if confirm is not None and not keep_meals:
             raise AdminError('this person is still in the meals above. Handle those first, then add --keep-meals for '
                              'any that stay')
@@ -293,6 +293,7 @@ def remove_diner(db, meal_id, diner_id, confirm, out):
     out.write(f'Notes and reasons they typed, cleared: {plan.typed_texts}\n')
     out.write(f'Stored requests with that text, cleared: {plan.stored_commands}\n')
     out.write(f'Their payment details and QR code, deleted: {"yes" if plan.payment_details else "none stored"}\n')
+    out.write(f'Transfer screenshots they sent or were sent, deleted: {plan.transfer_screenshots or "none stored"}\n')
     out.write('Kept: their share of the bill and the recorded payments.\n')
     out.write('Check yourself: their name can also be in the meal ID, the receipt photo, item and charge names, '
               'and notes typed by other people.\n')

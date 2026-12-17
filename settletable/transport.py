@@ -109,6 +109,7 @@ STATUS_MAP = {
     'meal_not_found': 404,
     'photo_not_found': 404,
     'payment_details_not_found': 404,
+    'transfer_screenshot_not_found': 404,
     'report_not_found': 404,
     # 409 Conflict
     'ambiguous_participant_name': 409,
@@ -194,7 +195,8 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
     r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-simulation|checkout-demo|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
-    r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?)')
+    r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?'
+    r'|transfer-screenshots/[^/]+)')
 _CLEAR_GUEST_COOKIE = ('settletable_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0; '
                        'Expires=Thu, 01 Jan 1970 00:00:00 GMT')
 _ASSOCIATE_ROUTE = re.compile(r'/api/meals/([A-Za-z0-9_-]+)/associate-account')
@@ -1466,15 +1468,25 @@ class SettleTableApp:
         if m_pay_qr and method == 'GET':
             if not active_cred:
                 raise TransportError('invalid_session', 401)
-            image, content_type = authority.get_payment_qr(active_cred, m_pay_qr.group(1), m_pay_qr.group(2))
-            ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}[content_type]
-            return 200, [
-                ('Content-Type', content_type),
-                ('Content-Length', str(len(image))),
-                ('Content-Disposition', f'inline; filename="payment-qr.{ext}"'),
-                ('X-Content-Type-Options', 'nosniff'),
-                ('Cache-Control', 'private, no-cache, no-store, must-revalidate'),
-            ], image
+            return self._private_image(
+                'payment-qr', *authority.get_payment_qr(active_cred, m_pay_qr.group(1), m_pay_qr.group(2)))
+
+        # An image the sender attached to a reported reimbursement (SPEC transfer-screenshot)
+        m_shot = re.fullmatch(
+            r'/api/meals/([A-Za-z0-9_-]+)/transfer-screenshots/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})', path)
+        if m_shot and method in ('GET', 'POST', 'DELETE'):
+            if not active_cred:
+                raise TransportError('invalid_session', 401)
+            if method == 'GET':
+                return self._private_image(
+                    'transfer-screenshot', *authority.get_transfer_screenshot(active_cred, *m_shot.groups()))
+            if method == 'DELETE':
+                authority.delete_transfer_screenshot(active_cred, *m_shot.groups())
+                return 200, self._default_headers(), serialize_json({'ok': True})
+            # Refuse a dead session before decoding an image for it.
+            authority.authenticate(active_cred, m_shot.group(1))
+            saved = authority.set_transfer_screenshot(active_cred, *m_shot.groups(), self._json_image(body_data))
+            return 200, self._default_headers(), serialize_json({'ok': True, 'transfer_screenshot': saved})
 
         # Check Notion Export Status GET /api/meals/{meal_id}/export/notion
         m_notion_get = re.fullmatch(r'/api/meals/([A-Za-z0-9_-]+)/export/notion', path)
@@ -2136,6 +2148,22 @@ class SettleTableApp:
         """The ``qr`` field as ``Authority.set_payment_details`` takes it."""
         if value is None or value == 'keep':
             return value
+        return SettleTableApp._json_image(value)
+
+    @staticmethod
+    def _private_image(name, image, content_type):
+        ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}[content_type]
+        return 200, [
+            ('Content-Type', content_type),
+            ('Content-Length', str(len(image))),
+            ('Content-Disposition', f'inline; filename="{name}.{ext}"'),
+            ('X-Content-Type-Options', 'nosniff'),
+            ('Cache-Control', 'private, no-cache, no-store, must-revalidate'),
+        ], image
+
+    @staticmethod
+    def _json_image(value):
+        """``{"content_type", "data"}`` with base64 data as checked ``(bytes, content type)``."""
         if not isinstance(value, dict) or set(value) != {'content_type', 'data'} \
                 or not all(isinstance(v, str) for v in value.values()):
             raise TransportError('invalid_input', 400)

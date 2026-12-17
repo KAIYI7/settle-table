@@ -44,6 +44,9 @@ _PHOTO_TMP_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}_[0-9a-f]{16}_[0-9a
 _PHOTO_TMP_MAX_AGE_SECONDS = 3600
 # In base64 this fits the 1 MiB JSON request limit.
 PAYMENT_QR_MAX_BYTES = 524_288
+TRANSFER_SCREENSHOT_MAX_BYTES = 524_288
+# Per sender and meal, so many tiny reports cannot fill the disk.
+TRANSFER_SCREENSHOTS_PER_SENDER = 10
 
 
 def _photo_file_prefix(meal_id):
@@ -466,6 +469,14 @@ class PaymentDetailsRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class TransferScreenshotRecord:
+    """An image on a pending report (SPEC transfer-screenshot). The image is read separately."""
+    report_id: str
+    version: str
+    updated_at: float
+
+
+@dataclass(frozen=True, slots=True)
 class DraftSnapshot:
     meal_id: str
     revision: int
@@ -495,6 +506,7 @@ class DraftSnapshot:
     pending_contributions: tuple[PendingContributionRecord, ...] = ()
     pending_transfers: tuple[PendingTransferRecord, ...] = ()
     payment_details: tuple[PaymentDetailsRecord, ...] = ()
+    transfer_screenshots: tuple[TransferScreenshotRecord, ...] = ()
 
 
 def _require(condition, code='invalid_input'):
@@ -511,6 +523,12 @@ def _text(value, maximum):
     _require(type(value) is str and 1 <= len(value) <= maximum)
     _require(not any(unicodedata.category(c) in ('Cc', 'Cs') for c in value))
     _require(any(not c.isspace() and unicodedata.category(c) != 'Cf' for c in value))
+
+
+def _image(value, max_bytes):
+    _require(type(value) is tuple and len(value) == 2, 'invalid_image')
+    _require(type(value[0]) is bytes and 1 <= len(value[0]) <= max_bytes, 'invalid_image')
+    _require(value[1] in ('image/png', 'image/jpeg', 'image/webp'), 'invalid_image')
 
 
 def _plain_line(value, maximum):
@@ -1035,6 +1053,9 @@ class Authority:
             self._db.execute('PRAGMA foreign_keys=ON')
             self._db.execute('PRAGMA journal_mode=WAL')
             self._db.execute('PRAGMA busy_timeout=1000')
+            # Overwrite the freed pages of deleted personal data, also when a trigger deletes it.
+            # A copy can stay in the WAL until a later checkpoint reuses it.
+            self._db.execute('PRAGMA secure_delete=ON')
             self._db.executescript('''
                 CREATE TABLE IF NOT EXISTS meals (
                     id TEXT PRIMARY KEY, state BLOB NOT NULL);
@@ -1309,6 +1330,21 @@ class Authority:
                     CHECK(account IS NOT NULL OR qr_image IS NOT NULL),
                     CHECK((qr_image IS NULL) = (qr_type IS NULL) AND (qr_image IS NULL) = (qr_sha256 IS NULL)),
                     FOREIGN KEY(meal_id, participant_id) REFERENCES participants(meal_id, id));
+                CREATE TABLE IF NOT EXISTS transfer_screenshots (
+                    meal_id TEXT NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
+                    report_id TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    image_type TEXT NOT NULL,
+                    image_sha256 TEXT NOT NULL,
+                    image BLOB NOT NULL,
+                    PRIMARY KEY(meal_id, report_id),
+                    FOREIGN KEY(meal_id, report_id) REFERENCES pending_transfers(meal_id, report_id));
+                CREATE TRIGGER IF NOT EXISTS delete_resolved_transfer_screenshot
+                AFTER UPDATE ON pending_transfers
+                WHEN NEW.status != 'pending'
+                BEGIN
+                    DELETE FROM transfer_screenshots WHERE meal_id=NEW.meal_id AND report_id=NEW.report_id;
+                END;
                 CREATE TRIGGER IF NOT EXISTS prevent_pending_transfers_delete
                 BEFORE DELETE ON pending_transfers
                 BEGIN
@@ -1641,6 +1677,7 @@ class Authority:
             pending_contributions = ()
             pending_transfers = ()
             payment_details = ()
+            transfer_screenshots = ()
             if state['calculation'] is not None:
                 part_names = {p[0]: p[1] for p in people}
                 active_set = {p[0] for p in people if p[3]}
@@ -1771,6 +1808,7 @@ class Authority:
                     unfunded_sen=funding.unfunded_sen,
                 )
                 payment_details = self._readable_payment_details(meal_id, auth_user, settlement)
+                transfer_screenshots = self._readable_transfer_screenshots(meal_id, auth_user)
             result = DraftSnapshot(meal_id, state['revision'], state['financial_revision'],
                                    _receipt_digest(state['receipt']), _decode_receipt(state['receipt']),
                                    tuple(ItemState(i, revision) for i, revision in sorted(state['item_revisions'].items())),
@@ -1793,7 +1831,8 @@ class Authority:
                                    notion_public_url,
                                    pending_contributions,
                                    pending_transfers,
-                                   payment_details)
+                                   payment_details,
+                                   transfer_screenshots)
             self._db.execute('COMMIT')
             return result
         except AuthorityError:
@@ -2032,7 +2071,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, organizer_id, 'seat_rekeyed')
-            self._delete_payment_details(meal_id, organizer_id)
+            self._forget_seat_holder(meal_id, organizer_id)
 
             # Bump meal revision
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
@@ -2199,7 +2238,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
-            self._delete_payment_details(meal_id, participant_id)
+            self._forget_seat_holder(meal_id, participant_id)
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
             _revision(state['revision'])
@@ -2507,7 +2546,7 @@ class Authority:
             # SPEC I6: re-keying a seat evicts any account bound to it; the rightful
             # holder re-binds with the fresh guest session.
             self._revoke_account_membership(meal_id, participant_id, 'seat_rekeyed')
-            self._delete_payment_details(meal_id, participant_id)
+            self._forget_seat_holder(meal_id, participant_id)
 
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             state['revision'] += 1
@@ -2782,7 +2821,7 @@ class Authority:
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
             mem_up = self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
-            self._delete_payment_details(meal_id, data['participant_id'])
+            self._forget_seat_holder(meal_id, data['participant_id'])
             _require(sess_up + inv_up + mem_up > 0, 'already_revoked')
         elif data['kind'] == 'RevokeMembership':
             part_up = self._db.execute('UPDATE participants SET active=0 WHERE meal_id=? AND id=? AND active=1',
@@ -2794,7 +2833,7 @@ class Authority:
             self._db.execute('''UPDATE join_requests SET status='rejected' WHERE meal_id=? AND participant_id=? AND status IN ('pending', 'approved')''',
                              (meal_id, data['participant_id']))
             self._revoke_account_membership(meal_id, data['participant_id'], 'seat_revoked')
-            self._delete_payment_details(meal_id, data['participant_id'])
+            self._forget_seat_holder(meal_id, data['participant_id'])
             _require(part_up == 1, 'already_revoked')
         elif data['kind'] == 'RevokeInvitation':
             inv_up = self._db.execute('UPDATE invitations SET revoked=1 WHERE meal_id=? AND participant_id=? AND revoked=0 AND consumed=0 AND expires>?',
@@ -3861,11 +3900,14 @@ class Authority:
 
     def _delete_payment_details(self, meal_id, participant_id):
         # SPEC P5: also called whenever a seat gets a new session, so the next holder cannot read
-        # these and payers are not sent to the last holder's account. secure_delete overwrites the
-        # freed pages in the main file; a copy can stay in the WAL until a later checkpoint reuses it.
-        self._db.execute('PRAGMA secure_delete=ON')
+        # these and payers are not sent to the last holder's account.
         self._db.execute('DELETE FROM payment_details WHERE meal_id=? AND participant_id=?',
                          (meal_id, participant_id))
+
+    def _forget_seat_holder(self, meal_id, participant_id):
+        """Delete what belongs to the person in a seat, not to the seat, when the holder changes."""
+        self._delete_payment_details(meal_id, participant_id)
+        self._delete_seat_screenshots(meal_id, participant_id)
 
     def set_payment_details(self, credential, meal_id, participant_id, label, account, qr):
         """Save how to pay the caller. ``qr`` is ``'keep'``, None, or ``(bytes, content_type)``.
@@ -3880,9 +3922,7 @@ class Authority:
         if account is not None:
             _pay_account(account)
         if qr is not None and qr != 'keep':
-            _require(type(qr) is tuple and len(qr) == 2, 'invalid_image')
-            _require(type(qr[0]) is bytes and 1 <= len(qr[0]) <= PAYMENT_QR_MAX_BYTES, 'invalid_image')
-            _require(qr[1] in ('image/png', 'image/jpeg', 'image/webp'), 'invalid_image')
+            _image(qr, PAYMENT_QR_MAX_BYTES)
 
         def body():
             actor, _ = self._authenticate(verifier, meal_id)
@@ -3934,6 +3974,85 @@ class Authority:
                      'payment_details_not_found')
             return self._db.execute('''SELECT qr_image, qr_type FROM payment_details
                 WHERE meal_id=? AND participant_id=?''', (meal_id, participant_id)).fetchone()
+
+        return self._run_read(body)
+
+    # ------------------------------------------------------------------
+    # Transfer screenshots (.scratch/transfer-screenshot/SPEC.md)
+    # ------------------------------------------------------------------
+    # The trigger delete_resolved_transfer_screenshot deletes an image when its report is answered.
+
+    _SCREENSHOT_READER = """FROM transfer_screenshots s
+        JOIN pending_transfers p ON p.meal_id=s.meal_id AND p.report_id=s.report_id
+        WHERE s.meal_id=? AND p.status='pending' AND ? IN (p.sender_id, p.receiver_id)"""
+
+    def _readable_transfer_screenshots(self, meal_id, reader):
+        """SPEC T3: only the two people in the transfer. Never selects the image: this runs on every poll."""
+        rows = self._db.execute(f'SELECT s.report_id, s.image_sha256, s.updated_at {self._SCREENSHOT_READER} '
+                                'ORDER BY s.report_id', (meal_id, reader)).fetchall()
+        return tuple(TransferScreenshotRecord(report_id, sha[:16], updated_at) for report_id, sha, updated_at in rows)
+
+    def _delete_seat_screenshots(self, meal_id, participant_id):
+        # SPEC T6: sent by this seat, or meant for it.
+        self._db.execute('''DELETE FROM transfer_screenshots WHERE meal_id=? AND report_id IN
+            (SELECT report_id FROM pending_transfers WHERE meal_id=? AND ? IN (sender_id, receiver_id))''',
+            (meal_id, meal_id, participant_id))
+
+    def _own_report_status(self, meal_id, report_id, sender):
+        row = self._db.execute('SELECT status FROM pending_transfers WHERE meal_id=? AND report_id=? AND sender_id=?',
+                               (meal_id, report_id, sender)).fetchone()
+        _require(row is not None, 'transfer_screenshot_not_found')
+        return row[0]
+
+    def set_transfer_screenshot(self, credential, meal_id, report_id, image):
+        """Attach ``(bytes, content_type)`` to the caller's own pending report, replacing any earlier image."""
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(report_id)
+        _image(image, TRANSFER_SCREENSHOT_MAX_BYTES)
+
+        def body():
+            actor, _ = self._authenticate(verifier, meal_id)
+            _require(self._own_report_status(meal_id, report_id, actor) == 'pending', 'invalid_report_status')
+            others = self._db.execute('''SELECT COUNT(*) FROM transfer_screenshots s
+                JOIN pending_transfers p ON p.meal_id=s.meal_id AND p.report_id=s.report_id
+                WHERE s.meal_id=? AND p.sender_id=? AND s.report_id!=?''', (meal_id, actor, report_id)).fetchone()[0]
+            _require(others < TRANSFER_SCREENSHOTS_PER_SENDER, 'resource_limit')
+            data, kind = image
+            sha, now = hashlib.sha256(data).hexdigest(), self._now()
+            self._db.execute('''INSERT INTO transfer_screenshots
+                (meal_id, report_id, updated_at, image_type, image_sha256, image) VALUES (?,?,?,?,?,?)
+                ON CONFLICT(meal_id, report_id) DO UPDATE SET updated_at=excluded.updated_at,
+                    image_type=excluded.image_type, image_sha256=excluded.image_sha256, image=excluded.image''',
+                (meal_id, report_id, now, kind, sha, data))
+            return TransferScreenshotRecord(report_id, sha[:16], now)
+
+        return self._run_write(body)
+
+    def delete_transfer_screenshot(self, credential, meal_id, report_id):
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(report_id)
+
+        def body():
+            actor, _ = self._authenticate(verifier, meal_id)
+            self._own_report_status(meal_id, report_id, actor)
+            self._db.execute('DELETE FROM transfer_screenshots WHERE meal_id=? AND report_id=?', (meal_id, report_id))
+
+        return self._run_write(body)
+
+    def get_transfer_screenshot(self, credential, meal_id, report_id):
+        """(image bytes, content type), under the same rule as the snapshot."""
+        verifier = _verifier(credential)
+        _id(meal_id)
+        _id(report_id)
+
+        def body():
+            reader, _ = self._authenticate(verifier, meal_id)
+            row = self._db.execute(f'SELECT s.image, s.image_type {self._SCREENSHOT_READER} AND s.report_id=?',
+                                   (meal_id, reader, report_id)).fetchone()
+            _require(row is not None, 'transfer_screenshot_not_found')
+            return row
 
         return self._run_read(body)
 
@@ -4044,6 +4163,8 @@ class Authority:
                 self._db.execute('''INSERT INTO account_meal_memberships
                     (account_id,meal_id,participant_id,associated_at,association_method,revoked)
                     VALUES (?,?,?,?,'admin_link',0)''', (account_id, meal_id, plan.participant_id, self._now()))
+                # Someone new can now open this seat (SPEC transfer-screenshot T6).
+                self._delete_seat_screenshots(meal_id, plan.participant_id)
                 self._audit('admin_linked_organizer', account_id, meal_id=meal_id,
                             participant_id=plan.participant_id, detail='cli')
             return plan

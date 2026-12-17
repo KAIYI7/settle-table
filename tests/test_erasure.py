@@ -77,6 +77,9 @@ class ErasureCase(AccountTestCase):
         do(org, ReverseTransfer, sent.transfer_id, f'{tag}orgreverse')
         refused = do(carol, ReportTransfer, 'D2', 'O', 600, f'{tag}carolnote')
         do(org, DeclineTransfer, refused.report_id, f'{tag}orgrefusal')
+        waiting = do(carol, ReportTransfer, 'D2', 'O', 100, None)
+        authority.set_transfer_screenshot(carol, meal, waiting.report_id,
+                                          (make_minimal_png(18, 18) + f'{tag}carolshot'.encode() * 40, 'image/png'))
 
         authority.set_payment_details(org, meal, 'O', f'{tag}orgbank', f'{tag}orgaccount',
                                       (make_minimal_png(16, 16), 'image/png'))
@@ -591,6 +594,7 @@ class RemoveDinerTests(ErasureCase):
             db.commit()
         self.assertNotIn('zqbobnote', out)
         self.assertIn('payment details and QR code, deleted: none stored', out)
+        self.assertIn('Transfer screenshots they sent or were sent, deleted: none stored', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D1')[0], 0)
         self.assertEqual(len(self.dump(GONE)['payment_details']), 1)  # the organizer's
 
@@ -619,6 +623,7 @@ class RemoveDinerTests(ErasureCase):
         self.assertIn('Notes and reasons they typed, cleared: 5', out)
         self.assertIn('Stored requests with that text, cleared: 5', out)
         self.assertIn('payment details and QR code, deleted: yes', out)
+        self.assertIn('Transfer screenshots they sent or were sent, deleted: 1', out)
         self.assertNotIn('zqorgaccount', out)
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'O')[0], 0)
         raw = self.raw_bytes()
@@ -626,6 +631,9 @@ class RemoveDinerTests(ErasureCase):
                      b'zqorgrefusal', b'zqorgbank', b'zqorgaccount'):
             self.assertNotIn(text, raw)
         self.assertEqual(self.dump(GONE)['payment_details'], [])
+        self.assertEqual(self.dump(GONE)['transfer_screenshots'], [])
+        self.assertEqual(len(self.dump(KEPT)['transfer_screenshots']), 1)
+        self.assertNotIn(b'zqcarolshot', self.raw_bytes())
         self.assertEqual(len(self.dump(KEPT)['payment_details']), 1)
         self.assertIn(b'zqbobnote', raw)
         self.assertIn(b'zqcarolnote', raw)
@@ -634,9 +642,22 @@ class RemoveDinerTests(ErasureCase):
     def test_join_request_name_goes_too(self):
         _, out, _ = self.run_cli('remove-diner', '--meal', GONE, '--diner', 'D2')
         self.assertIn('Join requests renamed: 1', out)
+        self.assertIn('Transfer screenshots they sent or were sent, deleted: 1', out)  # the one they sent
         self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
         self.assertNotIn(b'zqcarolname', self.raw_bytes())
+        self.assertNotIn(b'zqcarolshot', self.raw_bytes())
+        self.assertEqual(len(self.dump(KEPT)['transfer_screenshots']), 1)
         self.assertEqual(len(self.dump(GONE)['join_requests']), 1)
+
+    def test_a_database_from_before_screenshots_and_payment_details(self):
+        with self.db() as db:
+            db.execute('DROP TRIGGER delete_resolved_transfer_screenshot')
+            db.execute('DROP TABLE transfer_screenshots')
+            db.execute('DROP TABLE payment_details')
+            db.commit()
+        _, out, _ = self.run_cli('remove-diner', '--meal', GONE, '--diner', 'D2')
+        self.assertIn('Transfer screenshots they sent or were sent, deleted: none stored', out)
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
 
     def test_unknown_meal_or_diner(self):
         self.assertIn('diner_not_found', self.run_cli('remove-diner', '--meal', GONE, '--diner', 'D9')[2])
