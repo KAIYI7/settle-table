@@ -11,6 +11,7 @@ import fs, { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { createServer } from 'node:net';
@@ -282,10 +283,29 @@ const SECRET = '0123456789012';
 const PASSWORD = 'correct horse battery 9';
 const OFFLINE = "document.getElementById('offline-title')";
 
+// The worker itself, with a browser storage that fails. Damaging Chrome's own files is not repeatable.
+async function checkWorkerWithBrokenStorage() {
+  const source = await fs.promises.readFile(join(REPO_ROOT, 'settletable', 'static', 'sw.js'), 'utf8');
+  for (const refusesSignal of [false, true]) {
+    const handlers = {};
+    const broken = async () => { throw new Error('damaged'); };
+    const storage = refusesSignal ? { open: async () => ({ match: async () => 'stored shell' }) } : { open: broken, keys: broken };
+    vm.runInNewContext(source, {
+      self: { addEventListener: (type, fn) => { handlers[type] = fn; }, location: { origin: 'https://site.test' } },
+      caches: storage, URL, AbortController, setTimeout, clearTimeout,
+      Request: class { constructor() { throw new TypeError('not supported'); } },
+      fetch: async () => ({ status: 200, from: 'network' }),
+    });
+    let answer;
+    handlers.fetch({ request: { method: 'GET', mode: 'navigate', url: 'https://site.test/' }, respondWith: (p) => { answer = p; } });
+    assert((await answer).from === 'network', 'a healthy site must load whatever the browser storage does');
+  }
+}
+
 // Passes requests on to the app, or fails them. `log` holds what reached it, as "METHOD path".
 async function startProxy(target) {
-  const proxy = { mode: 'ok', log: [], api: null, hung: [] };
-  const server = http.createServer((req, res) => {
+  const proxy = { mode: 'ok', log: [], api: null, hung: [], tamper: null };
+  const server = http.createServer(async (req, res) => {
     const mode = (proxy.api && req.url.startsWith('/api/')) ? proxy.api : proxy.mode;
     proxy.log.push(`${req.method} ${req.url}`);
     if (mode === 'cut') { req.socket.destroy(); return; }
@@ -293,16 +313,26 @@ async function startProxy(target) {
     if (mode === 'down') { res.writeHead(530, { 'Content-Type': 'text/html' }); res.end('<h1>Error 1033</h1>'); return; }
     if (mode === 'half') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":tr'); return; }
     if (mode === 'busy') { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"busy"}'); return; }
+    if (mode === 'slow') await new Promise((r) => setTimeout(r, 6000));
     const to = new URL(target);
     const headers = { ...req.headers, host: to.host };
     if (headers.origin) headers.origin = target;
     if (headers.referer) headers.referer = `${target}/`;
     const onward = http.request({ host: to.hostname, port: to.port, method: req.method, path: req.url, headers }, (back) => {
+      // What the worker's install would see if a deploy landed in the middle of it.
+      if (proxy.tamper === 'shell' && req.url === '/' && !req.headers.cookie /* only the install leaves cookies out */) {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        back.resume();
+        res.end('<link href="/static/style.css?v=0000000000000000">');
+        return;
+      }
+      if (proxy.tamper === 'asset' && req.url.startsWith('/static/style.css')) back.headers['cache-control'] = 'no-store';
       res.writeHead(back.statusCode, back.headers);
       back.pipe(res);
     });
     onward.on('error', () => req.socket.destroy());
-    req.pipe(onward);
+    if (req.method === 'GET') onward.end(); // after a delay, piping an empty body would never end
+    else req.pipe(onward);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   proxy.origin = `http://127.0.0.1:${server.address().port}`;
@@ -336,6 +366,7 @@ async function main() {
     const saved = (b) => b.ev(`localStorage.getItem('${KEY}')`);
     const meal = `${O}/#/meal/${MEAL}`;
 
+    await checkWorkerWithBrokenStorage();
     console.log('[1/10] A finalized meal where Bob owes Alice, with payment details...');
     await alice.load(`${O}/`, home);
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
@@ -420,6 +451,37 @@ async function main() {
     await bob.wait(inMeal, 12000);
     assert(await bob.ev(`!${OFFLINE} && Boolean(state.pollTimer) && offlineTimer === null`), 'the meal is live again and retrying stops');
     assert(await bob.ev('accountsEnabled()'), 'settings are read again after starting offline');
+    // The browser reports a connection: no need to wait for the timer.
+    proxy.set('cut');
+    await bob.load(meal, OFFLINE);
+    await bob.ev('clearInterval(offlineTimer); true');
+    proxy.set('ok');
+    await bob.ev("window.dispatchEvent(new Event('online')); true");
+    await bob.wait(inMeal, 3000);
+    // Out of sight it stays quiet.
+    proxy.set('cut');
+    await bob.load(meal, OFFLINE);
+    await bob.ev("Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); true");
+    await new Promise((r) => setTimeout(r, 500));
+    const configReads = () => proxy.log.filter((l) => l === 'GET /api/public-config').length;
+    const quiet = configReads();
+    await new Promise((r) => setTimeout(r, 6000));
+    assert(configReads() === quiet, 'no retries while the page is hidden');
+    // A retry that hung before the person left and came back must not hold up the next ones.
+    proxy.set('hang');
+    await bob.load(meal, OFFLINE);
+    await bob.click('#offline-retry-btn');
+    assert(await bob.text('#offline-status') === 'Trying…', 'a tap is answered at once');
+    await new Promise((r) => setTimeout(r, 1000));
+    proxy.set('cut');
+    await bob.load(meal, OFFLINE);
+    proxy.set('ok');
+    await bob.wait(inMeal, 12000);
+    // Slow but working: every answer takes 6 seconds, longer than the first wait.
+    proxy.api = 'slow';
+    await bob.load(meal, OFFLINE);
+    await bob.wait(inMeal, 45000);
+    proxy.api = null;
 
     console.log('[5/10] Losing signal inside the app, and answers that are not "offline"...');
     await bob.ev("location.hash = '#/'; true");
@@ -467,10 +529,21 @@ async function main() {
     console.log(`   ended ${checks.length} hung update check(s); ${proxy.hung.length - checks.length} other request(s) had hung`);
     for (const req of checks) req.socket.destroy();
     const css = join(root, 'settletable', 'static', 'style.css');
+    await bob.page.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ const real = ServiceWorkerRegistration.prototype.update;
+      ServiceWorkerRegistration.prototype.update = function () { window.__updates = (window.__updates || 0) + 1; return real.call(this); }; }` });
     await fs.promises.appendFile(css, '\n:root { --deploy-marker: two; }\n');
     const marker = "getComputedStyle(document.documentElement).getPropertyValue('--deploy-marker').trim() === 'two'";
     const before = await storedUrls();
+    for (const part of ['shell', 'asset']) {
+      proxy.tamper = part;
+      await bob.load(meal, inMeal);
+      await bob.ev("navigator.serviceWorker.getRegistration().then((r) => r.update()).catch(() => {})");
+      await new Promise((r) => setTimeout(r, 1500));
+      assert((await storedUrls()).join() === before.join(), `a mixed ${part} must not replace the stored set`);
+    }
+    proxy.tamper = null;
     await bob.load(meal, inMeal);
+    assert(await bob.ev('window.__updates') >= 1, 'the app asks for a new version itself');
     assert(await bob.ev(marker), 'the new file is used on the very next load');
     await bob.wait(`caches.keys().then(async (names) => names.length === 1 && !(await (await caches.open(names[0])).keys()).some((r) => r.url.endsWith(${JSON.stringify(before.find((u) => u.includes('style')))})))`);
     assert(onlyPublic(await storedUrls()), 'the old set is gone');
@@ -497,10 +570,17 @@ async function main() {
     proxy.set('ok');
     await bob.load(meal, inMeal);
     assert(await saved(bob) !== null, 'saved again');
+    await bob.ev(`renderCredentialConflict('${MEAL}'); true`);
+    assert(await saved(bob) === null, 'having to choose a seat deletes it');
+    await bob.load(meal, inMeal);
+    // An answer that lands while leaving must not bring it back.
+    await bob.ev(`{ const real = window.fetch; window.fetch = async (u, o) => {
+      if (u === '/api/session/clear') { window.fetch = real; await fetchSnapshot(true); window.__savedWhileLeaving = localStorage.getItem('${KEY}') !== null; }
+      return real(u, o); }; true }`);
     await bob.click('#header-leave-btn');
     await bob.wait(home);
     await new Promise((r) => setTimeout(r, 500));
-    assert(await saved(bob) === null, 'Leave Room deletes it');
+    assert(await bob.ev('window.__savedWhileLeaving') && await saved(bob) === null, 'Leave Room deletes it');
     // Alice's seat is taken over by another browser, which ends this session.
     assert(await saved(alice) !== null, 'Alice has one');
     const claim = await alice.ev(`__post('/api/meals/${MEAL}/organizer-claims', { claim_ttl: 600 })`);
@@ -511,6 +591,9 @@ async function main() {
     await alice.ev(`localStorage.setItem('${KEY}', JSON.stringify({ ...${original}, meal_id: 'another-meal', saved_at: Date.now() })); true`);
     await alice.load(meal, "document.getElementById('clear-invalid-session-btn')");
     assert(await saved(alice) !== null, 'an ended session says nothing about another meal');
+    await alice.ev(`localStorage.setItem('${KEY}', JSON.stringify({ ...${original}, saved_at: Date.now() })); true`);
+    await alice.load(meal, "document.getElementById('clear-invalid-session-btn')");
+    assert(await saved(alice) === null, 'opening a meal whose session ended deletes its bill');
 
     console.log('[10/10] Signing out, here or from another device...');
     const reg = await bob.ev(`__post('/api/auth/register', { email: 'bob@example.com', password: ${JSON.stringify(PASSWORD)}, display_name: 'Bob' }).then((r) => r.status)`);

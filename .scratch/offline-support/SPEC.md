@@ -26,8 +26,9 @@ the person can no longer see what they owe. The same happens while the host rest
   their session for that meal has ended, or has to choose between two seats; when their account
   turns out to be signed out; and 24 hours after it was last refreshed (on the next time the app
   opens). It is shown only on the "Can't reach SettleTable" screen.
-- **F6 Recovers by itself.** That screen retries every 5 seconds while visible, when the browser
-  reports a connection, and on "Try again". It then opens the page originally asked for.
+- **F6 Recovers by itself.** That screen retries about every 5 seconds while visible, when the
+  browser reports a connection, and on "Try again". Each try waits longer, up to 20 seconds, so a
+  slow connection gets through as well. It then opens the page originally asked for.
 - **F7 Not a failure of something else.** An answer from the app, such as "session ended" or "busy",
   is shown as before and never as being offline.
 - **F8 Can be installed.** A web app manifest and a 512 pixel icon.
@@ -40,4 +41,8 @@ the person can no longer see what they owe. The same happens while the host rest
 - After a connection that hangs, the stored files can stay one version behind until the phone drops
   that connection. Pages still come from the network, so this matters only offline.
 - A phone that stays offline keeps the saved bill past 24 hours but does not show it.
+- With the meal open in two tabs, an answer that arrives just after leaving in the other tab can save
+  a guest's bill again. The tab's next check deletes it, or it goes after 24 hours.
+- After a rollback to a build without offline support, nothing deletes a bill that was already saved.
+  Roll back to a build that still removes `settletable_saved_bill`, or say so to the people affected.
 - Deleting a meal on the server cannot reach a phone. The copy there goes as in F5.

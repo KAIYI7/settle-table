@@ -14,6 +14,8 @@ self.addEventListener('install', (event) => {
     // A shell from another deploy would ask for files that are not stored here.
     const html = await responses[0].clone().text();
     if (!ASSETS.every(url => html.includes(`"${url}"`))) throw new Error('mixed versions');
+    // The server marks a file immutable only when it is the version the address names.
+    if (!responses.slice(1).every(r => r.headers.get('Cache-Control')?.includes('immutable'))) throw new Error('mixed versions');
     const cache = await caches.open(CACHE);
     await Promise.all(['/', ...ASSETS].map((url, i) => cache.put(url, responses[i])));
     await self.skipWaiting();
@@ -27,8 +29,13 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// Nothing when the browser's storage is damaged or blocked: that must never stop a page from loading.
 async function stored(url) {
-  return (await caches.open(CACHE)).match(url, { ignoreVary: true });
+  try {
+    return await (await caches.open(CACHE)).match(url, { ignoreVary: true });
+  } catch {
+    return undefined;
+  }
 }
 
 async function openShell(request) {
@@ -37,8 +44,14 @@ async function openShell(request) {
   // Cancelled, not just abandoned: the browser would hold later loads of this page behind a hung one.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), NETWORK_WAIT_MS);
+  let cancellable = request;
   try {
-    const response = await fetch(request, { signal: controller.signal });
+    cancellable = new Request(request, { signal: controller.signal });
+  } catch {
+    // A browser that refuses this still loads the page, only without the time limit.
+  }
+  try {
+    const response = await fetch(cancellable);
     return response.status < 500 ? response : shell;
   } catch {
     return shell;

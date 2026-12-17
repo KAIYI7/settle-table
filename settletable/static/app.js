@@ -770,6 +770,7 @@ async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {},
     method,
     headers,
     credentials: 'same-origin',
+    cache: 'no-store', // or Chrome holds a request behind a hung one for the same address
   };
   if (body !== null) {
     opts.body = JSON.stringify(body);
@@ -2279,7 +2280,8 @@ function stopOfflineRetry() {
   offlineAttempt = null;
 }
 
-/** Shown when the site cannot be reached. Calls retry once it can. */
+/** Shown when the site cannot be reached. Calls retry once it can. Asks for the settings, which
+ *  start() needs anyway, and waits longer each time, so a slow connection gets through too. */
 function renderOffline(retry) {
   stopOfflineRetry();
   clearAlerts();
@@ -2297,19 +2299,26 @@ function renderOffline(retry) {
   document.getElementById('offline-title').focus({ preventScroll: true });
 
   let busy = false;
+  let asked = false;
+  let waitMs = 5000;
+  const status = document.getElementById('offline-status');
   const attempt = async (event) => {
+    if (event?.type === 'click') {
+      asked = true; // also while an automatic try is running: its result answers the tap
+      status.textContent = 'Trying…';
+    }
     if (busy) return;
     busy = true;
-    const asked = event?.type === 'click';
-    const status = document.getElementById('offline-status');
-    if (asked && status) status.textContent = 'Trying…';
+    waitMs = Math.min(waitMs * 2, 20000);
     try {
-      await apiCall('/healthz', 'GET', null, {}, 5000);
+      const cfg = await apiCall('/api/public-config', 'GET', null, {}, waitMs);
       if (offlineAttempt !== attempt) return; // the person moved on meanwhile
+      if (cfg.ok) state.publicConfig = cfg;
       stopOfflineRetry();
       retry();
     } catch {
-      if (asked && status) status.textContent = 'Still no connection.';
+      if (asked) status.textContent = 'Still no connection.';
+      asked = false;
     } finally {
       busy = false;
     }
