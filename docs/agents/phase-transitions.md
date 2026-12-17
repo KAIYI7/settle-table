@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-17 — Offline support, roadmap item 4.2 (PR #90)
+
+**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #90](https://github.com/KAIYI7/settle-table/pull/90) lets the site open without signal and show the person's last bill. The owner left the choice and order of this work to the orchestrator. Risk class **HIGH**: a service worker controls every page load, and personal data is kept on the device. Spec: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after two rounds by a reviewer who did not write the code. Three major findings fixed with tests: damaged browser storage stopped the site loading even online; a hung request kept the offline screen up for about a minute after the signal returned; a slow but working connection could never open the app. The second round found one minor point (a "busy" answer was shown as offline) and one nit (Try again waited out a hung try); both were fixed in the final commit with tests, which the reviewer did not see again |
+| Local regression | PASS: 958 Python tests and all 18 browser tests in the CI workflow on the final head `5082d8f`. Breaking each of 13 rules in turn made the offline browser test fail for 12; the other, a tap during a running try, was on code rewritten in the final commit |
+| Hosted CI | PASS on the exact head `5082d8f` ([run 49979752970](https://github.com/KAIYI7/settle-table/actions/runs/49979752970)): `tests`, `docker-smoke` and `offsite-backup-windows` |
+| Merge | PASS: `71beccf`, non-fast-forward, parents `2558c91` and `5082d8f`; its tree equals the reviewed head |
+| Live site | Checked read-only by the reviewer: Cloudflare keeps `no-store`, does not inject scripts into the HTML, and serves versioned files `immutable`, so the worker's install check will pass |
+| Not tested | Safari, iOS and Firefox; a real Cloudflare challenge page; the app installed on a phone. After a rollback to an older build, nothing deletes a bill already saved |
+| Deploy | Waiting for the owner's go-ahead |
+
 ## 2026-12-16 — Alerts when the site is down or a backup fails, roadmap item 3.2 (PR #87)
 
 **Orchestrator decision: PASS / MERGED / TURNED ON.** [PR #87](https://github.com/KAIYI7/settle-table/pull/87) adds a scheduled GitHub check of the live site and the nightly backup. The owner left the choice and order of this work to the orchestrator. Risk class **MEDIUM**: operations only; the app, its data and its image are unchanged, so there was no deploy. Spec: [`.scratch/health-alerts/SPEC.md`](../../.scratch/health-alerts/SPEC.md).
