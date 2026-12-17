@@ -45,8 +45,9 @@ _PHOTO_TMP_MAX_AGE_SECONDS = 3600
 # In base64 this fits the 1 MiB JSON request limit.
 PAYMENT_QR_MAX_BYTES = 524_288
 TRANSFER_SCREENSHOT_MAX_BYTES = 524_288
-# Per sender and meal, so many tiny reports cannot fill the disk.
+# So many tiny reports cannot fill the disk: per sender, and per meal (about 15 MiB at most).
 TRANSFER_SCREENSHOTS_PER_SENDER = 10
+TRANSFER_SCREENSHOTS_PER_MEAL = 30
 
 
 def _photo_file_prefix(meal_id):
@@ -4018,6 +4019,9 @@ class Authority:
                 JOIN pending_transfers p ON p.meal_id=s.meal_id AND p.report_id=s.report_id
                 WHERE s.meal_id=? AND p.sender_id=? AND s.report_id!=?''', (meal_id, actor, report_id)).fetchone()[0]
             _require(others < TRANSFER_SCREENSHOTS_PER_SENDER, 'resource_limit')
+            in_meal = self._db.execute('SELECT COUNT(*) FROM transfer_screenshots WHERE meal_id=? AND report_id!=?',
+                                       (meal_id, report_id)).fetchone()[0]
+            _require(in_meal < TRANSFER_SCREENSHOTS_PER_MEAL, 'resource_limit')
             data, kind = image
             sha, now = hashlib.sha256(data).hexdigest(), self._now()
             self._db.execute('''INSERT INTO transfer_screenshots

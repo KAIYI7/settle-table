@@ -3,6 +3,7 @@ from dataclasses import asdict
 import os
 import sqlite3
 import unittest
+from unittest import mock
 
 from settletable.authority import (
     TRANSFER_SCREENSHOT_MAX_BYTES, TRANSFER_SCREENSHOTS_PER_SENDER, Authority, AuthorityError,
@@ -404,6 +405,18 @@ class SavingTests(ScreenshotCase):
         self.attach()                                # and so does another sender
         self.apply_as(self.d2, CancelTransfer, reports[0])
         self.attach(self.d2, reports[-1])
+
+    def test_a_meal_has_a_limit_too(self):
+        with mock.patch('settletable.authority.TRANSFER_SCREENSHOTS_PER_MEAL', 3):
+            self.attach()
+            others = [self.sent(self.d2, 'O', 1) for _ in range(3)]
+            self.attach(self.d2, others[0])
+            self.attach(self.d2, others[1])
+            refused = self.d2.post(self.url(others[2]), qr())
+            self.assertEqual((refused.status, refused.error), (429, 'resource_limit'))
+            self.attach(image=OTHER_PNG)  # replacing still works
+            self.apply_as(self.d1, ConfirmTransfer, self.report)
+            self.attach(self.d2, others[2])
 
     def test_cross_site_requests_are_refused(self):
         for headers, error in (({'HTTP_ORIGIN': 'https://evil.example'}, 'origin_mismatch'),

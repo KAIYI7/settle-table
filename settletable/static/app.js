@@ -6337,6 +6337,12 @@ function renderTransferForm(snap, creditors) {
       ➕ Report Reimbursement
     </button>`;
   if (!form) return `<div style="margin-top: 8px;">${toggle}</div>`;
+  // Someone chosen who is no longer owed money: ask again, and drop the picture meant for them.
+  if (form.receiver && !creditors.some(c => c.participant_id === form.receiver) && !form.busy) {
+    form.receiver = '';
+    form.image = null;
+    form.error = 'The person you chose is no longer owed money. Choose who you paid.';
+  }
   const known = creditors.some(c => c.participant_id === form.receiver);
   // Never fall back to someone the sender did not choose.
   const options = (known ? '' : '<option value="" selected>Choose who you paid</option>') + creditors.map(c =>
@@ -6497,7 +6503,8 @@ function noticeShotChanges(prevSnap, snap) {
       dialog.close();
       const report = same ? pendingReport(snap, dialog.dataset.report) : null;
       if (report && report.receiver_id === me) {
-        showAlert(`${report.sender_name} ${now ? 'changed' : 'removed'} the transfer screenshot.`, 'conflict');
+        showAlert(now ? `${report.sender_name} changed the transfer screenshot.`
+          : `The transfer screenshot from ${report.sender_name} was removed.`, 'conflict');
       }
     }
   }
@@ -6508,15 +6515,19 @@ function noticeShotChanges(prevSnap, snap) {
     const report = pendingReport(snap, before.report_id);
     if (!report || report.sender_id !== me || shotFor(snap, before.report_id)) continue;
     if (state.shotRemoving.delete(before.report_id)) continue;
-    // Usually because someone new holds one of the two seats; or another tab of yours removed it.
-    showAlert(`Your transfer screenshot for ${formatSen(report.amount_sen)} to ${report.receiver_name} is no longer attached. You can add it again.`, 'info');
+    // Usually because someone new holds one of the two seats. A picture prepared earlier may have
+    // been meant for the person who left, so prepared ones go too.
+    state.shotEdit = null;
+    if (state.transferForm) state.transferForm.image = null;
+    showAlert(`Your transfer screenshot for ${formatSen(report.amount_sen)} to ${report.receiver_name} is no longer attached, possibly because someone new took a seat in this meal. Add it again only if you are sure ${report.receiver_name} still has their seat.`, 'info');
   }
 }
 
+// After a 401: whoever holds the seat now, nothing prepared here is sent on.
 function hideTransferScreenshots() {
-  closeShot();
+  dropTransferDrafts();
   if (state.snapshot) state.snapshot.transfer_screenshots = [];
-  document.querySelectorAll('.shot-panel').forEach(el => el.remove());
+  document.querySelectorAll('.shot-panel, #diner-report-transfer-form').forEach(el => el.remove());
 }
 
 async function saveShot(mealId, reportId, image) {
@@ -6633,6 +6644,13 @@ function bindTransferFormEvents(snap) {
   }
   const select = document.getElementById('diner-xfer-receiver-select');
   select.addEventListener('change', () => {
+    // A screenshot chosen for one person is never sent to another.
+    if (form.receiver && select.value !== form.receiver && form.image) {
+      form.image = null;
+      form.error = 'The screenshot was removed because you changed who you paid. Add the one for this payment.';
+    } else {
+      form.error = '';
+    }
     form.receiver = select.value;
     redraw();
     document.getElementById('diner-xfer-receiver-select')?.focus();

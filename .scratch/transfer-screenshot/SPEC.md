@@ -29,7 +29,8 @@ she confirms it. A screenshot with the time and reference number makes it easier
   stays, and the sender is told that they can add the image again. Session rotation keeps it, and
   so does linking your own seat to your account, because the holder is the same.
 - **T7 What.** PNG, JPEG or WebP, at most 512 KiB and 4096 px a side. No PDF.
-- **T8 Not shared onward.** Notion exports and logs never contain it, nor whether there is one.
+- **T8 Not shared onward.** Notion exports and the app's own logs never contain it, nor whether
+  there is one. A web access log, where one is kept, shows only the request path and status.
 - **T9 Erasure.** `delete-meal` already covers every table with a `meal_id`. `remove-diner` deletes
   the images of the pending reports that the person sent or is to receive, and the dry run says how
   many. Both, because a picture sent to them can show their name and account number.
@@ -41,14 +42,16 @@ column of `pending_transfers`, whose triggers forbid changes, and not a field of
 `ReportTransfer` command, because command bodies are kept forever.
 
 - **Growth.** Replacing overwrites the row. A sender can have images on at most 10 pending reports
-  in a meal, so many tiny reports cannot fill the disk. SQLite reuses the freed pages.
+  in a meal, and a meal at most 30 (about 15 MiB), so many tiny reports cannot fill the disk. SQLite
+  reuses the freed pages.
 - **Deleted bytes.** Every app connection uses `secure_delete`, so freed pages in the main file are
   overwritten. As with payment details, a copy can stay in the write-ahead log until a checkpoint
   reuses it, and in backups.
 - **Older databases** gain the table and the trigger at startup. `remove-diner` also works on a
   database that has no such table.
 - **Rolling back.** An older app ignores the table, but the trigger still deletes answered images.
-  It does not know T6, so the runbook says to empty the table before going forward again.
+  It does not know T6, and it deletes without `secure_delete`, so the runbook says to empty the table
+  and compact before going forward again.
 
 ## API
 
@@ -75,6 +78,8 @@ Same credential, CSRF and account-seat resolution as the other meal routes. All 
 
 - The report form has "Transfer screenshot (optional)" with a preview, so the sender can check that
   the reference number is readable, and the advice to crop out any balance.
+- An image is never carried to another recipient: choosing someone else in the form, or the chosen
+  person no longer being owed money, drops it.
 - The form lives in page state. A poll that redraws the card no longer empties it. If the chosen
   recipient is no longer owed money, the form asks again instead of picking someone else. Starting
   a report to another person drops the image.
@@ -92,6 +97,9 @@ Same credential, CSRF and account-seat resolution as the other meal routes. All 
 - The receiver can keep a copy of what they have seen.
 - A report that nobody ever answers keeps its image until the sender removes it or the meal is
   deleted.
+- The app cannot see every hand-over. When a seat changes hands after the sender chose an image but
+  before it was attached, the image reaches the new holder. The app drops prepared images when an
+  attached one disappears, and its message asks the sender to check before adding it again.
 
 ## Out of scope
 
