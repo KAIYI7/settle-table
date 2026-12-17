@@ -3978,3 +3978,15 @@ input[type=number].ocr-edit-item-qty:focus {
 .pay-qr-full[hidden] {
   display: none;
 }
+
+/* Can't reach the site, and the saved bill (SPEC offline-support) */
+.offline-card .card-title:focus { outline: none; }
+.offline-status { min-height: 1.4em; margin: 10px 0 0; }
+.saved-bill { overflow-wrap: anywhere; }
+.saved-bill-share { font-size: 1.1rem; margin: 0 0 8px; }
+.saved-bill-subtitle { font-size: 0.95rem; margin: 14px 0 4px; }
+.saved-bill ul { list-style: none; margin: 0; padding: 0; }
+.saved-bill li { padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
+.saved-bill li:last-child { border-bottom: 0; }
+.saved-bill-items li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.saved-bill-portion { color: var(--text-muted); font-size: 0.9rem; }

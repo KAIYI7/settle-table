@@ -773,6 +773,38 @@ class TransportTests(unittest.TestCase):
                     self.assertNotIn(f'/static/{name}"', body)
                     self.assertNotIn(f"/static/{name}'", body)
 
+    def test_service_worker_names_the_files_of_this_exact_build(self):
+        from settletable.transport import STATIC_DIR, content_version
+        res = self.client.get('/sw.js')
+        self.assertEqual(res['status'], 200)
+        self.assertEqual(res['headers']['Content-Type'], 'application/javascript; charset=utf-8')
+        # A copy held by Cloudflare would keep browsers on an old build.
+        self.assertEqual(res['headers']['Cache-Control'], 'no-store')
+        body, shell = res['body'].decode('utf-8'), self.client.get('/')['body']
+        self.assertIn(f"'settletable-{content_version(shell)}'", body)
+        self.assertNotIn('__SHELL_VERSION__', body)
+        for name in ('style.css', 'app.js', 'logo.png'):
+            url = f'/static/{name}?v={content_version((STATIC_DIR / name).read_bytes())}'
+            self.assertIn(f"'{url}'", body)
+            self.assertIn(f'"{url}"', shell.decode('utf-8'))  # the worker refuses a shell without it
+        # Only served from the root, where it covers every page.
+        self.assertEqual(self.client.get('/static/sw.js')['status'], 404)
+
+    def test_manifest_lists_icons_of_the_stated_size(self):
+        res = self.client.get('/manifest.webmanifest')
+        self.assertEqual(res['status'], 200)
+        self.assertEqual(res['headers']['Content-Type'], 'application/manifest+json; charset=utf-8')
+        self.assertIn(b'<link rel="manifest" href="/manifest.webmanifest">', self.client.get('/')['body'])
+        manifest = json.loads(res['body'])
+        self.assertEqual((manifest['start_url'], manifest['display']), ('/', 'standalone'))
+        self.assertEqual([icon['sizes'] for icon in manifest['icons']], ['192x192', '512x512'])
+        for icon in manifest['icons']:
+            png = self.client.get(icon['src'])
+            self.assertEqual((png['status'], png['headers']['Content-Type']), (200, 'image/png'))
+            self.assertIn('immutable', png['headers']['Cache-Control'])
+            width = int.from_bytes(png['body'][16:20], 'big')
+            self.assertEqual(icon['sizes'], f'{width}x{width}')
+
     def test_privacy_page_is_public_static_and_linked_from_the_shell(self):
         # Google's consent screen links here, so it must load signed out and without JavaScript.
         from settletable.transport import STATIC_DIR, content_version
