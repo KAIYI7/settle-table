@@ -338,7 +338,7 @@ It prints the last good backup and `OK`, or `FAILING` with the reason and exit c
 
 **Alerts (site down, or backup failed or missing):**
 
-`.github/workflows/health-alerts.yml` runs on GitHub about every 15 minutes. It asks the live site for `/healthz`, and reads the result that `run` reports after each backup. A problem opens an issue assigned to you, which GitHub emails you. The issue closes itself once the problem is gone, so do not close it by hand: if the problem is still there, the next check opens a new one. "Cannot be checked" means Cloudflare stopped the checker: the site may be fine, but outages go unnoticed until that is fixed.
+`.github/workflows/health-alerts.yml` runs on GitHub. It is scheduled every 15 minutes, **but GitHub runs it far less often**: twice in the first 20 hours, 6 hours apart. That is enough for backups, not for noticing an outage quickly. For that, also turn on Cloudflare's own alert, which watches this laptop's tunnel: in the Cloudflare dashboard open the account's notifications, create one of the type **Tunnel Health Alert** and give it your email. It does not notice a broken app behind a working tunnel. The GitHub check asks the live site for `/healthz`, and reads the result that `run` reports after each backup. A problem opens an issue assigned to you, which GitHub emails you. The issue closes itself once the problem is gone, so do not close it by hand: if the problem is still there, the next check opens a new one. "Cannot be checked" means Cloudflare stopped the checker: the site may be fine, but outages go unnoticed until that is fixed.
 
 - Turn on backup reports once, in the main checkout. They use this Windows account's `gh` sign-in (check it with `gh auth status`). Setup asks for the passphrase; Enter keeps the stored one:
   ```powershell
@@ -363,7 +363,7 @@ It prints the last good backup and `OK`, or `FAILING` with the reason and exit c
   ```powershell
   gh workflow enable health-alerts.yml
   ```
-- GitHub can start a check late, sometimes by more than 30 minutes. It may also skip some. It turns the schedule off after 60 days without activity in the repository, possibly without telling you; the `enable` command above turns it on again. To see when it last ran by itself, use `gh run list --workflow health-alerts.yml --event schedule --limit 5`. If it has stopped although it is enabled, commit a change to the `cron` line.
+- GitHub starts checks late and skips most of them. It turns the schedule off after 60 days without activity in the repository, possibly without telling you; the `enable` command above turns it on again. To see when it last ran by itself, use `gh run list --workflow health-alerts.yml --event schedule --limit 5`. If it has stopped although it is enabled, commit a change to the `cron` line.
 - The repository is public, so the issues are too. They say only what is down and since when.
 - `the result could not be reported` in `backup.log` means the backup is fine but GitHub was not told. If that continues, sign in again with `gh auth login`, or you get a false alert after 36 hours.
 
