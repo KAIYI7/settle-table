@@ -477,6 +477,21 @@ async function main() {
     await bob.load(meal, OFFLINE);
     proxy.set('ok');
     await bob.wait(inMeal, 12000);
+    // A tap starts a fresh try instead of waiting out a hung one.
+    proxy.set('hang');
+    await bob.load(meal, OFFLINE);
+    await new Promise((r) => setTimeout(r, 8500)); // a try with a 10 second wait is running
+    proxy.set('ok');
+    await bob.click('#offline-retry-btn');
+    await bob.wait(inMeal, 5000);
+    // An app that answers "busy" is not offline: the screen gives way to its error (rule F7).
+    proxy.set('cut');
+    await bob.load(meal, OFFLINE);
+    proxy.set('ok');
+    proxy.api = 'busy';
+    await bob.wait("document.querySelector('#app .card-title')?.textContent === 'Error Loading Meal'", 12000);
+    assert(await bob.ev(`!${OFFLINE} && offlineTimer === null`), 'no offline screen and no retrying');
+    proxy.api = null;
     // Slow but working: every answer takes 6 seconds, longer than the first wait.
     proxy.api = 'slow';
     await bob.load(meal, OFFLINE);

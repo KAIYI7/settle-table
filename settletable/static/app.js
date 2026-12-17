@@ -2298,29 +2298,41 @@ function renderOffline(retry) {
     ${bill ? renderSavedBill(bill) : ''}`;
   document.getElementById('offline-title').focus({ preventScroll: true });
 
-  let busy = false;
+  let tries = 0;
+  let running = null; // { id, started } of the try in progress
   let asked = false;
   let waitMs = 5000;
   const status = document.getElementById('offline-status');
   const attempt = async (event) => {
+    const urgent = event?.type === 'click' || event?.type === 'online';
     if (event?.type === 'click') {
-      asked = true; // also while an automatic try is running: its result answers the tap
+      asked = true;
       status.textContent = 'Trying…';
     }
-    if (busy) return;
-    busy = true;
+    // A tap or a new connection starts afresh rather than wait out a try that may hang for 20 seconds.
+    // Not more often than every 3 seconds, so taps cannot pile up hung requests.
+    if (running && !(urgent && Date.now() - running.started > 3000)) return;
+    const id = ++tries;
+    running = { id, started: Date.now() };
     waitMs = Math.min(waitMs * 2, 20000);
     try {
       const cfg = await apiCall('/api/public-config', 'GET', null, {}, waitMs);
-      if (offlineAttempt !== attempt) return; // the person moved on meanwhile
+      if (offlineAttempt !== attempt || running?.id !== id) return; // the person moved on, or a newer try runs
       if (cfg.ok) state.publicConfig = cfg;
       stopOfflineRetry();
       retry();
-    } catch {
+    } catch (err) {
+      if (offlineAttempt !== attempt || running?.id !== id) return;
+      if (!err.unreachable) {
+        // The app answered, with an error such as busy: that is not being offline. Show it as before.
+        stopOfflineRetry();
+        retry();
+        return;
+      }
       if (asked) status.textContent = 'Still no connection.';
       asked = false;
     } finally {
-      busy = false;
+      if (running?.id === id) running = null;
     }
   };
   offlineAttempt = attempt;
