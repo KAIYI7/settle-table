@@ -548,6 +548,19 @@ async function main() {
     await dee.wait(`document.querySelector('.shot-view-btn[data-report="${caraAgain}"]')`);
     await dee.click(`.shot-view-btn[data-report="${caraAgain}"]`);
     await dee.wait("document.querySelector('#shot-dialog[open]')");
+    // Two more pictures Cara means for Dee: a replacement ready to attach, and one still being prepared.
+    await cara.click(`.shot-replace-btn[data-report="${caraAgain}"]`);
+    await cara.ev("(async () => __pick(await __bankShot(600, 1200, 'image/png'), 'c2.png'))()");
+    await cara.wait("state.shotEdit?.image && !state.shotEdit.busy", 30000);
+    await cara.click('#toggle-custom-diner-transfer-btn');
+    await cara.ev(`(() => { const s = document.getElementById('diner-xfer-receiver-select'); s.value = 'dee';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      const real = prepareShot;
+      window.prepareShot = (file) => new Promise((done) => { window.__finishShot = () => real(file).then((image) => { done(image); return true; }); });
+      window.__realPrepareShot = real; return true; })()`);
+    await cara.click('#xfer-shot-choose-btn');
+    await cara.ev("(async () => __pick(await __bankShot(600, 1200, 'image/png'), 'c3.png'))()");
+    await cara.wait("state.transferForm?.busy === 'image' && window.__finishShot");
     const token = await invite('dee');
     const moved = await fetch(`${O}/api/meals/${MEAL}/invitations/redeem`, { method: 'POST',
       headers: { Origin: O, 'X-SettleTable-Action': '1', 'Content-Type': 'application/json' },
@@ -555,6 +568,12 @@ async function main() {
     assert(moved.status === 200, 'someone new takes Dee\'s seat');
     await cara.wait("document.querySelector('#alert-container').textContent.includes('no longer attached')");
     assert(await cara.ev(`document.querySelector('.shot-replace-btn[data-report="${caraAgain}"]')?.textContent.includes('Add screenshot')`), 'Cara can add it again');
+    assert(await cara.ev('state.shotEdit === null'), 'the replacement meant for the old holder is dropped');
+    await cara.ev('window.__finishShot()');
+    await cara.ev('new Promise((r) => setTimeout(r, 200))');
+    assert(await cara.ev("state.transferForm?.image === null && !state.transferForm.busy && !document.querySelector('.shot-preview')"), 'so is the one still being prepared');
+    await cara.ev('window.prepareShot = window.__realPrepareShot; true');
+    await cara.click('#cancel-diner-transfer-form-btn');
     await dee.wait("!document.getElementById('shot-dialog') && !document.querySelector('.shot-panel')");
     assert(await dee.ev('state.payNotice') === 'ended', 'the old holder\'s session has ended');
 

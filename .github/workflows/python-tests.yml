@@ -45,6 +45,8 @@ jobs:
         run: node tools/verify_payment_details_flow.mjs
       - name: Transfer screenshot browser regression
         run: node tools/verify_transfer_screenshot_flow.mjs
+      - name: Verify offline support in a real browser
+        run: node tools/verify_offline_flow.mjs
       - name: Numeric stepper and financial UX clarity browser regression
         run: node tools/verify_ux_polish.mjs
       - name: Complimentary zero-priced items browser regression

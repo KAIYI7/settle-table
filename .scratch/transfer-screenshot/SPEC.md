@@ -31,6 +31,8 @@ she confirms it. A screenshot with the time and reference number makes it easier
 - **T7 What.** PNG, JPEG or WebP, at most 512 KiB and 4096 px a side. No PDF.
 - **T8 Not shared onward.** Notion exports and the app's own logs never contain it, nor whether
   there is one. A web access log, where one is kept, shows only the request path and status.
+  It is not kept on the phone for offline use either (offline-support F4): the bill saved there has no
+  trace of it, the service worker never handles `/api/`, and the image is sent `no-store`.
 - **T9 Erasure.** `delete-meal` already covers every table with a `meal_id`. `remove-diner` deletes
   the images of the pending reports that the person sent or is to receive, and the dry run says how
   many. Both, because a picture sent to them can show their name and account number.
@@ -94,7 +96,9 @@ Same credential, CSRF and account-seat resolution as the other meal routes. All 
 
 - The server does not re-encode. Someone who bypasses the app can upload an image that still has
   their own metadata.
-- The receiver can keep a copy of what they have seen.
+- The receiver can keep a copy of what they have seen. An image already open on a phone that loses its
+  signal stays on that screen until the app gets through again or the page is closed or reloaded. One
+  opened with "Open full size" stays in its own tab until that tab is closed or reloaded.
 - A report that nobody ever answers keeps its image until the sender removes it or the meal is
   deleted.
 - The app cannot see every hand-over. When a seat changes hands after the sender chose an image but

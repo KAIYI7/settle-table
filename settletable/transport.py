@@ -205,13 +205,14 @@ STATIC_FILES = {
     'style.css': 'text/css; charset=utf-8',
     'app.js': 'application/javascript; charset=utf-8',
     'logo.png': 'image/png',
+    'icon-512.png': 'image/png',
 }
 # Public pages that search engines and Google's app check may probe with HEAD.
 PUBLIC_PAGES = {'/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html'}
 # Cache busting: index.html references these assets as /static/<name>?v=<content hash>.
 # Cloudflare rewrites the origin's `no-cache` on /static/* to a 4-hour browser cache,
 # so a new URL per content change is what makes a deploy reach returning browsers.
-_ASSET_REF_RE = re.compile(rb'(["\'])/static/(style\.css|app\.js|logo\.png)\1')
+_ASSET_REF_RE = re.compile(rb'(["\'])/static/(style\.css|app\.js|logo\.png|icon-512\.png)\1')
 _IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 _asset_version_cache = {}
 
@@ -731,6 +732,18 @@ class SettleTableApp:
                                          else 'no-store')
                         return 200, self._static_headers(STATIC_FILES[filename], cache_control), body
                 raise TransportError('not_found', 404)
+
+            # The service worker must live at the root to cover every page. no-store, because a copy
+            # held by Cloudflare would keep browsers on an old build.
+            if path == '/sw.js':
+                shell = versioned_html((STATIC_DIR / 'index.html').read_bytes())
+                body = versioned_html((STATIC_DIR / 'sw.js').read_bytes()).replace(
+                    b'__SHELL_VERSION__', content_version(shell).encode('ascii'))
+                return 200, self._static_headers('application/javascript; charset=utf-8', 'no-store'), body
+
+            if path == '/manifest.webmanifest':
+                body = versioned_html((STATIC_DIR / 'manifest.webmanifest').read_bytes())
+                return 200, self._static_headers('application/manifest+json; charset=utf-8', 'no-store'), body
 
             if path == '/favicon.ico':
                 fav = STATIC_DIR / 'logo.png'

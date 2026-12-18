@@ -758,7 +758,9 @@ function clearAlerts() {
 }
 
 // --- API Layer ---
-async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {}) {
+/** With timeoutMs the request is cancelled, not just abandoned: a browser allows only a few
+ *  connections to one site, and hung ones would block every later request. */
+async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {}, timeoutMs = 0) {
   const headers = Object.assign({}, extraHeaders);
   if (method === 'POST' || method === 'DELETE') {
     headers['X-SettleTable-Action'] = '1';
@@ -771,26 +773,41 @@ async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {})
     method,
     headers,
     credentials: 'same-origin',
+    cache: 'no-store', // or Chrome holds a request behind a hung one for the same address
   };
   if (body !== null) {
     opts.body = JSON.stringify(body);
   }
 
+  let res;
+  let data;
+  let timer;
+  if (timeoutMs) {
+    const controller = new AbortController();
+    opts.signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
   try {
-    const res = await fetch(endpoint, opts);
-    const data = await res.json().catch(() => null);
-
-    if (!res.ok) {
-      const err = new Error(data?.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.code = data?.error || 'unknown_error';
-      if (data?.retry_after) err.retryAfter = data.retry_after;
-      throw err;
-    }
-    return data;
+    res = await fetch(endpoint, opts);
+    data = await res.json().catch(() => null);
   } catch (err) {
+    throw Object.assign(new Error(err?.message || 'network error'), { unreachable: true });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data?.error || 'unknown_error';
+    // The app always names its errors, so a 5xx without a name came from the proxy: the host is down.
+    err.unreachable = res.status >= 500 && !data?.error;
+    if (data?.retry_after) err.retryAfter = data.retry_after;
     throw err;
   }
+  // Every answer is JSON, so this one was cut off on the way.
+  if (data === null) throw Object.assign(new Error('incomplete answer'), { unreachable: true });
+  return data;
 }
 
 // --- Accounts (SPEC account-login-ui) ---
@@ -857,21 +874,14 @@ function accountErrorMessage(err) {
   return ACCOUNT_ERROR_COPY[err?.code] || "Something went wrong. Check your connection and try again.";
 }
 
-function withTimeout(promise, ms) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 async function ensurePublicConfig() {
   if (state.publicConfig) return state.publicConfig;
   try {
-    const cfg = await withTimeout(apiCall('/api/public-config'), 5000);
+    const cfg = await apiCall('/api/public-config', 'GET', null, {}, 5000);
     state.publicConfig = cfg?.ok ? cfg : { public_creation_enabled: false };
-  } catch {
-    state.publicConfig = { public_creation_enabled: false };
+  } catch (err) {
+    // Unreachable says nothing about the settings: leave them unset, so start() can ask again.
+    if (!err.unreachable) state.publicConfig = { public_creation_enabled: false };
   }
   return state.publicConfig;
 }
@@ -883,12 +893,13 @@ async function refreshAccountSession() {
     return null;
   }
   try {
-    const res = await withTimeout(apiCall('/api/auth/session'), 5000);
+    const res = await apiCall('/api/auth/session', 'GET', null, {}, 5000);
     state.account = {
       signed_in: Boolean(res?.signed_in),
       account: res?.account || null,
       google_enabled: Boolean(res?.google_enabled),
     };
+    if (!state.account.signed_in && readSavedBill()?.account) forgetSavedBill();
   } catch {
     // Keep what we knew; a failed read must not sign the person out of the UI.
     state.account = state.account || {
@@ -900,6 +911,7 @@ async function refreshAccountSession() {
 }
 
 function setSignedOut() {
+  forgetSavedBill();
   if (state.account) {
     state.account = { signed_in: false, account: null, google_enabled: state.account.google_enabled };
   }
@@ -1525,6 +1537,7 @@ function renderCredentialConflict(mealId) {
   state.mutationActive = false;
   state.allocationConflictPending = false;
   state.credentialConflict = true;
+  forgetSavedBill();
   // Which seat this browser acts as is undecided until the person chooses.
   state.snapshot = null;
   state.currentUserId = null;
@@ -1745,6 +1758,8 @@ function clearJoinPolling() {
 }
 
 function route() {
+  if (!state.publicConfig) return; // not started yet: the offline screen stays until start() gets through
+  stopOfflineRetry();
   myMealsTicket += 1;
   clearAlerts();
   clearJoinPolling();
@@ -1862,19 +1877,31 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (window.location.pathname !== '/' || (window.location.hash !== '#/' && window.location.hash !== '')) {
         e.preventDefault();
         window.history.replaceState(null, '', '/#/');
-        renderWelcome();
+        route();
       }
     });
   });
+  readSavedBill(); // deletes one that is too old
+  await start();
+});
+
+async function start() {
   // The account cookie is SameSite=Strict, so it is not sent on the navigation back from
   // Google; this same-origin read after load is what sees it.
   await ensurePublicConfig();
+  if (!state.publicConfig) {
+    renderOffline(start);
+    return;
+  }
+  // Only now that the site answers: an update check that hangs cannot be cancelled and blocks the next.
+  // Asked for, because Chrome puts its own check off while the 3 second polling keeps the worker busy.
+  navigator.serviceWorker?.register('/sw.js').then(r => r.update()).catch(() => {});
   if (accountsEnabled()) {
     await refreshAccountSession();
     consumePendingSignin();
   }
   route();
-});
+}
 window.addEventListener('beforeunload', () => {
   if (state.localPhotoUrl && state.localPhotoUrl.startsWith('blob:')) {
     URL.revokeObjectURL(state.localPhotoUrl);
@@ -1996,7 +2023,7 @@ async function fetchSnapshot(force = false) {
   const seq = ++state.pollSeq;
   const requestMealId = state.mealId;
   try {
-    const snap = await apiCall(`/api/meals/${requestMealId}/snapshot`);
+    const snap = await apiCall(`/api/meals/${requestMealId}/snapshot`, 'GET', null, {}, 15000);
     if (seq >= state.pollSeq && snap?.ok && requestMealId === state.mealId) {
       const prevSnap = state.snapshot;
       const prevRev = prevSnap ? prevSnap.revision : -1;
@@ -2029,6 +2056,7 @@ async function fetchSnapshot(force = false) {
 
       // A 401 stopped the polling; details must not come back without live updates.
       if (state.payNotice === 'ended' && !state.pollTimer && document.visibilityState === 'visible') startPolling();
+      saveBill(snap);
       trustPayDetails();
       if (state.payForm && (state.payForm.mealId !== snap.meal_id || state.payForm.seat !== snap.current_participant_id)) {
         state.payForm = null;
@@ -2068,6 +2096,7 @@ async function fetchSnapshot(force = false) {
       if (err.status === 401) {
         stopPolling();
         hidePayDetails();
+        forgetSavedBill(requestMealId);
       }
       if (state.allocationConflictPending) {
         showAlert('⚠️ Allocation Conflict: Refresh failed. Check your connection or session, close Details / Split if open, then use the refresh button to retry.', 'conflict');
@@ -2107,6 +2136,7 @@ async function handleLeaveRoom() {
   state.localPhotoUrl = null;
   state.mealId = null;
   state.snapshot = null;
+  forgetSavedBill(); // after mealId is cleared, so a late answer cannot save it again
   state.allocationConflictPending = false;
   state.currentUserId = null;
   state.isOrganizer = false;
@@ -2166,6 +2196,156 @@ function removeRecentMeal(mealId) {
     console.warn('Failed to remove recent meal', err);
   }
   renderWelcome();
+}
+
+// --- The last bill, kept for when there is no signal (SPEC offline-support) ---
+const SAVED_BILL_KEY = 'settletable_saved_bill';
+const SAVED_BILL_MAX_MS = 24 * 60 * 60 * 1000;
+const OFFLINE_RETRY_MS = 5000;
+let offlineTimer = null;
+let offlineAttempt = null;
+
+/** Only what this person needs to remember their own part. Never payment details or credentials. */
+function summarizeBill(snap) {
+  const me = snap.current_participant_id;
+  const nameOf = id => snap.participants?.find(p => p.id === id)?.name || id;
+  return {
+    v: 1,
+    meal_id: snap.meal_id,
+    name: nameOf(me),
+    account: snap.account_seat === true,
+    finalized: Boolean(snap.finalized),
+    settled: Boolean(snap.settlement?.is_settled),
+    share_sen: snap.calculation?.consumption?.find(c => c.participant_id === me)?.sen ?? null,
+    items: (snap.claims || []).filter(c => c.participant_id === me).flatMap(c => {
+      const item = snap.receipt?.items?.find(i => i.id === c.item_id);
+      return item ? [{ label: item.label, portion: formatRat(c.quantity), of: formatRat(item.quantity), line_sen: item.line_sen }] : [];
+    }),
+    transfers: (snap.settlement?.suggested_transfers || []).filter(t => t.sender_id === me || t.receiver_id === me)
+      .map(t => ({ pay: t.sender_id === me, name: nameOf(t.sender_id === me ? t.receiver_id : t.sender_id), sen: t.amount_sen })),
+  };
+}
+
+function saveBill(snap) {
+  try {
+    localStorage.setItem(SAVED_BILL_KEY, JSON.stringify({ ...summarizeBill(snap), saved_at: Date.now() }));
+  } catch {
+    forgetSavedBill(); // better none than one that is out of date
+  }
+}
+
+/** The saved bill, or null. Deletes one that is too old or cannot be read. */
+function readSavedBill() {
+  try {
+    const bill = JSON.parse(localStorage.getItem(SAVED_BILL_KEY));
+    if (!bill) return null;
+    const age = Date.now() - bill.saved_at;
+    if (bill.v === 1 && age >= -60000 && age < SAVED_BILL_MAX_MS && Array.isArray(bill.items) && Array.isArray(bill.transfers)) return bill;
+  } catch {
+    // Deleted below.
+  }
+  forgetSavedBill();
+  return null;
+}
+
+function forgetSavedBill(mealId = null) {
+  try {
+    if (mealId && JSON.parse(localStorage.getItem(SAVED_BILL_KEY))?.meal_id !== mealId) return;
+  } catch {
+    // Unreadable: delete it.
+  }
+  try {
+    localStorage.removeItem(SAVED_BILL_KEY);
+  } catch {
+    // Without storage there is nothing to delete.
+  }
+}
+
+function renderSavedBill(bill) {
+  const when = new Date(bill.saved_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const items = bill.items.map(i => `
+        <li><span><bdi>${escapeHtml(String(i.label))}</bdi></span>
+          <span class="saved-bill-portion">${escapeHtml(String(i.portion))} of ${escapeHtml(String(i.of))}${i.line_sen ? `, item ${formatSen(i.line_sen)}` : ''}</span></li>`).join('');
+  const transfers = bill.transfers.map(t => `
+        <li>${t.pay ? 'You pay' : 'You get'} <strong>${formatSen(t.sen)}</strong> ${t.pay ? 'to' : 'from'} <bdi>${escapeHtml(String(t.name))}</bdi></li>`).join('');
+  return `
+    <section class="card saved-bill" id="saved-bill" aria-labelledby="saved-bill-title">
+      <h2 class="card-title" id="saved-bill-title"><bdi>${escapeHtml(String(bill.meal_id))}</bdi></h2>
+      <p class="card-desc">The last bill you opened, as <bdi>${escapeHtml(String(bill.name))}</bdi>. Saved ${escapeHtml(when)}; it may have changed since.</p>
+      ${bill.share_sen === null ? '' : `<p class="saved-bill-share">Your share <strong>${formatSen(bill.share_sen)}</strong></p>`}
+      ${bill.finalized ? '' : '<p class="card-desc">This bill was not final yet.</p>'}
+      ${transfers ? `<ul class="saved-bill-transfers">${transfers}</ul>` : bill.settled ? '<p>Everyone had settled up.</p>' : ''}
+      ${bill.transfers.some(t => t.pay) ? '<p class="card-desc">Payment numbers and QR codes are not kept offline.</p>' : ''}
+      ${items ? `<h3 class="saved-bill-subtitle">Your items</h3><ul class="saved-bill-items">${items}</ul>` : '<p class="card-desc">You had no items yet.</p>'}
+    </section>`;
+}
+
+function stopOfflineRetry() {
+  clearInterval(offlineTimer);
+  if (offlineAttempt) window.removeEventListener('online', offlineAttempt);
+  offlineTimer = null;
+  offlineAttempt = null;
+}
+
+/** Shown when the site cannot be reached. Calls retry once it can. Asks for the settings, which
+ *  start() needs anyway, and waits longer each time, so a slow connection gets through too. */
+function renderOffline(retry) {
+  stopOfflineRetry();
+  clearAlerts();
+  resetToStandaloneView();
+  const bill = readSavedBill();
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <section class="card offline-card" aria-labelledby="offline-title">
+      <h1 class="card-title" id="offline-title" tabindex="-1">Can't reach SettleTable</h1>
+      <p class="card-desc">Check your connection. This page opens by itself once it gets through.</p>
+      <button type="button" class="btn btn-primary btn-block" id="offline-retry-btn">Try again</button>
+      <p class="card-desc offline-status" id="offline-status" role="status"></p>
+    </section>
+    ${bill ? renderSavedBill(bill) : ''}`;
+  document.getElementById('offline-title').focus({ preventScroll: true });
+
+  let tries = 0;
+  let running = null; // { id, started } of the try in progress
+  let asked = false;
+  let waitMs = 5000;
+  const status = document.getElementById('offline-status');
+  const attempt = async (event) => {
+    const urgent = event?.type === 'click' || event?.type === 'online';
+    if (event?.type === 'click') {
+      asked = true;
+      status.textContent = 'Trying…';
+    }
+    // A tap or a new connection starts afresh rather than wait out a try that may hang for 20 seconds.
+    // Not more often than every 3 seconds, so taps cannot pile up hung requests.
+    if (running && !(urgent && Date.now() - running.started > 3000)) return;
+    const id = ++tries;
+    running = { id, started: Date.now() };
+    waitMs = Math.min(waitMs * 2, 20000);
+    try {
+      const cfg = await apiCall('/api/public-config', 'GET', null, {}, waitMs);
+      if (offlineAttempt !== attempt || running?.id !== id) return; // the person moved on, or a newer try runs
+      if (cfg.ok) state.publicConfig = cfg;
+      stopOfflineRetry();
+      retry();
+    } catch (err) {
+      if (offlineAttempt !== attempt || running?.id !== id) return;
+      if (!err.unreachable) {
+        // The app answered, with an error such as busy: that is not being offline. Show it as before.
+        stopOfflineRetry();
+        retry();
+        return;
+      }
+      if (asked) status.textContent = 'Still no connection.';
+      asked = false;
+    } finally {
+      if (running?.id === id) running = null;
+    }
+  };
+  offlineAttempt = attempt;
+  offlineTimer = setInterval(() => { if (document.visibilityState === 'visible') attempt(); }, OFFLINE_RETRY_MS);
+  window.addEventListener('online', attempt);
+  document.getElementById('offline-retry-btn').addEventListener('click', attempt);
 }
 
 function loadTurnstileScript() {
@@ -2908,7 +3088,7 @@ async function loadMeal(mealId) {
   `;
 
   try {
-    const snap = await apiCall(`/api/meals/${mealId}/snapshot`);
+    const snap = await apiCall(`/api/meals/${mealId}/snapshot`, 'GET', null, {}, 15000);
     // The person may have left, or opened another meal, while this was loading.
     if (state.mealId !== mealId) return;
     if (snap?.ok) {
@@ -2916,6 +3096,7 @@ async function loadMeal(mealId) {
       state.snapshot = snap;
       state.currentUserId = snap.current_participant_id;
       state.isOrganizer = snap.is_organizer;
+      saveBill(snap);
 
       // If finalized, check Notion export status (both organizer and diners)
       if (snap.finalized) {
@@ -2949,7 +3130,12 @@ async function loadMeal(mealId) {
       renderCredentialConflict(mealId);
       return;
     }
+    if (err.unreachable) {
+      renderOffline(() => loadMeal(mealId));
+      return;
+    }
     if (err.status === 401) {
+      forgetSavedBill(mealId);
       if (accountsEnabled() && state.account?.signed_in) refreshAccountSession();
       const recent = getRecentMeals().find(m => m.meal_id === mealId);
       const isKnownOrg = recent?.role === 'organizer';
@@ -6224,7 +6410,7 @@ const SHOT_MAX_BYTES = 512 * 1024;
 const SHOT_HINT = 'Check your bank or e-wallet before confirming.';
 const SHOT_ERROR_COPY = {
   invalid_image: "That file can't be used. Choose a screenshot image (PNG or JPEG), not a PDF.",
-  resource_limit: 'You have screenshots on too many waiting payments. Remove one first.',
+  resource_limit: 'This meal has too many screenshots on waiting payments. Remove one of yours, or try again after some payments are answered.',
   invalid_report_status: 'This payment has already been answered, so the screenshot was not added.',
   transfer_screenshot_not_found: 'This payment report is no longer yours to change.',
   busy: 'The server is busy. Try again in a moment.',
@@ -6518,7 +6704,11 @@ function noticeShotChanges(prevSnap, snap) {
     // Usually because someone new holds one of the two seats. A picture prepared earlier may have
     // been meant for the person who left, so prepared ones go too.
     state.shotEdit = null;
-    if (state.transferForm) state.transferForm.image = null;
+    if (state.transferForm) {
+      state.transferForm.image = null;
+      // One still being prepared would be put into the old form when ready, so leave that form behind.
+      if (state.transferForm.busy === 'image') state.transferForm = { ...state.transferForm, busy: false };
+    }
     showAlert(`Your transfer screenshot for ${formatSen(report.amount_sen)} to ${report.receiver_name} is no longer attached, possibly because someone new took a seat in this meal. Add it again only if you are sure ${report.receiver_name} still has their seat.`, 'info');
   }
 }
@@ -6531,7 +6721,7 @@ function hideTransferScreenshots() {
 }
 
 async function saveShot(mealId, reportId, image) {
-  return apiCall(shotUrl(mealId, reportId), 'POST', image);
+  return apiCall(shotUrl(mealId, reportId), 'POST', image, {}, 60000); // a hung upload must end, so it can be tried again
 }
 
 function bindTransferScreenshotEvents(snap) {
@@ -6685,7 +6875,6 @@ function bindTransferFormEvents(snap) {
     }
     if (amountSen <= 0) return fail('Transfer amount must be greater than zero.', 'diner-xfer-amount-input');
     const note = form.note.trim();
-    const image = form.image;
     form.busy = true;
     form.error = '';
     redraw();
@@ -6708,6 +6897,7 @@ function bindTransferFormEvents(snap) {
         : `Could not report it: ${err.code || err.message}`, 'submit-diner-transfer-btn');
     }
     if (current()) state.transferForm = null;
+    const image = form.image; // read only now: it is dropped if a seat changed hands meanwhile
     if (image && reportId) {
       try {
         await saveShot(mealId, reportId, image);
