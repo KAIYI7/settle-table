@@ -89,7 +89,7 @@ These features dramatically reduce friction during the actual dining and payment
 - **Status**: Built on 2026-12-17 at the owner's request. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md). The person who reports a payment can attach one image, which only they and the person paid can see, until the payment is answered.
 
 ### 4.2 Progressive Web App (PWA) & Offline Receipt Shell
-- **Status**: Merged in PR #90 on 2026-12-17, **not deployed yet**. As built: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md). It differs from the proposal below: pages come from the network first and the stored copy is used only when that fails, so a deploy is never hidden. Only a short summary of the person's own bill is kept on the device, for 24 hours, and it is deleted on leaving or signing out.
+- **Status**: Merged in PR #90 on 2026-12-17 and deployed on 2026-12-18. As built: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md). It differs from the proposal below: pages come from the network first and the stored copy is used only when that fails, so a deploy is never hidden. Only a short summary of the person's own bill is kept on the device, for 24 hours, and it is deleted on leaving or signing out.
 - **Problem**: Restaurant dining rooms and basements frequently suffer from spotty mobile reception. If a diner refreshes the browser while signal is lost, the page fails to load.
 - **Proposed Solution**:
   - Introduce `manifest.json` and a lightweight Service Worker (`sw.js`).
