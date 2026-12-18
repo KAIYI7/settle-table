@@ -1,5 +1,20 @@
 # Phase transition decisions
 
+## 2026-12-18 — Transfer screenshot, roadmap item 4.1a (PR #91)
+
+**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #91](https://github.com/KAIYI7/settle-table/pull/91) lets someone who reports a reimbursement attach one image for the person they paid. The owner agreed to the design and left the build decisions to the session. Risk class **HIGH**: private images, with rules on who sees them and when they are deleted. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after three rounds by reviewers who did not write the code. The first build (`16d142a`) had no blocker or major finding; 5 minor points and 3 nits were fixed. The merge with offline support was a no-go: a conflict marker had been left in `style.css`. That and 4 minor points were fixed, among them an image still being prepared that could reach a new person in a seat, and a browser check that looked at the wrong image. The last round was a go for the exact head, with 3 nits left as they are |
+| Failure injection | PASS: answering a report and handing over a seat were each made to fail before commit; the report, the seat and the image stayed together. Breaking 9 rules in turn made the Python tests fail each time (on the first build, `16d142a`) |
+| With offline support (PR #90) | PASS: `tools/verify_offline_flow.mjs` step 8 checks browser storage, the worker's files and the browser's own cache while offline, after the image is deleted, and after a seat changes hands |
+| Local regression | PASS: 992 Python tests and all 19 browser tests in the CI workflow on the final head `09f6450` |
+| Hosted CI | PASS on the exact head `09f6450` ([run 50295167315](https://github.com/KAIYI7/settle-table/actions/runs/50295167315)) |
+| Merge | PASS: `33137b7`, non-fast-forward, parents `0164cbc` and `09f6450`; its tree equals the reviewed head |
+| Not tested | Safari, iOS and Firefox; a real bank screenshot |
+| Deploy | Waiting for the owner's go-ahead |
+
 ## 2026-12-17 — Offline support, roadmap item 4.2 (PR #90)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #90](https://github.com/KAIYI7/settle-table/pull/90) lets the site open without signal and show the person's last bill. The owner left the choice and order of this work to the orchestrator. Risk class **HIGH**: a service worker controls every page load, and personal data is kept on the device. Spec: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md).
