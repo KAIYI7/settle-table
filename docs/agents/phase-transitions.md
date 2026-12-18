@@ -2,7 +2,7 @@
 
 ## 2026-12-17 — Offline support, roadmap item 4.2 (PR #90)
 
-**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #90](https://github.com/KAIYI7/settle-table/pull/90) lets the site open without signal and show the person's last bill. The owner left the choice and order of this work to the orchestrator. Risk class **HIGH**: a service worker controls every page load, and personal data is kept on the device. Spec: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md).
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #90](https://github.com/KAIYI7/settle-table/pull/90) lets the site open without signal and show the person's last bill. The owner left the choice and order of this work to the orchestrator. Risk class **HIGH**: a service worker controls every page load, and personal data is kept on the device. Spec: [`.scratch/offline-support/SPEC.md`](../../.scratch/offline-support/SPEC.md).
 
 | Gate | Disposition |
 | --- | --- |
@@ -12,7 +12,8 @@
 | Merge | PASS: `71beccf`, non-fast-forward, parents `2558c91` and `5082d8f`; its tree equals the reviewed head |
 | Live site | Checked read-only by the reviewer: Cloudflare keeps `no-store`, does not inject scripts into the HTML, and serves versioned files `immutable`, so the worker's install check will pass |
 | Not tested | Safari, iOS and Firefox; a real Cloudflare challenge page; the app installed on a phone. After a rollback to an older build, nothing deletes a bill already saved |
-| Deploy | Waiting for the owner's go-ahead |
+| Deploy | PASS (2026-12-18), after the owner approved it: image `5c6ff7fb6b1a` built from `6a6cfcf`; start-up rehearsed on a copy of the 16 December backup; backup taken with the app stopped; container healthy about 10 seconds after the stop began; every table and all 5 photos identical to the backup; integrity check ok; the public `app.js` matches `main`; `/sw.js` is served `no-store`. Rollback: image `settletable:pre-offline-20261218` (`11b85963eb2c`) and backup `C:/Users/user/SettleTableBackups/pre-offline-20261218` |
+| Live browser check | PASS in Chrome on this laptop: the home page opened and stored only the page, script, stylesheet and logo; with the site unreachable it showed the offline screen; with the site back it opened normally. The saved bill was not checked on the live site, only in the test suite |
 
 ## 2026-12-16 — Alerts when the site is down or a backup fails, roadmap item 3.2 (PR #87)
 
