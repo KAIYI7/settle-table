@@ -65,6 +65,7 @@ class DinerPlan:
     typed_texts: int
     stored_commands: int
     payment_details: bool
+    transfer_screenshots: int
     linked_account: bool
     open_session: bool
     notion: tuple
@@ -268,6 +269,11 @@ def _typed_commands(db, meal_id, participant_id):
     return found
 
 
+# Waiting reports this person sent or is to receive: a picture sent to them can name them too.
+_SCREENSHOTS = '''FROM transfer_screenshots WHERE meal_id=? AND report_id IN
+    (SELECT report_id FROM pending_transfers WHERE meal_id=? AND ? IN (sender_id, receiver_id))'''
+
+
 def plan_diner(db, meal_id, participant_id):
     _id(meal_id)
     _id(participant_id)
@@ -280,6 +286,9 @@ def plan_diner(db, meal_id, participant_id):
     pay = _has_table(db, 'payment_details') and db.execute(
         'SELECT 1 FROM payment_details WHERE meal_id=? AND participant_id=?',
         (meal_id, participant_id)).fetchone() is not None
+    screenshots = 0
+    if _has_table(db, 'transfer_screenshots'):
+        screenshots = db.execute(f'SELECT COUNT(*) {_SCREENSHOTS}', (meal_id, meal_id, participant_id)).fetchone()[0]
     linked = _has_table(db, 'account_meal_memberships') and db.execute(
         'SELECT 1 FROM account_meal_memberships WHERE meal_id=? AND participant_id=? AND revoked=0',
         (meal_id, participant_id)).fetchone() is not None
@@ -287,7 +296,8 @@ def plan_diner(db, meal_id, participant_id):
                          (meal_id, participant_id, time.time())).fetchone() is not None
     return DinerPlan(meal_id, participant_id, row[0], new_name, requests,
                      len(_typed_rows(db, meal_id, participant_id)),
-                     len(_typed_commands(db, meal_id, participant_id)), pay, linked, session, _notion(db, meal_id))
+                     len(_typed_commands(db, meal_id, participant_id)), pay, screenshots, linked, session,
+                     _notion(db, meal_id))
 
 
 def remove_diner_rows(db, plan):
@@ -296,6 +306,8 @@ def remove_diner_rows(db, plan):
     db.execute('UPDATE join_requests SET display_name=? WHERE meal_id=? AND participant_id=?', (plan.new_name, *key))
     if plan.payment_details:
         db.execute('DELETE FROM payment_details WHERE meal_id=? AND participant_id=?', key)
+    if plan.transfer_screenshots:
+        db.execute(f'DELETE {_SCREENSHOTS}', (plan.meal_id, *key))
     for table, column, rowid in _typed_rows(db, *key):
         db.execute(f'UPDATE {table} SET {column}=NULL WHERE rowid=?', (rowid,))
     for command_id, body in _typed_commands(db, *key):

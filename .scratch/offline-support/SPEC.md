@@ -20,8 +20,8 @@ the person can no longer see what they owe. The same happens while the host rest
 - **F3 One saved bill.** The browser keeps a short summary of the last bill opened: meal name, the
   person's own name, their items and portions, their share, and whom they pay or are paid by. One
   bill only, read-only, with the time it was saved.
-- **F4 Not kept.** Payment numbers, bank labels, QR codes, receipt photos, invitations, recovery
-  links, credentials, other people's items and other people's balances.
+- **F4 Not kept.** Payment numbers, bank labels, QR codes, receipt photos, transfer screenshots (or
+  that there is one), invitations, recovery links, credentials, other people's items and other people's balances.
 - **F5 Goes away.** The saved bill is deleted when the person leaves the room, signs out, is told
   their session for that meal has ended, or has to choose between two seats; when their account
   turns out to be signed out; and 24 hours after it was last refreshed (on the next time the app

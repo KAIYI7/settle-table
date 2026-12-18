@@ -764,6 +764,18 @@ print(f'  Schema Migration: public_url and share_with_diners verified present')
 > ```powershell
 > docker compose exec settletable python -c "import sqlite3; c = sqlite3.connect('/data/settletable.sqlite'); c.execute('PRAGMA secure_delete=ON'); c.execute('DELETE FROM payment_details'); c.commit()"
 > ```
+>
+> **Rolling back to an image from before transfer screenshots (December 2026), without restoring the database:**
+> the database keeps a trigger that still deletes a screenshot when its payment is answered, even under the
+> older version, though without overwriting the deleted bytes. But that version does not delete them when a
+> seat changes hands, and its `remove-diner` leaves them. Empty the table before starting the newer version
+> again, and before you report any deletion made in the meantime as done, so a new person in a seat cannot
+> see a screenshot meant for someone else. Then run `compact` (see `data_deletion.md`). Senders can add
+> them again.
+>
+> ```powershell
+> docker compose exec settletable python -c "import sqlite3; c = sqlite3.connect('/data/settletable.sqlite'); c.execute('PRAGMA secure_delete=ON'); c.execute('DELETE FROM transfer_screenshots'); c.commit()"
+> ```
 
 If container health check fails or post-migration verification is inconclusive:
 1. Ensure operations execute from repository root:

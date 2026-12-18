@@ -4,7 +4,7 @@
  * The browser talks to a small proxy that can fail the way a real connection does: cut off, host
  * down behind Cloudflare (530), or never answering. Covers opening every kind of page without
  * signal, the saved bill and what it must not hold, recovery, a deploy, expiry, leaving, an ended
- * session, signing out, and that only public files are stored.
+ * session, signing out, that only public files are stored, and that a transfer screenshot never is.
  */
 import { spawn } from 'node:child_process';
 import fs, { existsSync } from 'node:fs';
@@ -85,10 +85,15 @@ class CDPPage {
   async send(method, params = {}) {
     await this.ready;
     const id = ++this.id;
+    let timer;
     return new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        this.callbacks.delete(id);
+        reject(new Error(`No answer from Chrome in 60 s: ${method} ${params.expression?.slice(0, 200) ?? ''}`));
+      }, 60000);
       this.callbacks.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
-    });
+    }).finally(() => clearTimeout(timer));
   }
 
   async evaluate(expr) {
@@ -304,11 +309,12 @@ async function checkWorkerWithBrokenStorage() {
 
 // Passes requests on to the app, or fails them. `log` holds what reached it, as "METHOD path".
 async function startProxy(target) {
-  const proxy = { mode: 'ok', log: [], api: null, hung: [], tamper: null };
+  const proxy = { mode: 'ok', log: [], api: null, hung: [], tamper: null, cutFor: null, cuts: 0 };
   const server = http.createServer(async (req, res) => {
-    const mode = (proxy.api && req.url.startsWith('/api/')) ? proxy.api : proxy.mode;
+    const mode = proxy.cutFor && req.headers['x-test-phone'] === proxy.cutFor ? 'cut'
+      : (proxy.api && req.url.startsWith('/api/')) ? proxy.api : proxy.mode;
     proxy.log.push(`${req.method} ${req.url}`);
-    if (mode === 'cut') { req.socket.destroy(); return; }
+    if (mode === 'cut') { proxy.cuts += 1; req.socket.destroy(); return; }
     if (mode === 'hang') { proxy.hung.push(req); return; }
     if (mode === 'down') { res.writeHead(530, { 'Content-Type': 'text/html' }); res.end('<h1>Error 1033</h1>'); return; }
     if (mode === 'half') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":tr'); return; }
@@ -367,7 +373,7 @@ async function main() {
     const meal = `${O}/#/meal/${MEAL}`;
 
     await checkWorkerWithBrokenStorage();
-    console.log('[1/10] A finalized meal where Bob owes Alice, with payment details...');
+    console.log('[1/11] A finalized meal where Bob owes Alice, with payment details...');
     await alice.load(`${O}/`, home);
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: '<b>Bob</b>', organizer: false },
@@ -404,7 +410,7 @@ async function main() {
     await alice.ev(`__setValue('pay-account-input', '${SECRET}'); __setValue('pay-label-input', 'Secret Bank'); document.getElementById('pay-form').requestSubmit(); true`);
     await bob.wait(`document.querySelector('.pay-to-account')?.textContent.includes('${SECRET}')`);
 
-    console.log('[2/10] What is kept on the device...');
+    console.log('[2/11] What is kept on the device...');
     const bill = JSON.parse(await saved(bob));
     assert(Object.keys(bill).sort().join() === 'account,finalized,items,meal_id,name,saved_at,settled,share_sen,transfers,v', `saved fields ${Object.keys(bill)}`);
     assert(bill.share_sen === 2000 && JSON.stringify(bill.transfers) === '[{"pay":true,"name":"Alice","sen":2000}]', `saved bill ${JSON.stringify(bill)}`);
@@ -418,7 +424,7 @@ async function main() {
       && ['app.js', 'logo.png', 'style.css'].every((n, i) => new RegExp(`^/static/${n.replace('.', '\\.')}\\?v=[0-9a-f]{16}$`).test(urls[i + 1]));
     assert(onlyPublic(await storedUrls()), `stored files ${await storedUrls()}`);
 
-    console.log('[3/10] Reload without signal, with the host down, and with a connection that never answers...');
+    console.log('[3/11] Reload without signal, with the host down, and with a connection that never answers...');
     for (const mode of ['cut', 'down', 'hang']) {
       proxy.set(mode);
       const began = Date.now();
@@ -439,7 +445,7 @@ async function main() {
       assert(await bob.ev('document.documentElement.scrollWidth <= window.innerWidth'), `no sideways scrolling at ${width}px`);
     }
 
-    console.log('[4/10] Try again, links while offline, and opening by itself once the signal is back...');
+    console.log('[4/11] Try again, links while offline, and opening by itself once the signal is back...');
     proxy.set('cut');
     await bob.click('#offline-retry-btn');
     await bob.wait("document.getElementById('offline-status').textContent === 'Still no connection.'");
@@ -498,7 +504,7 @@ async function main() {
     await bob.wait(inMeal, 45000);
     proxy.api = null;
 
-    console.log('[5/10] Losing signal inside the app, and answers that are not "offline"...');
+    console.log('[5/11] Losing signal inside the app, and answers that are not "offline"...');
     await bob.ev("location.hash = '#/'; true");
     await bob.wait(home);
     proxy.set('cut');
@@ -520,14 +526,14 @@ async function main() {
     assert(await saved(bob) !== null, 'a busy server does not delete the saved bill');
     proxy.api = null;
 
-    console.log('[6/10] An invite link opened without signal works later, and its token is not stored...');
+    console.log('[6/11] An invite link opened without signal works later, and its token is not stored...');
     proxy.set('cut');
     await bob.load(`${O}/invite/${caraToken}`, OFFLINE);
     proxy.set('ok');
     await bob.wait("!document.getElementById('offline-title') && document.querySelector('#app').textContent.includes('Cara')", 12000);
     assert(onlyPublic(await storedUrls()), `stored files after an invite ${await storedUrls()}`);
 
-    console.log('[7/10] Other pages are left alone, and online pages come from the network...');
+    console.log('[7/11] Other pages are left alone, and online pages come from the network...');
     proxy.set('cut');
     await bob.page.navigate(`${O}/privacy`);
     await bob.wait("location.href.startsWith('chrome-error:') || !document.querySelector('#app')");
@@ -537,7 +543,102 @@ async function main() {
     await bob.load(meal, inMeal); // also proves that the hung load in step 3 no longer holds this one up
     assert(proxy.log.includes('GET /'), `an online load asks the server for the page: ${proxy.log}`);
 
-    console.log('[8/10] A deploy reaches the browser, online and then offline...');
+    console.log('[8/11] A transfer screenshot is never kept, and is gone once deleted or the seat changes hands...');
+    const SHOTS = `/api/meals/${MEAL}/transfer-screenshots`;
+    const attach = async () => {
+      const sent = await bob.ev(`(async () => {
+        const s = (await __get('/api/meals/${MEAL}/snapshot')).body;
+        const r = await __post('/api/meals/${MEAL}/apply', { command_id: 'c-' + crypto.randomUUID(), kind: 'ReportTransfer',
+          expected_revision: s.revision, sender_id: 'bob', receiver_id: 'alice', amount_sen: 100, note: null });
+        const id = (await __get('/api/meals/${MEAL}/snapshot')).body.pending_transfers.find((t) => t.status === 'pending').report_id;
+        const c = document.createElement('canvas'); c.width = 60; c.height = 120; c.getContext('2d').fillRect(5, 5, 20, 20);
+        const data = c.toDataURL('image/png').split(',')[1];
+        return { report: r.status, id, data, shot: (await __post('${SHOTS}/' + id, { content_type: 'image/png', data })).status }; })()`);
+      assert(sent.report === 200 && sent.shot === 200, `report with a screenshot ${JSON.stringify(sent)}`);
+      for (const b of [bob, alice]) {
+        await b.wait(`document.querySelector('.shot-view-btn[data-report="${sent.id}"]')`);
+        await b.click(`.shot-view-btn[data-report="${sent.id}"]`);
+        await b.wait("document.querySelector('#shot-dialog .shot-full')?.naturalWidth === 60");
+      }
+      // The exact address the page used, version and all.
+      sent.url = await bob.ev("(() => { const u = new URL(document.querySelector('#shot-dialog .shot-full').src); return u.pathname + u.search; })()");
+      return sent;
+    };
+    // Every place a page can keep something, and the browser's own cache of what it has downloaded.
+    const inHttpCache = (b, url) => b.ev(`fetch('${url}', { cache: 'only-if-cached', mode: 'same-origin' }).then((r) => r.ok, () => false)`);
+    const nothingKept = async (b, { id, data, url }, when) => {
+      const kept = await b.ev(`(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage },
+        (await indexedDB.databases()).map((d) => d.name)]))()`);
+      for (const part of [id, data.slice(0, 60), 'screenshot', 'data:image']) assert(!kept.includes(part), `${when}: "${part}" is kept in ${kept}`);
+      assert(onlyPublic(await b.ev("(async () => { const out = []; for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) { const u = new URL(r.url); out.push(u.pathname + u.search); } return out.sort(); })()")), `${when}: only public files are stored`);
+      assert(url.startsWith(`${SHOTS}/${id}?v=`), `checks the right image: ${url}`);
+      assert(await inHttpCache(b, url) === false, `${when}: the browser has no copy of the image`);
+    };
+    const offlineWithoutIt = async (b, sent, when) => {
+      await b.load(meal, `${OFFLINE} && document.getElementById('saved-bill')`);
+      assert(await b.ev("!document.querySelector('#shot-dialog, .shot-panel, .shot-preview, .shot-full') && !/screenshot/i.test(document.getElementById('app').innerText)"), `${when}: the offline screen does not show or mention it`);
+      await nothingKept(b, sent, when);
+    };
+
+    // The sender and the person paid have both just looked at it.
+    const first = await attach();
+    const icon = await bob.ev("fetch('/manifest.webmanifest').then((r) => r.json()).then((m) => m.icons.map((i) => i.src).find((s) => s.includes('icon-512')))");
+    for (const b of [bob, alice]) {
+      assert(await b.ev(`fetch('${first.url}').then((r) => r.status)`) === 200, 'the address works online');
+      // A public file the worker leaves to the browser does get cached, so the check can tell.
+      await b.ev(`fetch('${icon}').then((r) => r.blob()).then(() => true)`);
+      assert(await inHttpCache(b, icon) === true, 'the cache check finds a file that is cached');
+      await nothingKept(b, first, 'online');
+    }
+    for (const mode of ['cut', 'down']) {
+      proxy.set(mode);
+      for (const b of [bob, alice]) await offlineWithoutIt(b, first, mode);
+    }
+    // Answered while Bob's phone has no signal: he is the only one cut off.
+    proxy.set('ok');
+    await alice.wait(inMeal, 12000);
+    await bob.wait(inMeal, 12000);
+    await bob.click(`.shot-view-btn[data-report="${first.id}"]`);
+    await bob.wait("document.querySelector('#shot-dialog[open]')");
+    proxy.cutFor = 'settle-offline-bob';
+    await bob.page.send('Network.enable');
+    await bob.page.send('Network.setExtraHTTPHeaders', { headers: { 'X-Test-Phone': 'settle-offline-bob' } });
+    const decline = (id) => apply(`(f) => ({ kind: 'DeclineTransfer', expected_revision: f.revision, report_id: '${id}', reason: null })`);
+    await decline(first.id);
+    await alice.wait(`!document.querySelector('.shot-view-btn[data-report="${first.id}"]')`);
+    const cutsBefore = proxy.cuts;
+    for (let i = 0; i < 100 && proxy.cuts === cutsBefore; i++) await new Promise((r) => setTimeout(r, 100));
+    assert(proxy.cuts > cutsBefore && await bob.ev("Boolean(document.querySelector('#shot-dialog[open]'))"), 'Bob is cut off and cannot know yet');
+    proxy.cutFor = null;
+    await bob.wait("!document.getElementById('shot-dialog') && !document.querySelector('.shot-panel')");
+    assert(await bob.ev(`fetch('${first.url}').then((r) => r.status)`) === 404, 'deleted with the answer');
+    proxy.set('cut');
+    await offlineWithoutIt(bob, first, 'after it was deleted');
+    proxy.set('ok');
+    await bob.wait(inMeal, 12000);
+
+    // Someone new takes Bob's seat while his phone has no signal.
+    const second = await attach();
+    proxy.cutFor = 'settle-offline-bob';
+    const redeem = async (token) => fetch(`${server.origin}/api/meals/${MEAL}/invitations/redeem`, { method: 'POST',
+      headers: { Origin: server.origin, 'X-SettleTable-Action': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invitation_token: token }) });
+    assert((await redeem(await invite('bob'))).status === 200, "someone new takes Bob's seat");
+    await alice.wait("!document.getElementById('shot-dialog') && !document.querySelector('.shot-view-btn')");
+    await offlineWithoutIt(bob, second, "offline, after Bob's seat changed hands");
+    proxy.cutFor = null;
+    await bob.wait("document.getElementById('clear-invalid-session-btn')", 12000);
+    assert(await saved(bob) === null, "the old holder's saved bill goes too");
+    await nothingKept(bob, second, "back online, after Bob's seat changed hands");
+    // Give Bob his seat back for the steps below.
+    const again = await bob.ev(`__post('/api/meals/${MEAL}/invitations/redeem', { invitation_token: ${JSON.stringify(await invite('bob'))} })`);
+    assert(again.status === 200, 'Bob is back');
+    await bob.load(meal, inMeal);
+    assert(await bob.ev(`state.snapshot.transfer_screenshots.length`) === 0, 'and a new holder of the seat sees none');
+    await decline(second.id);
+    await bob.wait("!state.snapshot.pending_transfers.some((t) => t.status === 'pending')");
+
+    console.log('[9/11] A deploy reaches the browser, online and then offline...');
     // The browser's own update check hung in step 3 too. A page cannot cancel that one, and the next
     // check waits for it, until the phone drops the dead connection. The rest stay hung.
     const checks = proxy.hung.filter((req) => req.url === '/sw.js');
@@ -568,7 +669,7 @@ async function main() {
     proxy.set('ok');
     await bob.wait(inMeal, 12000);
 
-    console.log('[9/10] The saved bill expires, and goes when the person leaves or their session ends...');
+    console.log('[10/11] The saved bill expires, and goes when the person leaves or their session ends...');
     const original = await saved(bob);
     for (const [why, change] of [['a day old', 'b.saved_at -= 24 * 3600 * 1000'], ['from the future', 'b.saved_at += 3600 * 1000'], ['another format', 'b.v = 2']]) {
       proxy.set('cut');
@@ -610,7 +711,7 @@ async function main() {
     await alice.load(meal, "document.getElementById('clear-invalid-session-btn')");
     assert(await saved(alice) === null, 'opening a meal whose session ended deletes its bill');
 
-    console.log('[10/10] Signing out, here or from another device...');
+    console.log('[11/11] Signing out, here or from another device...');
     const reg = await bob.ev(`__post('/api/auth/register', { email: 'bob@example.com', password: ${JSON.stringify(PASSWORD)}, display_name: 'Bob' }).then((r) => r.status)`);
     assert(reg === 201 || reg === 200, `register ${reg}`);
     await bob.load(`${O}/#/account`, "state.account?.signed_in");

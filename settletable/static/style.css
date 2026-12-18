@@ -3979,6 +3979,70 @@ input[type=number].ocr-edit-item-qty:focus {
   display: none;
 }
 
+/* ==========================================================================
+   Transfer screenshot on a reported reimbursement
+   ========================================================================== */
+.shot-field {
+  margin-top: 4px;
+}
+
+.shot-field-label,
+.shot-panel-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.shot-preview {
+  display: block;
+  max-width: 160px;
+  max-height: 280px;
+  margin-top: 8px;
+  object-fit: contain;
+  object-position: left top;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+.shot-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.shot-panel {
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-main);
+}
+
+.shot-hint {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  text-align: right;
+  white-space: normal;
+}
+
+/* Bank screenshots are tall: full width, and the dialog scrolls. */
+.shot-full {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 8px;
+  background: #fff;
+  border-radius: var(--radius-sm);
+}
+
+.shot-full[hidden] {
+  display: none;
+}
+
 /* Can't reach the site, and the saved bill (SPEC offline-support) */
 .offline-card .card-title:focus { outline: none; }
 .offline-status { min-height: 1.4em; margin: 10px 0 0; }

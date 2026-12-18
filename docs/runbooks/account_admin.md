@@ -39,7 +39,7 @@ Without `--confirm` nothing changes. Check the printed meal, organizer name and 
 
 ## 3. Apply
 
-Run the same command again with `--confirm` added. The account can then open the meal from My meals with full organizer controls. The command records an `admin_linked_organizer` audit event.
+Run the same command again with `--confirm` added. The account can then open the meal from My meals with full organizer controls. The command records an `admin_linked_organizer` audit event. It also deletes any transfer screenshots on the organizer's waiting payments, because someone new can now open that seat. The person who sent each one can add it again.
 
 The command always plans read-only first, so it refuses, and changes nothing, when:
 - the meal or account does not exist, or the account is suspended;
