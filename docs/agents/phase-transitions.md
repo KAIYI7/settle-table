@@ -44,6 +44,7 @@
 | Backup reports | Turned on by adding `report_repo` to the host's settings. The first value is the real result of the 04:00 run on 16 December, copied by hand through the same `gh` sign-in |
 | Proven later | The test email reached the owner (2026-12-16, screenshot). The 04:00 backup on 2026-12-17 reported its own success. Two scheduled runs passed |
 | Falls short | GitHub made 2 scheduled runs in about 20 hours instead of one every 15 minutes, also after [PR #89](https://github.com/KAIYI7/settle-table/pull/89) (`66a85a2`) changed the times. Good enough for backups, too slow for outages. Cloudflare's Tunnel Health Alert is recommended to the owner for those |
+| Closed on 2026-12-20 | The owner turned on Cloudflare's Tunnel Health Alert by email and reported that its test email arrived. Not tested with a real outage. A broken app behind a working tunnel is still noticed only by the slower GitHub check |
 
 ## 2026-12-16 — Payment details and QR code on the settle-up screen, roadmap item 4.1 (PR #86)
 
