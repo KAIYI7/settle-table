@@ -1,5 +1,24 @@
 # Phase transition decisions
 
+## 2026-12-20 — One payment, counted once (PR #93)
+
+**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #93](https://github.com/KAIYI7/settle-table/pull/93) closes the double count found in the review of PR #92. Whoever makes a payment count must say it is a separate payment if another is already there for the same people; otherwise the server refuses with `possible_double_count` and changes nothing. It covers money between diners and restaurant payments. Risk class **HIGH**: financial correctness. Design and reasons: [`.scratch/no-double-count/SPEC.md`](../../.scratch/no-double-count/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Reproduced first | PASS: on `c9cbea0` the new tests showed the double count for both kinds of payment, in both orders |
+| Independent review | PASS after two rounds by a reviewer who did not write the code, with no blocker or major finding. Both minor points (no test with two creditors; a question whose OK the server would refuse) and two nits were fixed. The second round approved `5869fb0`; the only later change is one line and its comment in an older browser script, which the reviewer did not see |
+| Server and page agree | PASS: the reviewer compared the page's limit with the server's answer for 599 random confirmations and found no difference |
+| Simultaneous requests and failures | PASS: races on separate database connections let one request win and refuse the other; a failure before saving leaves the report waiting; a retry is counted once. Two simultaneous requests over HTTP were not tested |
+| Stored data | PASS: no schema change. The reviewer opened a database made by the old code, with a double count in it: its stored payment requests replayed and nothing changed. The production database was not opened |
+| Older tests changed | Five Python tests and two steps in `tools/verify_transfer_screenshot_flow.mjs` record a real second payment and now say so. Hosted CI found one of those two steps on `5869fb0` |
+| Local regression | PASS: 1014 Python tests on `5869fb0`. All 20 Node scripts in the CI workflow passed in one run, the new one included; the app code was the same as in `a293fcf` |
+| Hosted CI | PASS on the exact head `a293fcf` ([run 50645817121](https://github.com/KAIYI7/settle-table/actions/runs/50645817121)) |
+| Merge | PASS: `aaf24c2`, non-fast-forward, parents `c9cbea0` and `a293fcf`; its tree equals the tested head |
+| Left as they are | "Only RM 0.00 is left to pay" is imprecise when it is the receiver who is owed nothing more; the report forms do not mention a report that is still waiting |
+| Not tested | Safari, iOS and Firefox |
+| Deploy | Waiting for the owner's go-ahead. No migration is needed |
+
 ## 2026-12-20 — "I've Sent Payment" for an organizer who owes (PR #92)
 
 **Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #92](https://github.com/KAIYI7/settle-table/pull/92) fixes a button that did nothing: the report form was drawn only in the diner's own card, so an organizer who owed money could not open it. The form now also appears under the suggested transfers for an organizer who owes. The organizer's direct recording form is unchanged. Risk class **HIGH** because it is part of confirming payments, although only browser code changed.
@@ -12,7 +31,7 @@
 | Local regression | PASS on `9a59e28`: 993 Python tests and all 19 browser tests in the CI workflow. `verify_financial_export.mjs` and `verify_context_aware_navigation.mjs` failed at first while other tests were running, and passed when run alone |
 | Hosted CI | PASS on the exact head `9a59e28` ([run 50595087712](https://github.com/KAIYI7/settle-table/actions/runs/50595087712)) |
 | Merge | PASS: `a58bbe1`, non-fast-forward, parents `5c757c2` and `9a59e28` |
-| Open risk, older than this change | Direct recording ignores a waiting report. If RM 10 of a RM 20 debt is reported and also recorded directly, confirming the report counts RM 20. The reviewer reproduced it on a temporary database |
+| Open risk, older than this change (fixed in PR #93) | Direct recording ignores a waiting report. If RM 10 of a RM 20 debt is reported and also recorded directly, confirming the report counts RM 20. The reviewer reproduced it on a temporary database |
 | Not tested | Safari, iOS and Firefox; several people owed at once; a partly funded bill |
 | Deploy | Waiting for the owner's go-ahead |
 
