@@ -7283,6 +7283,14 @@ function renderPeerSettlementCard(snap) {
     `;
   }
 
+  // An organizer who owes reports it like any diner, so the person paid still confirms. They have no
+  // personal card, so the form goes under the suggested transfers, where "I've Sent Payment" is.
+  let organizerReportFormHtml = '';
+  if (snap.is_organizer && debtors.some(d => d.participant_id === currentUserId)
+      && (creditors.length > 0 || transferFormFor(snap))) {
+    organizerReportFormHtml = renderTransferForm(snap, creditors);
+  }
+
   // Diner personalized settlement summary card
   let dinerPersonalCardHtml = '';
   if (!snap.is_organizer) {
@@ -7397,6 +7405,7 @@ function renderPeerSettlementCard(snap) {
           Suggested Peer Transfers
         </div>
         ${suggestionsHtml}
+        ${organizerReportFormHtml}
       </div>
 
       <!-- Outstanding Balances Table -->

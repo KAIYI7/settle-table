@@ -240,6 +240,33 @@ class TestCollaborativePaymentBackend(unittest.TestCase):
         self.assertEqual(xfer.confirmed_by, 'alice')
         self.assertEqual(xfer.confirmed_by_name, 'Alice')
 
+    def test_organizer_who_owes_reports_and_the_recipient_confirms(self):
+        self._setup_finalized_meal()
+        snap = self.auth.snapshot(self.alice_cred, self.meal_id)
+        self.auth.apply(self.alice_cred, self.meal_id, RecordContribution('cmd-fund', snap.revision, 'bob', 10000, 'card'))
+
+        # Alice organizes and owes Bob 2000. She cannot report for another debtor.
+        snap = self.auth.snapshot(self.alice_cred, self.meal_id)
+        with self.assertRaises(AuthorityError) as ctx:
+            self.auth.apply(self.alice_cred, self.meal_id, ReportTransfer('cmd-o-other', snap.revision, 'charlie', 'bob', 1000))
+        self.assertEqual(ctx.exception.code, 'not_the_sender')
+        report_id = self.auth.apply(self.alice_cred, self.meal_id,
+                                    ReportTransfer('cmd-o-rep', snap.revision, 'alice', 'bob', 2000)).report_id
+
+        # Organizing the meal does not let her confirm her own payment.
+        snap = self.auth.snapshot(self.alice_cred, self.meal_id)
+        with self.assertRaises(AuthorityError) as ctx:
+            self.auth.apply(self.alice_cred, self.meal_id, ConfirmTransfer('cmd-o-self', snap.revision, report_id))
+        self.assertEqual(ctx.exception.code, 'not_the_recipient')
+        owed = {b.participant_id: b.outstanding_net_balance_sen for b in snap.settlement.outstanding_net_balances}
+        self.assertEqual(owed['alice'], -2000)
+
+        self.auth.apply(self.bob_cred, self.meal_id, ConfirmTransfer('cmd-b-conf', snap.revision, report_id))
+        snap = self.auth.snapshot(self.alice_cred, self.meal_id)
+        owed = {b.participant_id: b.outstanding_net_balance_sen for b in snap.settlement.outstanding_net_balances}
+        self.assertEqual(owed['alice'], 0)
+        self.assertEqual((snap.transfers[0].reported_by, snap.transfers[0].confirmed_by), ('alice', 'bob'))
+
     def test_peer_reimbursement_decline_and_cancel(self):
         self._setup_finalized_meal()
         snap = self.auth.snapshot(self.alice_cred, self.meal_id)
