@@ -5,7 +5,8 @@
  * Alice organizes and paid half; Dee paid the other half. Bob and Cara owe. Covers the report form
  * surviving polls, attaching while reporting, metadata removal and readability of a tall bank
  * screenshot, who sees what, replace and remove while someone looks, a failed attach, deletion
- * when the report is answered, a seat changing hands, an ended session, and the 320 and 375px layouts.
+ * when the report is answered, a seat changing hands, an ended session, the 320 and 375px layouts,
+ * and an organizer who owes money reporting it like any diner.
  */
 import { spawn } from 'node:child_process';
 import fs, { existsSync } from 'node:fs';
@@ -355,7 +356,7 @@ async function main() {
     const inMeal = "document.getElementById('peer-settlement-card')";
     const enter = async (b) => { await b.load(`${O}/#/meal/${MEAL}`, inMeal); await b.ev(PAGE_SHOTS); };
 
-    console.log('[1/13] Finalized meal: Alice and Dee are owed RM 15 each; Bob owes 20 and Cara 10...');
+    console.log('[1/14] Finalized meal: Alice and Dee are owed RM 15 each; Bob owes 20 and Cara 10...');
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: 'Bob', organizer: false },
@@ -397,8 +398,9 @@ async function main() {
       assert(joined.status === 200, `${who} could not join`);
     }
     for (const b of [alice, bob, cara, dee]) await enter(b);
+    assert(await alice.ev("!document.getElementById('toggle-custom-diner-transfer-btn')"), 'an organizer who is owed money has nothing to report');
 
-    console.log('[2/13] A half-filled report survives polls and other people\'s changes...');
+    console.log('[2/14] A half-filled report survives polls and other people\'s changes...');
     await bob.click('#toggle-custom-diner-transfer-btn');
     await bob.wait("document.getElementById('diner-xfer-receiver-select')");
     assert(await bob.ev("document.getElementById('diner-xfer-receiver-select').value") === '', 'nobody is picked for the sender');
@@ -423,7 +425,7 @@ async function main() {
     let layout = JSON.parse(await bob.ev(LAYOUT));
     assert(layout.overflow <= 0 && layout.small.length === 0, `form layout at 375px: ${JSON.stringify(layout)}`);
 
-    console.log('[3/13] Reporting attaches the screenshot; metadata is gone and the text keeps its detail...');
+    console.log('[3/14] Reporting attaches the screenshot; metadata is gone and the text keeps its detail...');
     await bob.click('#submit-diner-transfer-btn');
     await bob.wait("!document.getElementById('diner-report-transfer-form') && document.querySelector('.shot-panel .shot-view-btn')", 30000);
     const bobReport = await bob.ev("state.snapshot.pending_transfers.find((t) => t.sender_id === 'bob' && t.status === 'pending').report_id");
@@ -436,7 +438,7 @@ async function main() {
     assert(stored.textDiff < 6, `small text must stay sharp, got ${stored.textDiff}`);
     assert(await bob.ev("!JSON.stringify(state.snapshot.pending_transfers).includes('image')"), 'the report itself carries no image');
 
-    console.log('[4/13] Only Dee, who is paid, and Bob, who paid, can see it...');
+    console.log('[4/14] Only Dee, who is paid, and Bob, who paid, can see it...');
     await dee.wait(`document.querySelector('.shot-view-btn[data-report="${bobReport}"]')`);
     assert((await dee.text('.shot-panel')).includes('Bob attached a transfer screenshot for RM 10.00'), 'the receiver is told');
     assert((await dee.ev("[...document.querySelectorAll('.shot-hint')].map((e) => e.textContent).join()")).includes('Check your bank or e-wallet before confirming.'),
@@ -461,7 +463,7 @@ async function main() {
     await dee.ev('fetchSnapshot(true)');
     assert(await dee.ev("Boolean(document.querySelector('#shot-dialog[open]'))"), 'a redraw must not close the viewer');
 
-    console.log('[5/13] Replaced or removed while Dee looks: the viewer closes and says why...');
+    console.log('[5/14] Replaced or removed while Dee looks: the viewer closes and says why...');
     await bob.click('.shot-replace-btn');
     await bob.ev("(async () => __pick(await __bankShot(1080, 2400, 'image/png'), 'other.png'))()");
     await bob.wait("document.getElementById('shot-save-btn') && !document.getElementById('shot-save-btn').disabled", 30000);
@@ -480,7 +482,7 @@ async function main() {
     await bob.wait("!document.querySelector('.shot-remove-btn')");
     assert(!(await bob.text('#alert-container')).includes('no longer attached'), 'removing your own is not reported as lost');
 
-    console.log('[6/13] A very long screenshot is made to fit and stays readable...');
+    console.log('[6/14] A very long screenshot is made to fit and stays readable...');
     await bob.click('.shot-replace-btn');
     await bob.ev("(async () => __pick(await __bankShot(1080, 6000, 'image/png'), 'long.png'))()");
     await bob.wait("document.getElementById('shot-save-btn') && !document.getElementById('shot-save-btn').disabled", 30000);
@@ -496,7 +498,7 @@ async function main() {
     await screenshot(dee.page, 'receiver-long-375');
     await dee.click('#shot-close-btn');
 
-    console.log('[7/13] Confirming deletes it...');
+    console.log('[7/14] Confirming deletes it...');
     await dee.click(`.confirm-pending-transfer-btn[data-id="${bobReport}"]`);
     await dee.wait(`!state.snapshot.pending_transfers.some((t) => t.report_id === '${bobReport}' && t.status === 'pending')`);
     for (const b of [bob, dee]) {
@@ -504,7 +506,7 @@ async function main() {
     }
     await bob.wait("!document.querySelector('.shot-panel')");
 
-    console.log('[8/13] A failed attach keeps the report and the image, ready to try again...');
+    console.log('[8/14] A failed attach keeps the report and the image, ready to try again...');
     await bob.click('#toggle-custom-diner-transfer-btn');
     await bob.ev(`(() => { const s = document.getElementById('diner-xfer-receiver-select'); s.value = 'alice';
       s.dispatchEvent(new Event('change', { bubbles: true })); __setValue('diner-xfer-amount-input', '5.00'); return true; })()`);
@@ -522,14 +524,14 @@ async function main() {
     await bob.click('#shot-save-btn');
     await bob.wait('document.querySelector(".shot-remove-btn")');
 
-    console.log('[9/13] The organizer sees one sent to her, and declining deletes it...');
+    console.log('[9/14] The organizer sees one sent to her, and declining deletes it...');
     await alice.wait(`document.querySelector('.shot-view-btn[data-report="${toAlice}"]')`);
     assert(await alice.ev('state.snapshot.transfer_screenshots.length') === 1, 'only her own');
     await alice.click(`.decline-pending-transfer-btn[data-id="${toAlice}"]`);
     await alice.wait('state.snapshot.transfer_screenshots.length === 0');
     assert(await bob.ev(`fetch('${SHOTS}/${toAlice}').then((r) => r.status)`) === 404, 'declined: gone');
 
-    console.log('[10/13] The organizer declining someone else\'s report deletes it too...');
+    console.log('[10/14] The organizer declining someone else\'s report deletes it too...');
     const caraToDee = await report(cara, 'dee', 200);
     await cara.ev(`(async () => __post('${SHOTS}/${caraToDee}', { content_type: 'image/png',
       data: await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); __bankShot(300, 600, 'image/png').then((b) => f.readAsDataURL(b)); }) }))()`);
@@ -538,7 +540,7 @@ async function main() {
     await cara.wait(`!state.snapshot.pending_transfers.some((t) => t.report_id === '${caraToDee}' && t.status === 'pending')`);
     assert(await cara.ev(`fetch('${SHOTS}/${caraToDee}').then((r) => r.status)`) === 404, 'declined by the organizer: gone');
 
-    console.log('[11/13] Dee\'s seat gets a new holder: the image goes, Cara is told, and Dee\'s old browser loses it...');
+    console.log('[11/14] Dee\'s seat gets a new holder: the image goes, Cara is told, and Dee\'s old browser loses it...');
     const caraAgain = await report(cara, 'dee', 200);
     await cara.wait(`document.querySelector('.shot-replace-btn[data-report="${caraAgain}"]')`);
     await cara.click(`.shot-replace-btn[data-report="${caraAgain}"]`);
@@ -577,7 +579,7 @@ async function main() {
     await dee.wait("!document.getElementById('shot-dialog') && !document.querySelector('.shot-panel')");
     assert(await dee.ev('state.payNotice') === 'ended', 'the old holder\'s session has ended');
 
-    console.log('[12/13] A screenshot never moves to another recipient...');
+    console.log('[12/14] A screenshot never moves to another recipient...');
     await bob.click('#toggle-custom-diner-transfer-btn');
     const pickFor = async (who) => {
       await bob.ev(`(() => { const s = document.getElementById('diner-xfer-receiver-select'); s.value = '${who}';
@@ -599,7 +601,7 @@ async function main() {
     assert(await bob.ev('state.transferForm.receiver === "" && state.transferForm.image === null'), 'nothing is left aimed at Dee');
     await bob.click('#cancel-diner-transfer-form-btn');
 
-    console.log('[13/13] Bad files, leaving the meal, and the layout at 320px...');
+    console.log('[13/14] Bad files, leaving the meal, and the layout at 320px...');
     await cara.click(`.shot-replace-btn[data-report="${caraAgain}"]`);
     await cara.ev("__pick(new Blob(['%PDF-1.7 not an image'], { type: 'application/pdf' }), 'r.pdf')");
     await cara.wait("document.querySelector('.shot-panel .pay-form-error')?.textContent.includes('not a PDF')");
@@ -611,6 +613,53 @@ async function main() {
     await screenshot(cara.page, 'sender-panel-320');
     await cara.ev("location.hash = '#/'; true");
     await cara.wait('state.shotEdit === null && state.transferForm === null');
+
+    console.log('[14/14] An organizer who owes reports it like any diner, and the person paid confirms...');
+    const deeToken = await invite('dee');
+    await dee.load(`${O}/`, "document.getElementById('create-meal-form')");
+    assert((await dee.ev(`__post('/api/meals/${MEAL}/invitations/redeem', { invitation_token: ${JSON.stringify(deeToken)} })`)).status === 200, 'Dee is back');
+    await enter(dee);
+    // It turns out that Dee paid the whole bill: Alice now owes her own RM 15.
+    const aliceCard = await alice.ev("state.snapshot.contributions.find((c) => c.participant_id === 'alice' && c.status !== 'reversed').contribution_id");
+    await apply(`(f) => ({ kind: 'ReverseContribution', expected_revision: f.revision, contribution_id: '${aliceCard}', reason: null })`);
+    await apply("(f) => ({ kind: 'RecordContribution', expected_revision: f.revision, participant_id: 'dee', amount_sen: 3000, payment_method: 'card' })");
+    const owes = (who) => `state.snapshot.settlement.outstanding_net_balances.find((b) => b.participant_id === '${who}').outstanding_net_balance_sen`;
+    await alice.wait(`${owes('alice')} === -1500 && document.querySelector('.diner-report-sent-btn')`);
+    await alice.click('.diner-report-sent-btn');
+    const opened = await alice.ev(`(() => { const f = document.getElementById('diner-report-transfer-form'); const r = f?.getBoundingClientRect();
+      return { forms: document.querySelectorAll('#diner-report-transfer-form').length, visible: Boolean(r?.height),
+        who: document.getElementById('diner-xfer-receiver-select')?.value, amount: document.getElementById('diner-xfer-amount-input')?.value,
+        focus: document.activeElement.id }; })()`);
+    assert(opened.forms === 1 && opened.visible && opened.who === 'dee' && opened.amount === '15.00' && opened.focus === 'diner-xfer-amount-input',
+      `the button opens the filled-in form: ${JSON.stringify(opened)}`);
+    await alice.click('#cancel-diner-transfer-form-btn');
+    assert(await alice.ev("!document.getElementById('diner-report-transfer-form') && document.activeElement.id === 'toggle-custom-diner-transfer-btn'"), 'Cancel closes it');
+    await alice.click('.diner-report-sent-btn');
+    await alice.click('#xfer-shot-choose-btn');
+    await alice.ev("(async () => __pick(await __bankShot(1080, 2400, 'image/png'), 'o.png'))()");
+    await alice.wait("document.querySelector('.shot-field .shot-preview')?.naturalWidth > 0", 30000);
+    await alice.ev('fetchSnapshot(true)');
+    assert(await alice.ev("Boolean(document.querySelector('.shot-field .shot-preview'))"), 'the form survives a redraw');
+    for (const width of [320, 375]) {
+      await alice.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });
+      layout = JSON.parse(await alice.ev(LAYOUT));
+      assert(layout.overflow <= 0 && layout.small.length === 0, `organizer form layout at ${width}px: ${JSON.stringify(layout)}`);
+    }
+    await alice.ev("document.getElementById('diner-report-transfer-form').scrollIntoView({ block: 'center' }); true");
+    await screenshot(alice.page, 'organizer-form-375');
+    await alice.click('#submit-diner-transfer-btn');
+    await alice.wait("!document.getElementById('diner-report-transfer-form') && document.querySelector('.shot-remove-btn')", 30000);
+    const fromAlice = await alice.ev("state.snapshot.pending_transfers.find((t) => t.sender_id === 'alice' && t.status === 'pending').report_id");
+    assert(await alice.ev(`${owes('alice')} === -1500 && !document.querySelector('.confirm-pending-transfer-btn[data-id="${fromAlice}"]')`),
+      'nothing is settled yet, and the organizer cannot confirm her own payment');
+    await dee.wait(`document.querySelector('.shot-view-btn[data-report="${fromAlice}"]')`);
+    await dee.click(`.shot-view-btn[data-report="${fromAlice}"]`);
+    await dee.wait("document.querySelector('#shot-dialog[open] .shot-full')?.naturalWidth > 0");
+    await dee.click('#shot-close-btn');
+    await dee.click(`.confirm-pending-transfer-btn[data-id="${fromAlice}"]`);
+    await alice.wait(`${owes('alice')} === 0 && !document.querySelector('.diner-report-sent-btn')`);
+    assert(await alice.ev("!document.getElementById('toggle-custom-diner-transfer-btn')"), 'nothing left to report');
+    assert((await alice.text('#peer-settlement-card')).includes('Reported by Alice, confirmed by Dee'), 'the ledger says who confirmed');
 
     console.log('✅ Transfer screenshot E2E passed');
   } finally {
