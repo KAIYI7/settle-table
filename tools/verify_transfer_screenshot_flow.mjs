@@ -594,8 +594,8 @@ async function main() {
     await bob.wait("!document.querySelector('.shot-field .shot-preview')");
     assert((await bob.text('#xfer-form-error')).includes('changed who you paid'), 'says why the image went');
     await pickFor('dee');
-    // Dee is paid in full while Bob's form still names her.
-    await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'cara', receiver_id: 'dee', amount_sen: 500, note: null })");
+    // Dee is paid in full while Bob's form still names her. Cara's report of RM 2 is still waiting, so this is a separate payment.
+    await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'cara', receiver_id: 'dee', amount_sen: 500, note: null, separate_payment: true })");
     await bob.wait("document.getElementById('diner-xfer-receiver-select')?.value === '' && !document.querySelector('.shot-field .shot-preview')");
     assert((await bob.text('#xfer-form-error')).includes('no longer owed money'), 'asks again who was paid');
     assert(await bob.ev('state.transferForm.receiver === "" && state.transferForm.image === null'), 'nothing is left aimed at Dee');
