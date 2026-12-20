@@ -221,7 +221,7 @@ class ListingContentTests(MyMealsAuthorityCase):
         self.assertEqual(self.listing(self.alice).meals[0].money.outstanding_sen, 1200)
 
         rev = self.revision(m1['O'], 'm1')
-        self.authority.apply(m1['O'], 'm1', RecordTransfer('x2', rev, 'B', 'O', 1200))
+        self.authority.apply(m1['O'], 'm1', RecordTransfer('x2', rev, 'B', 'O', 1200, separate_payment=True))
         self.assert_matches_snapshot('m1', m1)
         for account in (self.alice, self.bob):
             meal = self.listing(account).meals[0]

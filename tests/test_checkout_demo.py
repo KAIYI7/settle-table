@@ -90,8 +90,8 @@ class DemoFixture(unittest.TestCase):
         s = self.snap()
         self.apply(RecordContribution('pay', s.revision, payer, 2363, 'card'))
 
-    def record_transfer(self, command_id, sender, amount, receiver='A'):
-        self.apply(RecordTransfer(command_id, self.snap().revision, sender, receiver, amount))
+    def record_transfer(self, command_id, sender, amount, receiver='A', **extra):
+        self.apply(RecordTransfer(command_id, self.snap().revision, sender, receiver, amount, **extra))
 
     def request(self, sender='B', amount=863, who='A', client=None):
         return request_checkout_demo(self.authority, self.cred[who], 'meal', self.cfg, client or self.client,
@@ -621,7 +621,7 @@ class SuggestionParityTests(DemoFixture):
             elif step == 1:
                 self.apply(ReportTransfer('pending', self.snap().revision, 'C', 'A', 100), who='C')
             elif step == 2:
-                self.record_transfer('t2', 'C', 400)
+                self.record_transfer('t2', 'C', 400, separate_payment=True)
 
 
 class HttpRouteTests(DemoFixture):

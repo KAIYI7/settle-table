@@ -137,6 +137,7 @@ STATUS_MAP = {
     'invalid_transfer_status': 409,
     'invalid_report_status': 409,
     'report_conflict': 409,
+    'possible_double_count': 409,
     'active_peer_transfers_exist': 409,
     'invalid_participant': 400,
     'simulation_conflict': 409,
@@ -2226,6 +2227,10 @@ class SettleTableApp:
         if not kind or not cmd_id:
             raise TransportError('invalid_input', 400)
 
+        separate = data.get('separate_payment', False)
+        if type(separate) is not bool:
+            raise TransportError('invalid_input', 400)
+
         try:
             if kind == 'ReplaceReceipt':
                 rcpt_data = data.get('receipt')
@@ -2386,6 +2391,7 @@ class SettleTableApp:
                     participant_id=part_id,
                     amount_sen=amount_sen,
                     payment_method=method,
+                    separate_payment=separate,
                 )
             elif kind == 'ReverseContribution':
                 expected_rev = data.get('expected_revision')
@@ -2428,6 +2434,7 @@ class SettleTableApp:
                     receiver_id=receiver_id,
                     amount_sen=amount_sen,
                     note=note,
+                    separate_payment=separate,
                 )
             elif kind == 'ReverseTransfer':
                 expected_rev = data.get('expected_revision')
@@ -2476,6 +2483,7 @@ class SettleTableApp:
                     command_id=cmd_id,
                     expected_revision=expected_rev,
                     report_id=report_id,
+                    separate_payment=separate,
                 )
             elif kind == 'DeclineContribution':
                 expected_rev = data.get('expected_revision')
@@ -2542,6 +2550,7 @@ class SettleTableApp:
                     command_id=cmd_id,
                     expected_revision=expected_rev,
                     report_id=report_id,
+                    separate_payment=separate,
                 )
             elif kind == 'DeclineTransfer':
                 expected_rev = data.get('expected_revision')

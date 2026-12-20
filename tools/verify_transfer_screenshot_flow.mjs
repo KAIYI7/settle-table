@@ -622,7 +622,7 @@ async function main() {
     // It turns out that Dee paid the whole bill: Alice now owes her own RM 15.
     const aliceCard = await alice.ev("state.snapshot.contributions.find((c) => c.participant_id === 'alice' && c.status !== 'reversed').contribution_id");
     await apply(`(f) => ({ kind: 'ReverseContribution', expected_revision: f.revision, contribution_id: '${aliceCard}', reason: null })`);
-    await apply("(f) => ({ kind: 'RecordContribution', expected_revision: f.revision, participant_id: 'dee', amount_sen: 3000, payment_method: 'card' })");
+    await apply("(f) => ({ kind: 'RecordContribution', expected_revision: f.revision, participant_id: 'dee', amount_sen: 3000, payment_method: 'card', separate_payment: true })");
     const owes = (who) => `state.snapshot.settlement.outstanding_net_balances.find((b) => b.participant_id === '${who}').outstanding_net_balance_sen`;
     await alice.wait(`${owes('alice')} === -1500 && document.querySelector('.diner-report-sent-btn')`);
     await alice.click('.diner-report-sent-btn');

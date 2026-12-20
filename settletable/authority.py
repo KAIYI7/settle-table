@@ -329,6 +329,7 @@ class RecordContribution:
     participant_id: str
     amount_sen: int
     payment_method: str | None = None
+    separate_payment: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +348,7 @@ class RecordTransfer:
     receiver_id: str
     amount_sen: int
     note: str | None = None
+    separate_payment: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,6 +373,7 @@ class ConfirmContribution:
     command_id: str
     expected_revision: int
     report_id: str
+    separate_payment: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +406,7 @@ class ConfirmTransfer:
     command_id: str
     expected_revision: int
     report_id: str
+    separate_payment: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -834,6 +838,10 @@ def _command_data(command):
     if type(command) in (RevokeSession, RevokeMembership, RevokeInvitation):
         _id(command.participant_id)
         data['participant_id'] = command.participant_id
+    if type(command) in (RecordContribution, ConfirmContribution, RecordTransfer, ConfirmTransfer):
+        _require(type(command.separate_payment) is bool)
+        if command.separate_payment:  # left out when false, so requests saved by older versions still match
+            data['separate_payment'] = True
     return data
 
 
@@ -2841,6 +2849,24 @@ class Authority:
                                       (meal_id, data['participant_id'], now)).rowcount
             _require(inv_up > 0, 'already_revoked')
 
+    def _require_separate(self, meal_id, data, payment, *, recording):
+        """The same money must not be counted twice by accident (.scratch/no-double-count/SPEC.md).
+
+        `payment` is (participant,) for the restaurant bill or (sender, receiver) between diners. Whoever
+        counts a payment must say it is a separate one if another is already counted for the same people.
+        Recording directly also asks about reports still waiting for an answer.
+        """
+        if data.get('separate_payment'):
+            return
+        if len(payment) == 1:
+            counted, waiting, who = "payer_contributions WHERE status='active'", 'pending_contributions', 'participant_id=?'
+        else:
+            counted, waiting, who = "peer_transfers WHERE status='confirmed'", 'pending_transfers', 'sender_id=? AND receiver_id=?'
+        sources = [counted] + ([f"{waiting} WHERE status='pending'"] if recording else [])
+        for source in sources:
+            _require(self._db.execute(f'SELECT 1 FROM {source} AND meal_id=? AND {who}',
+                                      (meal_id, *payment)).fetchone() is None, 'possible_double_count')
+
     def _record_contribution(self, meal_id, state, actor, command_id, data):
         _require(state['calculation'] is not None, 'not_finalized')
         participant_id = data['participant_id']
@@ -2854,6 +2880,7 @@ class Authority:
         active_sum = row[0] if row else 0
         receipt_total = state['receipt']['total_sen']
         _require(active_sum + amount_sen <= receipt_total, 'overpayment_prohibited')
+        self._require_separate(meal_id, data, (participant_id,), recording=True)
         contribution_id = derive_contribution_id(meal_id, command_id)
         now = self._now()
         self._db.execute('''
@@ -2969,6 +2996,7 @@ class Authority:
         receiver_credit = receiver_bal
         max_allowed = min(sender_debt, receiver_credit)
         _require(amount_sen <= max_allowed, 'over_settlement_prohibited')
+        self._require_separate(meal_id, data, (sender_id, receiver_id), recording=True)
 
         transfer_id = derive_transfer_id(meal_id, command_id)
         now = self._now()
@@ -3046,6 +3074,7 @@ class Authority:
         active_sum = c_row[0] if c_row else 0
         receipt_total = state['receipt']['total_sen']
         _require(active_sum + amount_sen <= receipt_total, 'overpayment_prohibited')
+        self._require_separate(meal_id, data, (participant_id,), recording=False)
 
         contrib_id = derive_contribution_id(meal_id, command_id)
         now = self._now()
@@ -3261,6 +3290,7 @@ class Authority:
         receiver_credit = receiver_bal
         max_allowed = min(sender_debt, receiver_credit)
         _require(amount_sen <= max_allowed, 'over_settlement_prohibited')
+        self._require_separate(meal_id, data, (sender_id, receiver_id), recording=False)
 
         transfer_id = derive_transfer_id(meal_id, command_id)
         now = self._now()

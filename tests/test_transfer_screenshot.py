@@ -221,7 +221,7 @@ class AnsweringTests(ScreenshotCase):
 
     def test_recording_the_payment_directly_leaves_the_report_waiting(self):
         self.attach()
-        self.do(RecordTransfer, 'D3', 'D1', 500, None)
+        self.do(RecordTransfer, 'D3', 'D1', 500, None, True)
         self.assertEqual((self.status_of(), self.listed(self.d1)), ('pending', [self.report]))
         self.apply_as(self.d1, DeclineTransfer, self.report, None)
         self.assertEqual(self.stored(), [])

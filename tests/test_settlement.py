@@ -172,7 +172,7 @@ class TestAuthoritySettlement(unittest.TestCase):
         self.assertEqual(snap.settlement.suggested_transfers[0], SuggestedTransfer('bob', 'alice', 1200))
 
         # Bob pays remaining RM 12.00 (1200 sen)
-        cmd_xfer2 = RecordTransfer('cmd-x2', snap.revision, 'bob', 'alice', 1200, 'Final settlement')
+        cmd_xfer2 = RecordTransfer('cmd-x2', snap.revision, 'bob', 'alice', 1200, 'Final settlement', separate_payment=True)
         res2 = self.auth.apply(self.alice_cred, self.meal_id, cmd_xfer2)
 
         snap = self.auth.snapshot(self.alice_cred, self.meal_id)
