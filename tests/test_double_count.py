@@ -133,6 +133,16 @@ class TransferDoubleCount(DoubleCountCase):
         self.send('alice', RecordTransfer, 'bob', 'alice', 1000)
         self.assertEqual(self.owed(), 1000)
 
+    def test_paying_two_people_is_not_the_same_payment(self):
+        self.send('alice', ReverseContribution, self.snap().contributions[0].contribution_id)
+        self.send('alice', RecordContribution, 'alice', 3000)
+        self.send('alice', RecordContribution, 'cara', 3000)  # Bob now owes Alice and Cara RM 10 each
+        to_cara = self.send('bob', ReportTransfer, 'bob', 'cara', 500).report_id
+        self.send('alice', RecordTransfer, 'bob', 'alice', 500)
+        self.send('cara', ConfirmTransfer, to_cara)
+        self.refused('alice', RecordTransfer, 'bob', 'cara', 500)
+        self.assertEqual(self.owed(), 1000)
+
     def test_the_answer_does_not_lift_any_other_rule(self):
         report = self.send('bob', ReportTransfer, 'bob', 'alice', 2000).report_id
         self.send('alice', RecordTransfer, 'bob', 'alice', 1000, separate_payment=True)

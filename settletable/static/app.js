@@ -5617,13 +5617,26 @@ function askBeforeRecording(snap, keys, amountSen, who) {
     + 'Press OK only if it is another payment.') ? true : null;
 }
 
+// The most the server will still count for these people.
+function leftToPay(snap, keys) {
+  if (!('sender_id' in keys)) return snap.funding.unfunded_sen;
+  const net = (id) => snap.settlement.outstanding_net_balances.find(b => b.participant_id === id)?.outstanding_net_balance_sen || 0;
+  return Math.max(0, Math.min(-net(keys.sender_id), net(keys.receiver_id)));
+}
+
 // Asks before confirming a report. `question` is what to ask when nothing else was counted.
-function askBeforeConfirming(snap, keys, amount, who, removeWith, question) {
+function askBeforeConfirming(snap, keys, amountSen, who, removeWith, question) {
   const { counted } = samePayments(snap, keys);
+  const amount = formatSen(amountSen);
+  const left = leftToPay(snap, keys);
+  if (amountSen > left) {
+    showAlert(`${amount} can't be confirmed: only ${formatSen(left)} is left to pay. If this money is already counted, use ${removeWith} to remove the report.`, 'error');
+    return null;
+  }
   if (!counted.length) return confirm(question) ? false : null;
   return confirm(`Is this a separate payment?\n\n${who}\nAlready counted: ${amountList(counted)}.\n\n`
-    + `If ${amount} is the same money, press Cancel, then ${removeWith} to remove this report.\n\n`
-    + `Press OK only if it is another payment${'sender_id' in keys ? ' and you have received it' : ''}.`) ? true : null;
+    + `If ${amount} is the same money, press Cancel, then use ${removeWith} to remove this report. You can write "already counted" as the reason.\n\n`
+    + `Press OK only if it is another payment${'sender_id' in keys ? ` and you have received it. ${SHOT_HINT}` : '.'}`) ? true : null;
 }
 
 function countedWarning(snap, keys, action, who = '') {
@@ -9621,7 +9634,7 @@ function bindEvents(snap) {
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
       const report = snap.pending_contributions.find(p => p.report_id === reportId);
-      const separate = askBeforeConfirming(snap, { participant_id: report.participant_id }, amount, `Restaurant payment by ${name}`, 'Decline',
+      const separate = askBeforeConfirming(snap, { participant_id: report.participant_id }, report.amount_sen, `Restaurant payment by ${name}`, 'Decline',
         `Confirm that ${name} paid ${amount} to the restaurant? This will record the payment on the official ledger.`);
       if (separate === null) return;
 
@@ -9854,7 +9867,7 @@ function bindEvents(snap) {
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
       const report = snap.pending_transfers.find(t => t.report_id === reportId);
-      const separate = askBeforeConfirming(snap, { sender_id: report.sender_id, receiver_id: report.receiver_id }, amount, `${sender} to you`, 'Not Received',
+      const separate = askBeforeConfirming(snap, { sender_id: report.sender_id, receiver_id: report.receiver_id }, report.amount_sen, `${sender} to you`, 'Not Received',
         `Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`);
       if (separate === null) return;
 

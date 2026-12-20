@@ -50,6 +50,8 @@ have to wait for someone else), and closing the report automatically when an equ
 
 - A dialog, "Is this a separate payment?", lists what is already counted or waiting. Cancel changes nothing.
 - A warning above the waiting reports, and in the report forms, says what is already counted.
+- A report for more than is left to pay cannot be confirmed. The page says so and how to remove it, instead of
+  asking a question whose OK the server would refuse.
 - "I've Sent Payment" becomes "RM X reported. Waiting for NAME." while that report waits.
   "Report Reimbursement" stays for another payment.
 
