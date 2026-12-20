@@ -447,7 +447,7 @@ class DeleteMealTests(ErasureCase):
         self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
         self.assertCode('invalid_session', app.snapshot, self.creds[GONE]['O'], GONE)
         snap = app.snapshot(self.creds[KEPT]['O'], KEPT)
-        app.apply(self.creds[KEPT]['O'], KEPT, RecordContribution('after', snap.revision, 'O', 100, 'cash'))
+        app.apply(self.creds[KEPT]['O'], KEPT, RecordContribution('after', snap.revision, 'O', 100, 'cash', separate_payment=True))
 
     def test_busy_database_is_reported_and_unchanged(self):
         code = self.code_for('delete-meal', '--meal', GONE)

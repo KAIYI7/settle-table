@@ -4029,6 +4029,18 @@ input[type=number].ocr-edit-item-qty:focus {
   white-space: normal;
 }
 
+.same-payment-hint,
+.sent-payment-waiting {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: #f59e0b;
+  white-space: normal;
+}
+
+.same-payment-hint {
+  margin: 6px 0;
+}
+
 /* Bank screenshots are tall: full width, and the dialog scrolls. */
 .shot-full {
   display: block;

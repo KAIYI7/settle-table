@@ -5587,6 +5587,68 @@ function renderFinalizedCalculation(snap) {
   `;
 }
 
+// --- Is this the same payment? (SPEC no-double-count) ---
+// Payments for the same people as the one about to be counted. Keys are participant_id for the
+// restaurant bill, or sender_id and receiver_id between diners.
+function samePayments(snap, keys) {
+  const between = 'sender_id' in keys;
+  const match = (p) => Object.keys(keys).every(k => p[k] === keys[k]);
+  return {
+    counted: ((between ? snap.transfers : snap.contributions) || []).filter(p => p.status === (between ? 'confirmed' : 'active') && match(p)),
+    waiting: ((between ? snap.pending_transfers : snap.pending_contributions) || []).filter(p => p.status === 'pending' && match(p)),
+  };
+}
+
+function amountList(payments) {
+  return payments.map(p => formatSen(p.amount_sen)).join(' and ');
+}
+
+// Asks before recording a payment directly. Returns null to stop, or whether it is a separate payment.
+function askBeforeRecording(snap, keys, amountSen, who) {
+  const { counted, waiting } = samePayments(snap, keys);
+  if (!counted.length && !waiting.length) return false;
+  const lines = [
+    counted.length ? `Already counted: ${amountList(counted)}.` : '',
+    waiting.length ? `Reported and waiting for an answer: ${amountList(waiting)}.` : '',
+  ].filter(Boolean).join('\n');
+  return confirm(`Is this a separate payment?\n\n${who}\n${lines}\n\n`
+    + `If ${formatSen(amountSen)} is the same money, press Cancel so it is not counted twice.`
+    + `${waiting.length ? ' The waiting report can be confirmed instead.' : ''}\n\n`
+    + 'Press OK only if it is another payment.') ? true : null;
+}
+
+// The most the server will still count for these people.
+function leftToPay(snap, keys) {
+  if (!('sender_id' in keys)) return snap.funding.unfunded_sen;
+  const net = (id) => snap.settlement.outstanding_net_balances.find(b => b.participant_id === id)?.outstanding_net_balance_sen || 0;
+  return Math.max(0, Math.min(-net(keys.sender_id), net(keys.receiver_id)));
+}
+
+// Asks before confirming a report. `question` is what to ask when nothing else was counted.
+function askBeforeConfirming(snap, keys, amountSen, who, removeWith, question) {
+  const { counted } = samePayments(snap, keys);
+  const amount = formatSen(amountSen);
+  const left = leftToPay(snap, keys);
+  if (amountSen > left) {
+    showAlert(`${amount} can't be confirmed: only ${formatSen(left)} is left to pay. If this money is already counted, use ${removeWith} to remove the report.`, 'error');
+    return null;
+  }
+  if (!counted.length) return confirm(question) ? false : null;
+  return confirm(`Is this a separate payment?\n\n${who}\nAlready counted: ${amountList(counted)}.\n\n`
+    + `If ${amount} is the same money, press Cancel, then use ${removeWith} to remove this report. You can write "already counted" as the reason.\n\n`
+    + `Press OK only if it is another payment${'sender_id' in keys ? ` and you have received it. ${SHOT_HINT}` : '.'}`) ? true : null;
+}
+
+function countedWarning(snap, keys, action, who = '') {
+  const { counted } = samePayments(snap, keys);
+  return counted.length ? `<div class="same-payment-hint">⚠️ ${who ? `${escapeHtml(who)}: ` : ''}${amountList(counted)} already counted. ${action} only if this is another payment.</div>` : '';
+}
+
+// One warning per payer, above the pending table: the table itself scrolls sideways on a phone.
+function pendingWarnings(snap, reports, keysOf, nameOf) {
+  return [...new Set(reports.map(r => countedWarning(snap, keysOf(r), 'Confirm', nameOf(r))))].join('');
+}
+
 function renderRestaurantFundingCard(snap) {
   const funding = snap.funding;
   if (!funding) return '';
@@ -5776,6 +5838,7 @@ function renderRestaurantFundingCard(snap) {
         <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 0.5rem;">
           Reported by diners at the counter. Pending reports do not alter balances until confirmed by the organizer.
         </div>
+        ${snap.is_organizer ? pendingWarnings(snap, pendingContributions, p => ({ participant_id: p.participant_id }), p => p.participant_name) : ''}
         <div style="overflow-x: auto;">
           <table class="breakdown-table" style="font-size: 0.85rem;">
             <thead>
@@ -5904,6 +5967,7 @@ function renderRestaurantFundingCard(snap) {
             <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.75rem;">
               Report payment made to the cashier. The organizer will confirm before balances update.
             </p>
+            ${countedWarning(snap, { participant_id: currentUserId }, 'Report')}
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
               <div>
                 <label for="diner-payer-method-select" style="display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 4px;">Payment Method:</label>
@@ -6560,6 +6624,7 @@ function renderTransferForm(snap, creditors) {
           <label for="diner-xfer-note-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Reference / Note (Optional):</label>
           <input type="text" id="diner-xfer-note-input" class="form-input" placeholder="e.g. DuitNow reference or cash handed" value="${escapeHtml(form.note)}" style="width: 100%; font-size: 0.85rem;" ${off} />
         </div>
+        ${known ? countedWarning(snap, { sender_id: form.seat, receiver_id: form.receiver }, 'Report') : ''}
         ${renderShotField(form, receiverName)}
         <p class="pay-form-error" id="xfer-form-error" role="alert">${escapeHtml(form.error)}</p>
         <div style="display: flex; gap: 8px; margin-top: 10px;">
@@ -6914,6 +6979,22 @@ function bindTransferFormEvents(snap) {
   });
 }
 
+// "I've Sent Payment", or what is already waiting. Another payment can still be reported with Report Reimbursement.
+function renderSentPayment(snap, st, receiverName) {
+  const { waiting } = samePayments(snap, { sender_id: st.sender_id, receiver_id: st.receiver_id });
+  if (waiting.length) {
+    return `<span class="sent-payment-waiting">⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.</span>`;
+  }
+  return `
+    <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
+            data-receiver="${escapeHtml(st.receiver_id)}"
+            data-receiver-name="${escapeHtml(receiverName)}"
+            data-amount="${(st.amount_sen / 100).toFixed(2)}"
+            style="font-size: 0.75rem; padding: 3px 10px; margin-left: auto;">
+      💸 I've Sent Payment
+    </button>`;
+}
+
 function renderPeerSettlementCard(snap) {
   const settle = snap.settlement;
   if (!settle) return '';
@@ -7002,15 +7083,7 @@ function renderPeerSettlementCard(snap) {
         `;
       }
       if (st.sender_id === currentUserId) {
-        actionBtns += `
-          <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
-                  data-receiver="${escapeHtml(st.receiver_id)}"
-                  data-receiver-name="${escapeHtml(rName)}"
-                  data-amount="${(st.amount_sen / 100).toFixed(2)}"
-                  style="font-size: 0.75rem; padding: 3px 10px; margin-left: auto;">
-            💸 I've Sent Payment
-          </button>
-        `;
+        actionBtns += renderSentPayment(snap, st, rName);
       }
 
       return `
@@ -7119,6 +7192,8 @@ function renderPeerSettlementCard(snap) {
         <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 0.5rem;">
           Awaiting recipient confirmation. Balances update once confirmed.
         </div>
+        ${pendingWarnings(snap, pendingTransfers.filter(t => t.receiver_id === currentUserId),
+          t => ({ sender_id: t.sender_id, receiver_id: t.receiver_id }), t => t.sender_name)}
         <div style="overflow-x: auto;">
           <table class="breakdown-table" style="font-size: 0.85rem;">
             <thead>
@@ -7309,13 +7384,7 @@ function renderPeerSettlementCard(snap) {
               <div>
                 👉 Pay <strong>${escapeHtml(rName)}</strong>: <span style="color: #6ee7b7; font-size: 1.05rem; font-weight: 700;">${formatSen(st.amount_sen)}</span>
               </div>
-              <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
-                      data-receiver="${escapeHtml(st.receiver_id)}"
-                      data-receiver-name="${escapeHtml(rName)}"
-                      data-amount="${(st.amount_sen / 100).toFixed(2)}"
-                      style="font-size: 0.75rem; padding: 3px 10px;">
-                💸 I've Sent Payment
-              </button>
+              ${renderSentPayment(snap, st, rName)}
               ${renderPayTo(snap, st.receiver_id, rName)}
             </div>
           `;
@@ -7333,7 +7402,9 @@ function renderPeerSettlementCard(snap) {
             ${dinerXferFormHtml}
             ${unfundedBlocker > 0 ? `<div style="font-size: 0.8rem; color: #f59e0b; margin-top: 6px;">⚠️ ${formatSen(unfundedBlocker)} of the restaurant bill remains unfunded. Direct peer settlement is pending cashier funding.</div>` : ''}
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
-              Send payment to the recipient, then tap <strong>I've Sent Payment</strong>.
+              ${transferLines && !transferLines.includes('diner-report-sent-btn')
+                ? 'Sent another payment? Tap <strong>Report Reimbursement</strong>.'
+                : "Send payment to the recipient, then tap <strong>I've Sent Payment</strong>."}
             </div>
           </div>
         `;
@@ -9412,6 +9483,10 @@ function bindEvents(snap) {
         return;
       }
 
+      const payer = snap.funding.net_balances.find(b => b.participant_id === partId)?.participant_name || partId;
+      const separate = askBeforeRecording(snap, { participant_id: partId }, amountSen, `Restaurant payment by ${payer}`);
+      if (separate === null) return;
+
       recordContributionBtn.disabled = true;
       recordContributionBtn.textContent = 'Recording...';
       try {
@@ -9420,6 +9495,7 @@ function bindEvents(snap) {
           kind: 'RecordContribution',
           command_id: cmdId,
           expected_revision: snap.revision,
+          separate_payment: separate,
           participant_id: partId,
           amount_sen: amountSen,
           payment_method: methodSelect ? methodSelect.value : null,
@@ -9557,7 +9633,10 @@ function bindEvents(snap) {
       const name = btn.getAttribute('data-name');
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
-      if (!confirm(`Confirm that ${name} paid ${amount} to the restaurant? This will record the payment on the official ledger.`)) return;
+      const report = snap.pending_contributions.find(p => p.report_id === reportId);
+      const separate = askBeforeConfirming(snap, { participant_id: report.participant_id }, report.amount_sen, `Restaurant payment by ${name}`, 'Decline',
+        `Confirm that ${name} paid ${amount} to the restaurant? This will record the payment on the official ledger.`);
+      if (separate === null) return;
 
       btn.disabled = true;
       try {
@@ -9566,6 +9645,7 @@ function bindEvents(snap) {
           kind: 'ConfirmContribution',
           command_id: cmdId,
           expected_revision: snap.revision,
+          separate_payment: separate,
           report_id: reportId,
         };
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
@@ -9707,6 +9787,11 @@ function bindEvents(snap) {
         return;
       }
 
+      const nameOf = (id) => snap.settlement.outstanding_net_balances.find(b => b.participant_id === id)?.name || id;
+      const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: receiverId }, amountSen,
+        `${nameOf(senderId)} to ${nameOf(receiverId)}`);
+      if (separate === null) return;
+
       recordTransferBtn.disabled = true;
       recordTransferBtn.textContent = 'Recording...';
       try {
@@ -9715,6 +9800,7 @@ function bindEvents(snap) {
           kind: 'RecordTransfer',
           command_id: cmdId,
           expected_revision: snap.revision,
+          separate_payment: separate,
           sender_id: senderId,
           receiver_id: receiverId,
           amount_sen: amountSen,
@@ -9780,7 +9866,10 @@ function bindEvents(snap) {
       const sender = btn.getAttribute('data-sender');
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
-      if (!confirm(`Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`)) return;
+      const report = snap.pending_transfers.find(t => t.report_id === reportId);
+      const separate = askBeforeConfirming(snap, { sender_id: report.sender_id, receiver_id: report.receiver_id }, report.amount_sen, `${sender} to you`, 'Not Received',
+        `Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`);
+      if (separate === null) return;
 
       btn.disabled = true;
       try {
@@ -9789,6 +9878,7 @@ function bindEvents(snap) {
           kind: 'ConfirmTransfer',
           command_id: cmdId,
           expected_revision: snap.revision,
+          separate_payment: separate,
           report_id: reportId,
         };
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
