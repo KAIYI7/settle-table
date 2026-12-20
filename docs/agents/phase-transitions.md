@@ -1,5 +1,21 @@
 # Phase transition decisions
 
+## 2026-12-20 — "I've Sent Payment" for an organizer who owes (PR #92)
+
+**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #92](https://github.com/KAIYI7/settle-table/pull/92) fixes a button that did nothing: the report form was drawn only in the diner's own card, so an organizer who owed money could not open it. The form now also appears under the suggested transfers for an organizer who owes. The organizer's direct recording form is unchanged. Risk class **HIGH** because it is part of confirming payments, although only browser code changed.
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS: approved by a reviewer who did not write the code, with no blocker or major finding. 3 minor points and 1 nit are older than this change and were left; 1 nit is about test coverage |
+| Server rules | PASS: no server change. A new Python test shows that an organizer can report only their own payment and cannot confirm it |
+| Browser test | PASS: step 14 of `tools/verify_transfer_screenshot_flow.mjs` reports, views and confirms an organizer's payment. It fails on the code before the fix |
+| Local regression | PASS on `9a59e28`: 993 Python tests and all 19 browser tests in the CI workflow. `verify_financial_export.mjs` and `verify_context_aware_navigation.mjs` failed at first while other tests were running, and passed when run alone |
+| Hosted CI | PASS on the exact head `9a59e28` ([run 50595087712](https://github.com/KAIYI7/settle-table/actions/runs/50595087712)) |
+| Merge | PASS: `a58bbe1`, non-fast-forward, parents `5c757c2` and `9a59e28` |
+| Open risk, older than this change | Direct recording ignores a waiting report. If RM 10 of a RM 20 debt is reported and also recorded directly, confirming the report counts RM 20. The reviewer reproduced it on a temporary database |
+| Not tested | Safari, iOS and Firefox; several people owed at once; a partly funded bill |
+| Deploy | Waiting for the owner's go-ahead |
+
 ## 2026-12-18 — Transfer screenshot, roadmap item 4.1a (PR #91)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #91](https://github.com/KAIYI7/settle-table/pull/91) lets someone who reports a reimbursement attach one image for the person they paid. The owner agreed to the design and left the build decisions to the session. Risk class **HIGH**: private images, with rules on who sees them and when they are deleted. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md).
