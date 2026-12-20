@@ -2,7 +2,7 @@
 
 ## 2026-12-20 — One payment, counted once (PR #93)
 
-**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #93](https://github.com/KAIYI7/settle-table/pull/93) closes the double count found in the review of PR #92. Whoever makes a payment count must say it is a separate payment if another is already there for the same people; otherwise the server refuses with `possible_double_count` and changes nothing. It covers money between diners and restaurant payments. Risk class **HIGH**: financial correctness. Design and reasons: [`.scratch/no-double-count/SPEC.md`](../../.scratch/no-double-count/SPEC.md).
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #93](https://github.com/KAIYI7/settle-table/pull/93) closes the double count found in the review of PR #92. Whoever makes a payment count must say it is a separate payment if another is already there for the same people; otherwise the server refuses with `possible_double_count` and changes nothing. It covers money between diners and restaurant payments. Risk class **HIGH**: financial correctness. Design and reasons: [`.scratch/no-double-count/SPEC.md`](../../.scratch/no-double-count/SPEC.md).
 
 | Gate | Disposition |
 | --- | --- |
@@ -17,11 +17,11 @@
 | Merge | PASS: `aaf24c2`, non-fast-forward, parents `c9cbea0` and `a293fcf`; its tree equals the tested head |
 | Left as they are | "Only RM 0.00 is left to pay" is imprecise when it is the receiver who is owed nothing more; the report forms do not mention a report that is still waiting |
 | Not tested | Safari, iOS and Firefox |
-| Deploy | Waiting for the owner's go-ahead. No migration is needed |
+| Deploy | PASS (2026-12-21), after the owner approved it, together with PR #92: image `17a64e8bc94c` built from `a9344b2`; start-up rehearsed on a copy of the 20 December backup; backup taken with the app stopped; the app answered about 4 seconds after the stop began; all 27 tables and all 5 photos identical to the backup; integrity check ok; the public `app.js` and `style.css` match `main`; signed-out requests get 401. The new screens were not tried on the live site. Rollback: image `settletable:pre-doublecount-20261221` (`fe182e6cc12d`), no database restore needed; backup `C:/Users/user/SettleTableBackups/pre-doublecount-20261221` |
 
 ## 2026-12-20 — "I've Sent Payment" for an organizer who owes (PR #92)
 
-**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #92](https://github.com/KAIYI7/settle-table/pull/92) fixes a button that did nothing: the report form was drawn only in the diner's own card, so an organizer who owed money could not open it. The form now also appears under the suggested transfers for an organizer who owes. The organizer's direct recording form is unchanged. Risk class **HIGH** because it is part of confirming payments, although only browser code changed.
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #92](https://github.com/KAIYI7/settle-table/pull/92) fixes a button that did nothing: the report form was drawn only in the diner's own card, so an organizer who owed money could not open it. The form now also appears under the suggested transfers for an organizer who owes. The organizer's direct recording form is unchanged. Risk class **HIGH** because it is part of confirming payments, although only browser code changed.
 
 | Gate | Disposition |
 | --- | --- |
@@ -33,7 +33,7 @@
 | Merge | PASS: `a58bbe1`, non-fast-forward, parents `5c757c2` and `9a59e28` |
 | Open risk, older than this change (fixed in PR #93) | Direct recording ignores a waiting report. If RM 10 of a RM 20 debt is reported and also recorded directly, confirming the report counts RM 20. The reviewer reproduced it on a temporary database |
 | Not tested | Safari, iOS and Firefox; several people owed at once; a partly funded bill |
-| Deploy | Waiting for the owner's go-ahead |
+| Deploy | PASS (2026-12-21), after the owner approved it, together with PR #93: see that entry |
 
 ## 2026-12-18 — Transfer screenshot, roadmap item 4.1a (PR #91)
 
