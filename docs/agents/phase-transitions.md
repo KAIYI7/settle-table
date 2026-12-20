@@ -2,7 +2,7 @@
 
 ## 2026-12-18 — Transfer screenshot, roadmap item 4.1a (PR #91)
 
-**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** [PR #91](https://github.com/KAIYI7/settle-table/pull/91) lets someone who reports a reimbursement attach one image for the person they paid. The owner agreed to the design and left the build decisions to the session. Risk class **HIGH**: private images, with rules on who sees them and when they are deleted. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md).
+**Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #91](https://github.com/KAIYI7/settle-table/pull/91) lets someone who reports a reimbursement attach one image for the person they paid. The owner agreed to the design and left the build decisions to the session. Risk class **HIGH**: private images, with rules on who sees them and when they are deleted. Spec: [`.scratch/transfer-screenshot/SPEC.md`](../../.scratch/transfer-screenshot/SPEC.md).
 
 | Gate | Disposition |
 | --- | --- |
@@ -13,7 +13,7 @@
 | Hosted CI | PASS on the exact head `09f6450` ([run 50295167315](https://github.com/KAIYI7/settle-table/actions/runs/50295167315)) |
 | Merge | PASS: `33137b7`, non-fast-forward, parents `0164cbc` and `09f6450`; its tree equals the reviewed head |
 | Not tested | Safari, iOS and Firefox; a real bank screenshot |
-| Deploy | Waiting for the owner's go-ahead |
+| Deploy | PASS (2026-12-20), after the owner approved it: image `fe182e6cc12d` built from `9d4191c`; upgrade rehearsed on a copy of the 18 December backup; backup taken with the app stopped; container healthy about 10 seconds after the stop began; every existing table and all 5 photos identical to the backup; integrity check ok; the public `app.js` and `style.css` match `main`; signed-out reads and saves of a screenshot get 401; the live home page opened in Chrome online, with the site unreachable, and online again. Attaching and viewing a screenshot was not tried on the live site. Rollback: image `settletable:pre-screenshot-20261220` (`5c6ff7fb6b1a`) and backup `C:/Users/user/SettleTableBackups/pre-screenshot-20261220` |
 
 ## 2026-12-17 — Offline support, roadmap item 4.2 (PR #90)
 
