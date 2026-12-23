@@ -21,6 +21,7 @@ import unicodedata
 from urllib.parse import urlparse, parse_qs
 
 from settletable.authority import (
+    PASSWORD_RESET_TTL,
     Authority, AuthorityError, Participant,
     ReplaceReceipt, SetOwnQuantity, AssignParticipantQuantity, SetItemAllocations, AllocationSpec, ReviewReceipt, Finalize,
     RevokeInvitation, RevokeSession, RevokeMembership,
@@ -34,6 +35,7 @@ from settletable import accounts
 from settletable import identity
 from settletable import payment_events
 from settletable.identity import ScryptHasher
+from settletable.mailer import MailWorker, SmtpMailer, password_changed_email, reset_link_email
 from settletable.public_creation import PublicCreationConfig, PublicCreationGate, extract_client_ip
 
 # Status code mappings per Section 5 of SPEC.md
@@ -88,6 +90,7 @@ STATUS_MAP = {
     'invalid_email': 400,
     'invalid_password': 400,
     'weak_password': 400,
+    'invalid_reset_link': 400,
     # 401 Unauthorized
     'invalid_session': 401,
     'invalid_credentials': 401,
@@ -382,7 +385,8 @@ class SettleTableApp:
                  notion_client=None, allow_sync_export=False, simulation_config=None, simulation_client=None,
                  webhook_config=None, checkout_demo_config=None, checkout_demo_client=None,
                  storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None,
-                 account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None):
+                 account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None,
+                 mailer=None):
         self.db_path = str(db_path)
         self.storage_dir = Path(storage_dir) if storage_dir is not None else None
         self.allowed_hosts = set(allowed_hosts)
@@ -429,6 +433,11 @@ class SettleTableApp:
         # burst of sign-ins can never park every server thread on the scrypt gate.
         self.password_hasher = password_hasher or ScryptHasher(wait_seconds=0.5)
         self.account_limiter = account_limiter or accounts.RateLimiter(clock=self.clock)
+        mail = self.account_config.mail if self.account_config is not None else None
+        self.mailer = mailer or (SmtpMailer(mail) if mail is not None else None)
+        if self.account_config is None:
+            self.mailer = None
+        self.mail_worker = MailWorker()
         # Per-process key signing the pending-sign-in cookie; a restart voids pending sign-ins.
         self._oauth_key = secrets.token_bytes(32)
         self._used_oauth_states = {}
@@ -469,6 +478,10 @@ class SettleTableApp:
         return self._local.authority
 
     def close(self):
+        self.mail_worker.close()
+        self._close_thread_authority()
+
+    def _close_thread_authority(self):
         if hasattr(self._local, 'authority') and self._local.authority is not None:
             try:
                 self._local.authority.close()
@@ -777,6 +790,8 @@ class SettleTableApp:
                 if self.account_config is not None:
                     out['accounts_enabled'] = True
                     out['google_signin_enabled'] = self.google_client is not None
+                    if self.mailer is not None:
+                        out['password_reset_enabled'] = True
                 return 200, self._default_headers(), serialize_json(out)
 
         # Unauthenticated invitation inspection:
@@ -1761,7 +1776,7 @@ class SettleTableApp:
                         with self._export_lock:
                             if self._export_threads.get(thread_key) is threading.current_thread():
                                 self._export_threads.pop(thread_key, None)
-                        self.close()
+                        self._close_thread_authority()
 
                 with self._export_lock:
                     active_thread = self._export_threads.get(thread_key)
@@ -1916,6 +1931,35 @@ class SettleTableApp:
             if limited:
                 return limited
             authority.change_password(AccountCredential(account_token), current, new)
+            return 200, self._default_headers(), serialize_json({'ok': True})
+
+        if path == '/api/auth/password-reset/request' and method == 'POST' and self.mailer is not None:
+            limited = self._account_rate_limit('reset_request', environ)
+            if limited:
+                return limited
+            email, = self._account_fields(body_data, ('email',))
+            try:
+                email = identity.normalize_email(email)
+            except identity.IdentityError as error:
+                raise TransportError(error.code, 400) from None
+            # SPEC password-reset R1: nothing here depends on whether the account exists.
+            if not self.mail_worker.submit(lambda: self._send_reset_link(email)):
+                raise TransportError('busy', 503)
+            return 200, self._default_headers(), serialize_json({'ok': True})
+
+        if path == '/api/auth/password-reset/complete' and method == 'POST' and self.mailer is not None:
+            limited = self._account_rate_limit('reset_complete', environ)
+            if limited:
+                return limited
+            token, new = self._account_fields(body_data, ('token', 'new_password'))
+            authority.check_password_reset(token)
+            limited = self._scrypt_budget()
+            if limited:
+                return limited
+            email = authority.complete_password_reset(token, new)
+            # Best effort: the password has changed whether or not the notice goes out.
+            self.mail_worker.submit(lambda: self.mail_worker.send(
+                self.mailer, email, *password_changed_email(self.server_origin)))
             return 200, self._default_headers(), serialize_json({'ok': True})
 
         if path == '/api/auth/google/start' and method == 'GET':
@@ -2123,6 +2167,18 @@ class SettleTableApp:
             authority.revoke_account_session(AccountCredential(token), audit=audit)
         except AuthorityError:
             pass
+
+    def _send_reset_link(self, email):
+        """Mail worker job (SPEC password-reset R1, R7)."""
+        authority = Authority(self.db_path, clock=self.clock, storage_dir=self.storage_dir,
+                              password_hasher=self.password_hasher)
+        try:
+            grant = self.mail_worker.retry_busy(lambda: authority.begin_password_reset(email))
+        finally:
+            authority.close()
+        if grant is not None:
+            self.mail_worker.send(self.mailer, grant.email, *reset_link_email(
+                self.server_origin, grant.token, PASSWORD_RESET_TTL // 60))
 
     def _account_or_401(self, account_token, call):
         """``(call(AccountCredential), None)``, or ``(None, 401 response)`` clearing a dead cookie."""

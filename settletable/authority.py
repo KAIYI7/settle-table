@@ -161,6 +161,12 @@ class AccountSessionGrant:
 
 
 @dataclass(frozen=True, slots=True)
+class PasswordResetGrant:
+    email: str = field(repr=False)
+    token: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class AccountInfo:
     account_id: str
     display_name: str
@@ -929,6 +935,11 @@ _ACCOUNT_SCHEMA = '''
     CREATE TABLE IF NOT EXISTS account_login_throttle (
         key BLOB PRIMARY KEY, failures INTEGER NOT NULL,
         window_start REAL NOT NULL, locked_until REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS account_password_resets (
+        verifier BLOB PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        password_version INTEGER NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_account_password_resets_account
+        ON account_password_resets(account_id, created_at);
     CREATE TABLE IF NOT EXISTS account_audit_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, event TEXT NOT NULL,
         account_id TEXT, meal_id TEXT, participant_id TEXT, detail TEXT);
@@ -943,6 +954,8 @@ _AUDIT_EVENTS = {
     'signin_failed': frozenset({'password', 'google_cancelled', 'google_exchange_failed',
                                 'google_token_invalid', 'signin_failed'}),
     'password_changed': frozenset({None}),
+    'password_reset_requested': frozenset({None}),
+    'password_reset': frozenset({None}),
     'signed_out': frozenset({None}),
     'signed_out_everywhere': frozenset({None}),
     'signed_out_other_devices': frozenset({None}),
@@ -971,6 +984,11 @@ _ACCOUNT_ACTIVITY_INTERVAL = 300
 _LOGIN_WINDOW = 900
 _LOGIN_MAX_FAILURES = 10
 _LOGIN_LOCK = 900
+# SPEC password-reset R3, R7. The daily total keeps links plus notices under 100 emails.
+PASSWORD_RESET_TTL = 1800
+_RESETS_PER_HOUR = 3
+_RESETS_PER_DAY = 5
+_RESETS_TOTAL_PER_DAY = 40
 _IDENTITY_PROVIDERS = ('password', 'google')
 _EXTERNAL_PROVIDERS = ('google',)
 
@@ -4528,6 +4546,72 @@ class Authority:
         result = self._run_write(write)
         _require(result != 'locked', 'login_throttled')
         _require(result == 'ok', 'invalid_credentials')
+
+    def begin_password_reset(self, email):
+        """A new reset token for the password account with this email, or None when there is
+        none or it has had enough links (SPEC password-reset R3, R6, R7). Never call it on a
+        request thread: its timing depends on whether the account exists (R1)."""
+        email = _identity_call(identity.normalize_email, email)
+
+        def body():
+            now = self._now()
+            found = self._password_row('i.provider_subject=?', (email,))
+            if found is None:
+                return None
+            self._db.execute('DELETE FROM account_password_resets WHERE created_at<=?', (now - 86400,))
+            total, today, this_hour = self._db.execute('''SELECT COUNT(*),
+                    COALESCE(SUM(account_id=?), 0), COALESCE(SUM(account_id=? AND created_at>?), 0)
+                FROM account_password_resets''', (found[0], found[0], now - 3600)).fetchone()
+            if total >= _RESETS_TOTAL_PER_DAY:
+                logger.warning('Password reset links for the whole site have reached the daily limit')
+                return None
+            if this_hour >= _RESETS_PER_HOUR or today >= _RESETS_PER_DAY:
+                return None
+            token = identity.new_account_token()
+            self._db.execute('''INSERT INTO account_password_resets
+                (verifier,account_id,password_version,created_at,expires_at) VALUES (?,?,?,?,?)''',
+                (identity.password_reset_verifier(token), found[0], found[3], now, now + PASSWORD_RESET_TTL))
+            self._audit('password_reset_requested', found[0])
+            return PasswordResetGrant(email, token)
+
+        return self._run_write(body)
+
+    def _password_reset_row(self, verifier):
+        """The password row a live reset token is for. Unknown, expired, used and outdated
+        tokens all fail the same way."""
+        row = self._db.execute('''SELECT account_id, password_version FROM account_password_resets
+            WHERE verifier=? AND expires_at>?''', (verifier, self._now())).fetchone()
+        found = self._password_row('i.account_id=?', (row[0],)) if row is not None else None
+        _require(found is not None and found[3] == row[1], 'invalid_reset_link')
+        return found
+
+    def check_password_reset(self, token):
+        """Raise ``invalid_reset_link`` unless the token works. Lets the caller refuse a bad
+        one before spending the shared hashing budget (R8)."""
+        verifier = _identity_call(identity.password_reset_verifier, token)
+        self._run_read(lambda: self._password_reset_row(verifier))
+
+    def complete_password_reset(self, token, new_password):
+        """Set a new password, end every session and return the account's email (R3, R5)."""
+        verifier = _identity_call(identity.password_reset_verifier, token)
+        found = self._run_read(lambda: self._password_reset_row(verifier))
+        new_password = _identity_call(identity.normalize_password, new_password)
+        _identity_call(identity.check_password_policy, new_password, found[1])
+        hashed = self._hash_password(new_password)
+
+        def write():
+            account_id, email, _, version = self._password_reset_row(verifier)
+            # Raising the version ends this token and every other one for the account.
+            self._db.execute('''UPDATE account_passwords SET scheme=?,n=?,r=?,p=?,salt=?,hash=?,updated_at=?,
+                version=version+1 WHERE account_id=? AND version=?''',
+                (hashed.scheme, hashed.n, hashed.r, hashed.p, hashed.salt, hashed.hash, self._now(),
+                 account_id, version))
+            self._db.execute('UPDATE account_sessions SET revoked=1 WHERE account_id=? AND revoked=0', (account_id,))
+            self._db.execute('DELETE FROM account_login_throttle WHERE key=?', (identity.login_throttle_key(email),))
+            self._audit('password_reset', account_id)
+            return email
+
+        return self._run_write(write)
 
     def bind_meal_membership(self, account_credential, meal_credential, meal_id):
         """Attach the seat a guest session holds in ``meal_id`` to the account (SPEC I4).

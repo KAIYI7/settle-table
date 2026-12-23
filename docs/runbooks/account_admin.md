@@ -54,4 +54,4 @@ Running it twice is safe: the second run reports `already linked`.
 docker compose exec settletable python -m settletable.admin audit --db /data/settletable.sqlite --limit 50
 ```
 
-Add `--account <acct-id>` for one account. Events: sign-up, sign-in success and failure, password change, sign-out, sign-out everywhere, sign-out of other devices, seats linked to or unlinked from accounts, and admin links. Rows hold no passwords, tokens, emails or IP addresses. The log keeps the newest 200 events and 50 failed sign-ins per account, 1,000 events with no account, and 200,000 events in total.
+Add `--account <acct-id>` for one account. Events: sign-up, sign-in success and failure, password change, password reset link requested, password reset, sign-out, sign-out everywhere, sign-out of other devices, seats linked to or unlinked from accounts, and admin links. Rows hold no passwords, tokens, emails or IP addresses. The log keeps the newest 200 events and 50 failed sign-ins per account, 1,000 events with no account, and 200,000 events in total.

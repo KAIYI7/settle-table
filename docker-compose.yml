@@ -48,6 +48,13 @@ services:
       - SETTLETABLE_GOOGLE_CLIENT_ID=${SETTLETABLE_GOOGLE_CLIENT_ID:-}
       - SETTLETABLE_GOOGLE_CLIENT_SECRET=${SETTLETABLE_GOOGLE_CLIENT_SECRET:-}
       - SETTLETABLE_GOOGLE_REDIRECT_URI=${SETTLETABLE_GOOGLE_REDIRECT_URI:-}
+      # Optional password reset by email (off until SETTLETABLE_SMTP_PASSWORD is set in the host
+      # .env; ignored while accounts are off). Empty values use the app's defaults for Resend.
+      - SETTLETABLE_SMTP_PASSWORD=${SETTLETABLE_SMTP_PASSWORD:-}
+      - SETTLETABLE_SMTP_HOST=${SETTLETABLE_SMTP_HOST:-}
+      - SETTLETABLE_SMTP_PORT=${SETTLETABLE_SMTP_PORT:-}
+      - SETTLETABLE_SMTP_USERNAME=${SETTLETABLE_SMTP_USERNAME:-}
+      - SETTLETABLE_MAIL_FROM=${SETTLETABLE_MAIL_FROM:-}
     # Single instance: one SQLite authority (and a fixed container_name).
     # Restart behaviour comes from `restart: unless-stopped` above. Do not add
     # deploy.restart_policy here: Compose v5.7.1 applied it over `restart`.
