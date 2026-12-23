@@ -104,8 +104,8 @@ Set both or neither. Startup fails if one is missing or malformed, or if `SETTLE
 is not `1`. Keep the secrets outside source control and out of command arguments. The address to
 enter in KaiPay is `http://127.0.0.1:<port>/api/integrations/kaipay/events`. KaiPay sends only to
 that computer, so run SettleTable there as a plain process with `python -m settletable.wsgi`, its own
-`SETTLETABLE_PORT` and `SETTLETABLE_DB_PATH`, and `127.0.0.1:<port>` in `SETTLETABLE_ALLOWED_HOSTS`.
-A container cannot be reached at that address.
+`SETTLETABLE_PORT` and `SETTLETABLE_DB_PATH`, `127.0.0.1:<port>` in `SETTLETABLE_ALLOWED_HOSTS` and
+`SETTLETABLE_SERVER_ORIGIN=http://127.0.0.1:<port>`. Open the page at that same address. A container cannot be reached at that address.
 
 The route follows KaiPay's [webhook contract](https://github.com/KAIYI7/KaiPay/blob/0ec28b9045a1ec29620bdda4268649a850189030/docs/webhooks.md).
 The signature is its only credential; it ignores cookies, bearer credentials, the action header and

@@ -44,7 +44,7 @@ SettleTable enforces a strict two-tier security boundary between the untrusted p
 ### 2.1 Defense-in-Depth Invariants
 
 1. **Exact-Origin CSRF Mitigation**:
-   All state-mutating requests (`POST`, `DELETE`) require the custom header `X-SettleTable-Action: 1`, with one exception: the optional [signed payment callback route](docs/payment-simulation.md#optional-signed-callbacks), which is off by default, ignores cookies and bearer credentials, and accepts only requests with a valid signature. In browser contexts, the `Origin` (or `Referer`) header must match `server_origin` exactly. Sandboxed iframes (`Origin: null`) and cross-site requests are rejected with HTTP 403.
+   All state-mutating requests (`POST`, `DELETE`) require the custom header `X-SettleTable-Action: 1`, with one exception: the optional [signed payment callback route](docs/payment-simulation.md#optional-signed-callbacks), which is off by default, ignores cookies, bearer credentials and `Origin`, and accepts only requests with a valid signature. In browser contexts, the `Origin` (or `Referer`) header must match `server_origin` exactly. Sandboxed iframes (`Origin: null`) and cross-site requests are rejected with HTTP 403.
 
 2. **Loopback-Only Meal Provisioning**:
    `POST /api/meals/{meal_id}/bootstrap` is strictly restricted to local loopback calls (`127.0.0.1`, `::1`). If **any** proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, etc.) are detected, the request is immediately rejected with HTTP 403 Forbidden. External clients cannot provision arbitrary meal rooms over the Internet.
