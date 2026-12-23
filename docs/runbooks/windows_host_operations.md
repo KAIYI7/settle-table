@@ -551,7 +551,7 @@ SETTLETABLE_MAIL_FROM=no-reply@settle.kybuilds.com
 
 - The sender's domain (`settle.kybuilds.com`) must be verified at the email service first. Leave open and click tracking off, because the links are secret.
 - Recreate the container after changing `.env` (`docker compose up -d --no-build settletable`). A malformed setting stops the app from starting; a wrong key does not, and shows up only when an email is sent.
-- **Links not arriving**: run `docker compose logs settletable` and look for `Account email not sent`. `535` means the key is wrong, `550` or `403` usually means the domain is not verified, and `ConnectionRefusedError` or `TimeoutError` means the email service could not be reached. The log never holds addresses or links. No log line usually means no password account uses that address, or a limit was reached: 3 links an hour and 5 a day for each account, 40 a day for the whole site.
+- **Links not arriving**: run `docker compose logs settletable` and look for `Account email not sent`. `535` means the key is wrong, `550` or `403` usually means the domain is not verified, and `ConnectionRefusedError` or `TimeoutError` means the email service could not be reached. The log never holds addresses or links. `Password reset links for the whole site have reached the daily limit` means 40 links went out in the last day. No log line usually means no password account uses that address, or the account reached its own limit of 3 links an hour and 5 a day.
 - **To switch it off**, empty `SETTLETABLE_SMTP_PASSWORD` and recreate the container. Links already sent stop working.
 - **If the key leaks**, delete it at the email service, create a new one, put it in `.env` and recreate the container.
 

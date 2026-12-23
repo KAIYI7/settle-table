@@ -1297,9 +1297,11 @@ function renderResetPassword(token) {
     }
     if (passwordResetToken === usedToken) passwordResetToken = null;
     // The reset ended this browser's session too, unless it belongs to another account.
+    const known = state.account;
     await refreshAccountSession();
     if (form.isConnected) window.location.hash = '#/signin';
-    const done = isSignedIn()
+    // A failed read leaves the old answer in place, which says nothing about who is signed in now.
+    const done = state.account === known ? 'Password changed. Use it the next time you sign in.' : isSignedIn()
       ? `Password changed for the account the email was sent to. You're still signed in as ${accountName()}.`
       : 'Password changed. Sign in with your new password.';
     setTimeout(() => showAlert(done, 'success'), 50);
