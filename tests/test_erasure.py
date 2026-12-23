@@ -32,6 +32,8 @@ class ErasureCase(AccountTestCase):
         self.olive = self.register('olive@example.com', name='Zqolive')
         self.bob = self.register('bob@example.com', name='Zqbobaccount')
         self.creds = {meal: self.finalized_meal(meal) for meal in (GONE, KEPT)}
+        for email in ('olive@example.com', 'bob@example.com'):
+            self.authority.begin_password_reset(email)
         self.authority.close()  # the CLI works on the file, as on the host
 
     def finalized_meal(self, meal):
