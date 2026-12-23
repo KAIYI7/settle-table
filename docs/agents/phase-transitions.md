@@ -1,5 +1,22 @@
 # Phase transition decisions
 
+## 2026-12-23 — Password reset by email (PR #95)
+
+**Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** The owner asked for a way to recover a forgotten password and left the decisions to the orchestrator. [PR #95](https://github.com/KAIYI7/settle-table/pull/95) adds it, off until an email service is configured. Risk class **HIGH**: authentication and an additive table. Design and reasons: [`.scratch/password-reset/SPEC.md`](../../.scratch/password-reset/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after two rounds by a reviewer who did not write the code. Round one: no critical or high finding, two medium ones (a crafted address could forge the `To` header on Python 3.11 and 3.13; a Notion export stopped the mail worker) and eight low ones. All were fixed or, for two, documented as accepted. Round two: go for merging switched off, and for switching on once a real email has been checked. Its two last low points were fixed in `75f599c`, which the reviewer did not see |
+| Same answer for everyone | PASS: identical status, headers and body for known, unknown and Google-only addresses, with the lookup on another thread. Accepted: flooding the queue can reveal an address, as sign-up already does |
+| Links | PASS: stored only as a digest, once, 30 minutes, ended by any password change; two uses at once give one winner |
+| Failures | PASS: failed commit, locked database, lost connections, refused mail, a full queue and a failed goodbye |
+| Tests that would notice | PASS: each review fix has a test that fails without it |
+| Local regression | PASS: 1107 Python tests and all 20 browser scripts in CI, on the final head. The reset tests also pass on Python 3.11, 3.12 (the production image, in a container without network) and 3.13; 3.12 was run before the last wording fix |
+| Hosted CI | PASS on the exact head `75f599c` ([run 51259817520](https://github.com/KAIYI7/settle-table/actions/runs/51259817520)) |
+| Merge | PASS: `e8ce74a`, non-fast-forward; its tree equals the tested head |
+| Not tested | A real email service; Safari, iOS and Firefox; screen readers |
+| Deploy | Waiting for the owner: the email service account, the key in `.env`, and a go-ahead. PR #94 goes out with it, switched off |
+
 ## 2026-12-23 — Simulated-payment callbacks (PR #94)
 
 **Decision: PASS / MERGED / NOT DEPLOYED.** The owner approved the merge on 2026-12-23. [PR #94](https://github.com/KAIYI7/settle-table/pull/94) adds an optional receiver for KaiPay's signed simulated-payment callbacks, off by default. A callback is evidence only and never changes money on a bill. Risk class **HIGH**: persistence, an additive table and a security-sensitive route. Design and reasons: [`.scratch/payment-callbacks/SPEC.md`](../../.scratch/payment-callbacks/SPEC.md).
