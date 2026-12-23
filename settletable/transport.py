@@ -479,6 +479,9 @@ class SettleTableApp:
 
     def close(self):
         self.mail_worker.close()
+        self._close_thread_authority()
+
+    def _close_thread_authority(self):
         if hasattr(self._local, 'authority') and self._local.authority is not None:
             try:
                 self._local.authority.close()
@@ -1773,7 +1776,7 @@ class SettleTableApp:
                         with self._export_lock:
                             if self._export_threads.get(thread_key) is threading.current_thread():
                                 self._export_threads.pop(thread_key, None)
-                        self.close()
+                        self._close_thread_authority()
 
                 with self._export_lock:
                     active_thread = self._export_threads.get(thread_key)

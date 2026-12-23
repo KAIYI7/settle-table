@@ -4,6 +4,7 @@ import email as email_package
 import email.policy
 import re
 import smtplib
+import socket
 import sqlite3
 import ssl
 import threading
@@ -159,7 +160,9 @@ class ResetAuthorityTests(AccountTestCase):
         with mock.patch('settletable.authority._RESETS_TOTAL_PER_DAY', 2):
             self.begin(), self.begin()
             self.register('bob@example.com')
-            self.assertIsNone(self.begin('bob@example.com'))
+            with self.assertLogs('settletable.authority', 'WARNING') as logs:
+                self.assertIsNone(self.begin('bob@example.com'))
+            self.assertNotIn('bob', ' '.join(logs.output))
             self.now += 86400
             self.assertIsNotNone(self.begin('bob@example.com'))
 
@@ -356,6 +359,13 @@ class ResetRouteTests(AccountRouteCase):
                 mock.patch.object(self.app, '_scrypt_budget', side_effect=AssertionError('budget spent')):
             self.assertEqual(self.complete(self.browser(), 'x' * 43).error, 'invalid_reset_link')
 
+    def test_a_good_link_is_checked_against_the_hashing_budget(self):
+        self.browser().register()
+        self.ask(self.browser())
+        with mock.patch.object(self.app, '_scrypt_budget', return_value=self.app._format_error('rate_limit_exceeded', 429)):
+            self.assertEqual(self.complete(self.browser(), self.token()).status, 429)
+        self.assertEqual(self.complete(self.browser(), self.token()).status, 200)
+
     def test_input_and_csrf_checks(self):
         b = self.browser()
         ask, complete = '/api/auth/password-reset/request', '/api/auth/password-reset/complete'
@@ -527,6 +537,7 @@ class SmtpMailerTests(unittest.TestCase):
                 ('send_message', smtplib.SMTPRecipientsRefused({EMAIL: (550, b'no')}), False),
                 ('login', smtplib.SMTPServerDisconnected('gone'), True),
                 ('login', TimeoutError('slow'), True),
+                ('login', ssl.SSLEOFError('closed early'), True),
                 ('login', ssl.SSLCertVerificationError('bad certificate'), False)):
             with self.subTest(error=error), self.assertRaises(mailer.MailError) as caught:
                 self.send(self.client(**{name: error}))
@@ -535,7 +546,107 @@ class SmtpMailerTests(unittest.TestCase):
             self.assertNotIn(EMAIL, str(caught.exception))
 
 
+class SmtpConversationTests(unittest.TestCase):
+    """The real ``smtplib`` client talking to a small server here. Only the TLS wrapping is left out."""
+
+    def serve(self, *, rcpt=b'250 ok', data=b'250 queued', quit=b'221 bye'):
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        accepted = []
+
+        def talk(connection):
+            with connection, connection.makefile('rb') as lines:
+                connection.sendall(b'220 hi\r\n')
+                for line in lines:
+                    verb = line.strip().upper()
+                    reply = b'250 ok'
+                    if verb.startswith(b'EHLO'):
+                        reply = b'250-here\r\n250 AUTH PLAIN'
+                    elif verb.startswith(b'AUTH'):
+                        reply = b'235 ok'
+                    elif verb.startswith(b'RCPT'):
+                        reply = rcpt
+                    elif verb == b'QUIT':
+                        if quit is not None:  # None: just hang up
+                            connection.sendall(quit + b'\r\n')
+                        return
+                    elif verb == b'DATA':
+                        connection.sendall(b'354 go\r\n')
+                        body = b''.join(iter(lines.readline, b'.\r\n'))
+                        accepted.append(email_package.message_from_bytes(body, policy=email.policy.default))
+                        reply = data
+                    connection.sendall(reply + b'\r\n')
+
+        def loop():
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                talk(connection)
+        threading.Thread(target=loop, daemon=True).start()
+        self.port = listener.getsockname()[1]
+        return accepted
+
+    def deliver(self, to=EMAIL):
+        config = mailer.MailConfig('127.0.0.1', self.port, 'u', 'p', 'no-reply@settle.example.com')
+        plain = lambda host, port, context=None, **options: smtplib.SMTP(host, port, **options)
+        with mock.patch.object(mailer, 'IMPLICIT_TLS_PORTS', (self.port,)), mock.patch('smtplib.SMTP_SSL', plain):
+            return mailer.MailWorker(retry_wait=0).send(mailer.SmtpMailer(config), to, 'Subject', 'Text')
+
+    def test_sent_once_even_when_goodbye_fails(self):
+        for reply in (b'221 bye', b'421 busy', b'451 x', b'500 x', None):
+            with self.subTest(reply=reply):
+                accepted = self.serve(quit=reply)
+                with self.assertNoLogs('settletable.mailer', 'WARNING'):
+                    self.assertTrue(self.deliver())
+                self.assertEqual([m['To'] for m in accepted], [EMAIL])
+
+    def test_which_refusals_are_tried_again(self):
+        for refusal, tries in ((dict(rcpt=b'450 later'), 2), (dict(rcpt=b'550 no'), 1),
+                               (dict(data=b'451 later'), 2), (dict(data=b'550 no'), 1)):
+            with self.subTest(refusal=refusal), self.assertLogs('settletable.mailer', 'WARNING') as logs:
+                self.serve(**refusal)
+                self.assertFalse(self.deliver())
+                self.assertEqual(len(logs.output), tries)
+                self.assertNotIn(EMAIL, ' '.join(logs.output))
+
+    def test_an_address_cannot_put_words_or_people_in_the_header(self):
+        # Legal as an address, decoded by some Python versions (R9).
+        forged = '=?utf-8?q?=22won_rm500=22_=3cvictim=40example.com=3e=2c?=@evil.example'
+        self.assertEqual(identity.normalize_email(forged), forged)
+        accepted = self.serve()
+        with self.assertLogs('settletable.mailer', 'WARNING'):
+            self.assertFalse(self.deliver(forged))
+        self.assertEqual(accepted, [])
+        for ordinary in ("o'brien+meals@example.com", 'a=b@example.com', 'who?me@example.com', '{x}|y@example.com'):
+            self.assertTrue(self.deliver(identity.normalize_email(ordinary)), ordinary)
+            self.assertEqual([a.addr_spec for a in accepted[-1]['To'].addresses], [ordinary])
+
+
 class MailWorkerTests(unittest.TestCase):
+    def test_second_try_waits(self):
+        worker = mailer.MailWorker(retry_wait=0.3)
+        times = []
+
+        class Flaky:
+            def send(self, *args):
+                times.append(time.monotonic())
+                raise mailer.MailError('ConnectionResetError', temporary=True)
+        with self.assertLogs('settletable.mailer', 'WARNING'):
+            self.assertFalse(worker.send(Flaky(), EMAIL, 's', 't'))
+        self.assertEqual(len(times), 2)
+        self.assertGreater(times[1] - times[0], 0.25)
+
+    def test_a_closed_worker_refuses_jobs_and_finishes_accepted_ones(self):
+        worker, done = mailer.MailWorker(retry_wait=0), []
+        for number in range(5):
+            self.assertTrue(worker.submit(lambda n=number: done.append(n)))
+        worker.close()
+        self.assertEqual(done, [0, 1, 2, 3, 4])
+        self.assertFalse(worker.submit(lambda: done.append('late')))
+        self.assertIsNone(worker._thread)
+
     def test_full_queue_and_close(self):
         worker = mailer.MailWorker(size=1, retry_wait=0)
         gate, started, done = threading.Event(), threading.Event(), []

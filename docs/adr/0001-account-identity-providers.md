@@ -15,4 +15,5 @@
 ## Consequences
 
 - No email provider is needed now. Until email verification exists, a password account can't reset a forgotten password, and someone who registers an address first holds the password login for it. Google sign-in is unaffected.
+- **Update, 2026-12-23:** password reset by email now exists (`.scratch/password-reset/SPEC.md`), off until an email service is configured. Sign-up still does not check that an address belongs to the person, so accounts are still not linked by email.
 - Google sign-in needs an OAuth client in Google Cloud Console. The owner creates it before Phase 2 goes live; that is an account action reserved to the owner.

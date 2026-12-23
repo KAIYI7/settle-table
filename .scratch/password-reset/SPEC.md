@@ -49,10 +49,14 @@ or on the host. Google accounts are not affected.
 - **R10 Transport.** TLS with certificate checks always (implicit on 465/2465, otherwise STARTTLS is
   required). No plaintext option. Failures are logged by error type only, never with an address.
 - **R11 Failure.** One retry after a connection problem. If that fails too the link is lost and the
-  person can ask again. A full queue answers `503 busy` for everyone alike.
+  person can ask again. A full queue answers `503 busy` whatever the address.
 
 Accepted limits: the queue is in memory, so a restart loses waiting emails; someone can use up the
 40 daily links by registering many accounts, which delays resets for a day but opens nothing.
+Someone who knows an address can use up its 3 links an hour and 5 a day; the links go to its owner,
+who can use any of them. Flooding the queue shows whether an address has an account, because only
+real accounts take time to email; sign-up already says so (`account_exists`). The 10-second timeout
+is for each reply, so a misbehaving email server can hold the one worker for longer.
 
 ## Storage
 

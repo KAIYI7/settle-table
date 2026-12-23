@@ -654,6 +654,14 @@ class TestNotionTransportIntegration(unittest.TestCase):
         self.assertIsNotNone(completed_rec, "Background export failed to complete within timeout")
         self.assertTrue(completed_rec["page_id"])
         self.assertIn("notion.so", completed_rec["page_url"])
+        # The export thread closes its own database connection, not the whole app: account
+        # emails still go out afterwards.
+        for thread in list(self.app._export_threads.values()):
+            thread.join(timeout=10)
+        sent = []
+        self.assertTrue(self.app.mail_worker.submit(lambda: sent.append(1)))
+        self.app.mail_worker.wait_idle()
+        self.assertEqual(sent, [1])
 
     def test_unfinalized_meal_export_conflict_409(self):
         """Exporting an unfinalized meal returns 409 meal_not_finalized."""

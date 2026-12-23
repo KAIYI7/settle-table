@@ -4562,7 +4562,10 @@ class Authority:
             total, today, this_hour = self._db.execute('''SELECT COUNT(*),
                     COALESCE(SUM(account_id=?), 0), COALESCE(SUM(account_id=? AND created_at>?), 0)
                 FROM account_password_resets''', (found[0], found[0], now - 3600)).fetchone()
-            if this_hour >= _RESETS_PER_HOUR or today >= _RESETS_PER_DAY or total >= _RESETS_TOTAL_PER_DAY:
+            if total >= _RESETS_TOTAL_PER_DAY:
+                logger.warning('Password reset links for the whole site have reached the daily limit')
+                return None
+            if this_hour >= _RESETS_PER_HOUR or today >= _RESETS_PER_DAY:
                 return None
             token = identity.new_account_token()
             self._db.execute('''INSERT INTO account_password_resets

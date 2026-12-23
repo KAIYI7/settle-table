@@ -3,6 +3,7 @@
 Off unless ``SETTLETABLE_SMTP_PASSWORD`` is set. Always TLS with certificate checks.
 Nothing here logs an address, a link or the server's reply.
 """
+from contextlib import suppress
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -91,6 +92,10 @@ class SmtpMailer:
         message['Message-ID'] = make_msgid(domain=domain)
         message['Auto-Submitted'] = 'auto-generated'
         message.set_content(text)
+        # Some Python versions decode an encoded word in an address, which would let a made-up
+        # sign-up address put words and other recipients in this header (R9).
+        if '=?' in to or [a.addr_spec for a in message['To'].addresses] != [to]:
+            raise MailError('UnsafeRecipient', temporary=False)
         context = ssl.create_default_context()
         # local_hostname, so the greeting does not name this machine.
         options = {'timeout': SMTP_TIMEOUT, 'local_hostname': domain}
@@ -99,19 +104,28 @@ class SmtpMailer:
                 client = smtplib.SMTP_SSL(config.host, config.port, context=context, **options)
             else:
                 client = smtplib.SMTP(config.host, config.port, **options)
-            with client:
+            try:
                 if config.port not in IMPLICIT_TLS_PORTS:
                     client.starttls(context=context)  # raises when the server does not offer it
                 client.login(config.username, config.password)
                 client.send_message(message, config.sender, [to])
+                # Accepted. A failed goodbye must not make the caller send it again.
+                with suppress(smtplib.SMTPException, OSError):
+                    client.quit()
+            finally:
+                client.close()
         except smtplib.SMTPResponseException as error:
             raise MailError(f'{type(error).__name__} {error.smtp_code}',
                             temporary=400 <= error.smtp_code < 500) from None
-        except (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError, ssl.SSLError) as error:
-            raise MailError(type(error).__name__, temporary=False) from None
+        except smtplib.SMTPRecipientsRefused as error:
+            code = max(reply[0] for reply in error.recipients.values())
+            raise MailError(f'SMTPRecipientsRefused {code}', temporary=400 <= code < 500) from None
         except (smtplib.SMTPException, OSError, ValueError) as error:
-            raise MailError(type(error).__name__, temporary=isinstance(error, (smtplib.SMTPServerDisconnected,
-                                                                               OSError))) from None
+            # SMTPException is itself an OSError, so the ones that will not pass are named here.
+            permanent = (not isinstance(error, OSError) or isinstance(error, ssl.SSLCertVerificationError)
+                         or (isinstance(error, smtplib.SMTPException)
+                             and not isinstance(error, smtplib.SMTPServerDisconnected)))
+            raise MailError(type(error).__name__, temporary=not permanent) from None
 
 
 class MailWorker:
@@ -125,17 +139,19 @@ class MailWorker:
         self._stopping = threading.Event()
 
     def submit(self, job):
-        """Queue ``job()``. False when the queue is full."""
+        """Queue ``job()``. False when the queue is full or closed."""
         with self._lock:
+            if self._stopping.is_set():
+                return False
             # Started on first use: after gunicorn has forked, and never on a site without email.
             if self._thread is None:
                 self._thread = threading.Thread(target=self._run, name='settletable-mail', daemon=True)
                 self._thread.start()
-        try:
-            self._jobs.put_nowait(job)
-        except queue.Full:
-            return False
-        return True
+            try:
+                self._jobs.put_nowait(job)
+            except queue.Full:
+                return False
+            return True
 
     def send(self, mailer, to, subject, text):
         """Send from inside a job, trying once more after a temporary failure."""
@@ -178,10 +194,11 @@ class MailWorker:
         self._jobs.join()
 
     def close(self):
+        """Stop for good, after the jobs already queued."""
         with self._lock:
+            self._stopping.set()
             thread, self._thread = self._thread, None
         if thread is not None:
-            self._stopping.set()
             try:
                 self._jobs.put(None, timeout=1)
             except queue.Full:

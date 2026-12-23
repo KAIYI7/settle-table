@@ -1225,7 +1225,7 @@ function renderResetLinkSent(email) {
     <section class="card auth-card" aria-labelledby="auth-title" id="reset-link-sent">
       <h2 class="auth-title" id="auth-title">Check your email</h2>
       <p>If <strong class="auth-email">${escapeHtml(email)}</strong> has a SettleTable account with a password, a link is on its way. It works for 30 minutes.</p>
-      <p class="card-desc">Nothing after a few minutes? Look in your spam folder and check the address. We send at most 3 links an hour.${state.account?.google_enabled ? ' If you signed up with Google, you have no password to reset: choose Continue with Google to sign in.' : ''}</p>
+      <p class="card-desc">Nothing after a few minutes? Look in your spam folder and check the address. We send at most 3 links an hour and 5 a day.${state.account?.google_enabled ? ' If you signed up with Google, you have no password to reset: choose Continue with Google to sign in.' : ''}</p>
       <p class="auth-switch"><a href="#/forgot-password" id="forgot-again">Try again or use another email</a></p>
       <p class="auth-switch"><a href="${isSignedIn() ? '#/account' : '#/signin'}">${isSignedIn() ? 'Back to your account' : 'Back to sign in'}</a></p>
     </section>`;
@@ -1244,14 +1244,17 @@ function renderResetPassword(token) {
     window.history.replaceState(null, '', '/#/reset-password');
   }
   if (!passwordResetToken) {
-    renderDeadResetLink();
+    // Nothing to judge here: a reload drops the link's secret, but the link itself may still work.
+    renderDeadResetLink('Open the link again', 'To choose a new password, open the link in your email again. It works for 30 minutes.');
     return;
   }
   const app = document.getElementById('app');
   app.innerHTML = `
     <section class="card auth-card" aria-labelledby="auth-title">
       <h2 class="auth-title" id="auth-title">Choose a new password</h2>
-      <p class="card-desc">You'll be signed out on every device, then sign in with the new password. Your saved meals stay saved.</p>
+      <p class="card-desc">${isSignedIn()
+    ? 'This is for the account the email was sent to. That account will be signed out on every device.'
+    : "You'll be signed out on every device, then sign in with the new password."} Your saved meals stay saved.</p>
       <form id="reset-form" class="auth-form" novalidate>
         <div class="form-group">
           <label for="reset-password">New password</label>
@@ -1296,15 +1299,19 @@ function renderResetPassword(token) {
     // The reset ended this browser's session too, unless it belongs to another account.
     await refreshAccountSession();
     if (form.isConnected) window.location.hash = '#/signin';
-    setTimeout(() => showAlert('Password changed. Sign in with your new password.', 'success'), 50);
+    const done = isSignedIn()
+      ? `Password changed for the account the email was sent to. You're still signed in as ${accountName()}.`
+      : 'Password changed. Sign in with your new password.';
+    setTimeout(() => showAlert(done, 'success'), 50);
   });
 }
 
-function renderDeadResetLink() {
+function renderDeadResetLink(title = 'This link no longer works',
+  text = "Reset links work once and expire after 30 minutes. If you've already changed your password, sign in with the new one.") {
   document.getElementById('app').innerHTML = `
     <section class="card auth-card" aria-labelledby="auth-title" id="reset-link-dead">
-      <h2 class="auth-title" id="auth-title">This link no longer works</h2>
-      <p class="card-desc">Reset links work once and expire after 30 minutes. If you've already changed your password, sign in with the new one.</p>
+      <h2 class="auth-title" id="auth-title">${title}</h2>
+      <p class="card-desc">${text}</p>
       <a href="#/forgot-password" class="btn btn-primary btn-block" id="reset-new-link">Email me a new link</a>
       <p class="auth-switch"><a href="#/signin">Back to sign in</a></p>
     </section>`;

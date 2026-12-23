@@ -360,7 +360,9 @@ async function main() {
     await submit(PASSWORD, PASSWORD);
     await wait("document.getElementById('reset-link-dead')");
     await layout('dead link');
+    assert((await ev("document.getElementById('auth-title').textContent")) === 'This link no longer works', 'used link explained');
     await load(`${O}/#/reset-password`, "document.getElementById('reset-link-dead')");
+    assert((await ev("document.getElementById('auth-title').textContent")) === 'Open the link again', 'a reload does not call the link dead');
     await load(`${O}/#/account`, "document.getElementById('account-forgot')");
     await layout('account');
     await ev("document.getElementById('account-forgot').click(); true");
@@ -375,6 +377,17 @@ async function main() {
     await wait("location.hash === '#/signin' && document.getElementById('signin-form')");
     assert(await ev("!document.querySelector('.account-chip')"), 'this browser is signed out too');
     console.log('    ✓ link works once; reset signs this browser out');
+
+    console.log('[5] Resetting one account while signed in to another');
+    const bob = await ev(`__post('/api/auth/register', { email: 'bob@example.com', password: ${JSON.stringify(PASSWORD)}, display_name: 'Bob Lim' })`);
+    assert(bob.status === 201, 'second account created');
+    await ev("__post('/api/auth/password-reset/request', { email: 'alice@example.com' })");
+    const fifth = await emailNumber(5);
+    await load(fifth.text.match(/http\S+\/#\/reset-password\?token=\S+/)[0], "document.getElementById('reset-form')");
+    assert(await ev("document.body.innerText.includes('the account the email was sent to')"), 'says which account it is for');
+    await submit(NEW_PASSWORD, NEW_PASSWORD);
+    await wait("location.hash === '#/account' && document.body.innerText.includes('still signed in as Bob Lim')");
+    console.log('    ✓ the other account stays signed in, and the page says so');
     console.log('Password reset E2E passed.');
   } finally {
     chrome?.page.close();
