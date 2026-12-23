@@ -1,5 +1,24 @@
 # Phase transition decisions
 
+## 2026-12-23 — Simulated-payment callbacks (PR #94)
+
+**Decision: PASS / MERGED / NOT DEPLOYED.** The owner approved the merge on 2026-12-23. [PR #94](https://github.com/KAIYI7/settle-table/pull/94) adds an optional receiver for KaiPay's signed simulated-payment callbacks, off by default. A callback is evidence only and never changes money on a bill. Risk class **HIGH**: persistence, an additive table and a security-sensitive route. Design and reasons: [`.scratch/payment-callbacks/SPEC.md`](../../.scratch/payment-callbacks/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after three rounds by a reviewer who did not write the code, with no blocker or major finding. The final round approved the exact head `0e3c231`. The minor points about tests and documentation were fixed. Left as it is: a 401 from the route carries the app's usual `Bearer` header, which is harmless here |
+| Nothing else changes | PASS: a test compares every other table before and after accepted events and finds no difference |
+| Signature and replay | PASS: KaiPay's published example, changed bodies, keys and times, repeated headers, and the 300-second limit in both directions. Nothing is parsed or opened before the signature is checked |
+| Duplicates and failures | PASS: the same event sent four times at once is stored once; a busy database and failures around the commit give answers that KaiPay retries. Real disk errors were not tested |
+| Off by default | PASS: without its settings the route is 404 and polling answers as before |
+| Tests that would notice | PASS: the reviewer broke the code in 55 ways. The breakages that survived and mattered now fail a test; three without a visible effect remain |
+| Local regression | PASS: 1059 Python tests on `d21db0b`; only documentation changed after it. All 21 Node scripts in the CI workflow passed on `af2134d`, the new one included; the app code is the same |
+| Hosted CI | PASS on the exact head `0e3c231` ([run 51231095283](https://github.com/KAIYI7/settle-table/actions/runs/51231095283)) |
+| Merge | PASS: `4c141a3`, non-fast-forward, parents `4361b3c` and `0e3c231`; its tree equals the reviewed head |
+| `main` after the merge | PASS: [Python tests](https://github.com/KAIYI7/settle-table/actions/runs/51234678957) and [Pages](https://github.com/KAIYI7/settle-table/actions/runs/51234678827) on `4c141a3` |
+| Not tested | A real KaiPay sending to this receiver; repeated headers behind gunicorn; Python 3.12, which the container uses; Safari, iOS and Firefox |
+| Deploy | Waiting for the owner's go-ahead. The app adds the table `payment_simulation_events` at startup, also where the feature is off |
+
 ## 2026-12-23 — Simulated-payment callbacks: implementation readiness
 
 **Decision: PASS for building an optional, default-disabled receiver for KaiPay's signed simulated-payment callbacks.** The owner approved building it on 2026-12-23. They did not approve merging or deploying, so work stops at a reviewed pull request, although routine merges are normally autonomous. Risk class **HIGH**: persistence, an additive table and a security-sensitive route. Design and reasons: [`.scratch/payment-callbacks/SPEC.md`](../../.scratch/payment-callbacks/SPEC.md).
