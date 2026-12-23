@@ -1,5 +1,18 @@
 # Phase transition decisions
 
+## 2026-12-23 — Production deploy of PR #95 and PR #94
+
+**Decision: DEPLOYED / HEALTHY / REAL EMAIL NOT CHECKED YET.** The owner put the email key in the host `.env` and approved this deploy. Password reset is on; the simulated-payment callbacks are off.
+
+| Check | Result |
+| --- | --- |
+| Version | Image `3555cf83d525` from `b84836d`; hosted CI passed on that commit. Previous image `17a64e8bc94c` kept as `settletable:pre-password-reset-20261223` |
+| Backup | Quiet database and photo backup in `C:/Users/user/SettleTableBackups/pre-password-reset-20261223`, taken with the app stopped; its integrity check is ok |
+| Data | Integrity check ok, no foreign key errors, and every table has the same number of rows as the backup. New and empty: `account_password_resets`, `payment_simulation_events` |
+| Live site | `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` matches the commit; public config reports password reset on; the reset page opens in a browser |
+| Email service | DNS records for the sender are visible, and signing in with the key works (`235`). Nothing was sent |
+| Still to do | One real reset link and one notice, checked by the owner. Production has no account with a password yet, so this needs a test sign-up |
+
 ## 2026-12-23 — Password reset by email (PR #95)
 
 **Orchestrator decision: PASS / MERGED / NOT DEPLOYED.** The owner asked for a way to recover a forgotten password and left the decisions to the orchestrator. [PR #95](https://github.com/KAIYI7/settle-table/pull/95) adds it, off until an email service is configured. Risk class **HIGH**: authentication and an additive table. Design and reasons: [`.scratch/password-reset/SPEC.md`](../../.scratch/password-reset/SPEC.md).
@@ -15,7 +28,7 @@
 | Hosted CI | PASS on the exact head `75f599c` ([run 51259817520](https://github.com/KAIYI7/settle-table/actions/runs/51259817520)) |
 | Merge | PASS: `e8ce74a`, non-fast-forward; its tree equals the tested head |
 | Not tested | A real email service; Safari, iOS and Firefox; screen readers |
-| Deploy | Waiting for the owner: the email service account, the key in `.env`, and a go-ahead. PR #94 goes out with it, switched off |
+| Deploy | Done later the same day, see the entry above |
 
 ## 2026-12-23 — Simulated-payment callbacks (PR #94)
 
