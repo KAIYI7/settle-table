@@ -11,7 +11,7 @@
 | Data | Integrity check ok, no foreign key errors, and every table has the same number of rows as the backup. New and empty: `account_password_resets`, `payment_simulation_events` |
 | Live site | `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` matches the commit; public config reports password reset on; the reset page opens in a browser |
 | Email service | DNS records for the sender are visible, and signing in with the key works (`235`) |
-| Real reset | PASS: The owner tried it on the live site the same day with a new password account and reported that both emails arrived; the live records show the request, the reset and a sign-in with the new password about three minutes later. The log has no email errors. The owner did not say whether the link's address was checked for tracking |
+| Real reset | PASS: The owner tried it on the live site the same day with a new password account and reported that both emails arrived; the live records show the request, the reset and a sign-in with the new password about three minutes later. The log has no email errors. The owner confirmed that the link points straight to the site, not to a tracking address |
 
 ## 2026-12-23 — Password reset by email (PR #95)
 
