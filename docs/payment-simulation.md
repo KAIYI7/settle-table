@@ -90,6 +90,44 @@ No background worker promises progress while users are absent. Before any real
 deployment, rehearse stopped-writer backup/restore; old binaries tolerate the extra
 table, which must not be destructively removed to reverse feature enablement.
 
+## Optional signed callbacks
+
+KaiPay can also send the result itself, so it is recorded when nobody has the page open. This is off
+by default and needs the simulation above. Polling keeps working and stays the fallback.
+
+| Variable | Meaning |
+| --- | --- |
+| `SETTLETABLE_KAIPAY_WEBHOOK_MERCHANT_ID` | UUID of the KaiPay merchant, in lowercase |
+| `SETTLETABLE_KAIPAY_WEBHOOK_KEYS` | One or two `<key ID>:<secret>`, separated by a comma without spaces, as KaiPay shows them. Use two only while replacing a secret |
+
+Set both or neither. Startup fails if one is missing or malformed, or if `SETTLETABLE_KAIPAY_ENABLED`
+is not `1`. Keep the secrets outside source control and out of command arguments. The address to
+enter in KaiPay is `http://127.0.0.1:<port>/api/integrations/kaipay/events`. KaiPay sends only to
+that computer, so run SettleTable there as a plain process, with its own port and database, and add
+`127.0.0.1:<port>` to `SETTLETABLE_ALLOWED_HOSTS`. A container cannot be reached at that address.
+
+The route follows KaiPay's [webhook contract](https://github.com/KAIYI7/KaiPay/blob/0ec28b9045a1ec29620bdda4268649a850189030/docs/webhooks.md).
+The signature is its only credential; it ignores cookies, bearer credentials, the action header and
+the origin.
+
+| Answer | When |
+| --- | --- |
+| 200 | The event is stored, or was stored before. For KaiPay's test event: the signature is right, and the answer carries the proof |
+| 400 | Signed, but malformed, for another merchant, or `Webhook-Id` differs from the body |
+| 401 | Wrong or unclear signature, unknown key, or a time more than 300 seconds away |
+| 404 | Not configured, or not a POST |
+| 409 | Another event with this ID is already stored |
+| 411, 413 | No `Content-Length`, or more than 4096 bytes |
+| 5xx | Not stored for sure. KaiPay sends it again |
+
+Events are kept in `payment_simulation_events` and change nothing else: not the polled status and no
+money on the bill. While the poll is pending, a stored result is shown as "confirmed by callback" and
+the response has `"source":"callback"`; a polled result has `"source":"poll"`. A different result,
+amount or currency gives `CONFLICT`. Captures and refunds are stored but not shown. Events for
+payments unknown here are deleted after 30 days. To turn callbacks off, remove both variables and
+restart. Reasons and limits: [specification](../.scratch/payment-callbacks/SPEC.md).
+
 Run focused synthetic tests with `python -m unittest discover -s tests -p
-test_payment_simulation.py -v`, the full suite with `python -m unittest discover -s
-tests -v`, and browser regressions with `node tools/e2e_browser_test.mjs`.
+test_payment_simulation.py -v` (callbacks: `-p test_payment_events.py`), the full suite with `python -m unittest discover -s
+tests -v`, and browser regressions with `node tools/e2e_browser_test.mjs`
+and `node tools/verify_payment_callback_flow.mjs`.

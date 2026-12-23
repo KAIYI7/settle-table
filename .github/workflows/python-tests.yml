@@ -47,6 +47,8 @@ jobs:
         run: node tools/verify_transfer_screenshot_flow.mjs
       - name: Run one-payment-counted-once browser tests
         run: node tools/verify_no_double_count_flow.mjs
+      - name: Simulated payment callback browser regression
+        run: node tools/verify_payment_callback_flow.mjs
       - name: Verify offline support in a real browser
         run: node tools/verify_offline_flow.mjs
       - name: Numeric stepper and financial UX clarity browser regression
