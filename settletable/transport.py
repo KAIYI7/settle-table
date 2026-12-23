@@ -32,6 +32,7 @@ from settletable.authority import (
 )
 from settletable import accounts
 from settletable import identity
+from settletable import payment_events
 from settletable.identity import ScryptHasher
 from settletable.public_creation import PublicCreationConfig, PublicCreationGate, extract_client_ip
 
@@ -141,6 +142,9 @@ STATUS_MAP = {
     'active_peer_transfers_exist': 409,
     'invalid_participant': 400,
     'simulation_conflict': 409,
+    'event_conflict': 409,
+    'invalid_signature': 401,
+    'invalid_event': 400,
     'checkout_demo_conflict': 409,
     'checkout_demo_stale': 409,
     'checkout_demo_active': 409,
@@ -376,7 +380,7 @@ class SettleTableApp:
     def __init__(self, db_path, allowed_hosts=('localhost:8000', '127.0.0.1:8000', 'testserver'),
                  server_origin='http://localhost:8000', clock=None, logger=None, ocr_engine=None,
                  notion_client=None, allow_sync_export=False, simulation_config=None, simulation_client=None,
-                 checkout_demo_config=None, checkout_demo_client=None,
+                 webhook_config=None, checkout_demo_config=None, checkout_demo_client=None,
                  storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None,
                  account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None):
         self.db_path = str(db_path)
@@ -391,6 +395,10 @@ class SettleTableApp:
         from settletable.payment_simulation import SimulationConfig, KaiPayClient
         self.simulation_config = simulation_config if simulation_config is not None else SimulationConfig.from_env()
         self.simulation_client = (simulation_client or KaiPayClient(self.simulation_config)) if self.simulation_config else None
+        # Signed simulated-payment callbacks: off (404) unless configured, and only with the simulation on.
+        self.webhook_config = webhook_config if webhook_config is not None else payment_events.WebhookConfig.from_env()
+        if self.webhook_config is not None and self.simulation_config is None:
+            raise ValueError('invalid_webhook_configuration')
         from settletable.checkout_demo import CheckoutDemoConfig, CheckoutDemoClient
         self.checkout_demo_config = (checkout_demo_config if checkout_demo_config is not None
                                      else CheckoutDemoConfig.from_env())
@@ -579,6 +587,11 @@ class SettleTableApp:
         host = environ.get('HTTP_HOST', '')
         if self.allowed_hosts and host not in self.allowed_hosts:
             raise TransportError('invalid_host', 400)
+
+        # KaiPay's callbacks authenticate by signature only, so this route comes before cookies,
+        # Authorization, the action header and the origin check, and never reads them.
+        if path == payment_events.EVENTS_PATH:
+            return self._payment_event(environ, method)
 
         # 2. Extract credentials
         auth_header = environ.get('HTTP_AUTHORIZATION', '')
@@ -1175,6 +1188,8 @@ class SettleTableApp:
             from settletable.payment_simulation import perform_simulation
             result = perform_simulation(authority, active_cred, *m_sim.groups(),
                                         self.simulation_config, self.simulation_client, initiate=method == 'POST')
+            if self.webhook_config is not None:
+                result = payment_events.with_events(authority, result, self.webhook_config)
             code = 202 if result['state'] in ('PENDING', 'REQUEST_UNKNOWN') else 200
             return code, self._default_headers(), serialize_json({'ok': True, 'payment_simulation': result})
 
@@ -1779,6 +1794,34 @@ class SettleTableApp:
         raise TransportError('not_found', 404)
 
     # --- Accounts (SPEC account-auth-routes) ------------------------------------
+
+    def _payment_event(self, environ, method):
+        config = self.webhook_config
+        if config is None or method != 'POST':
+            raise TransportError('not_found', 404)
+        if environ.get('HTTP_TRANSFER_ENCODING'):
+            raise TransportError('malformed_request', 400)
+        length = environ.get('CONTENT_LENGTH')
+        if not length:
+            raise TransportError('missing_content_length', 411)
+        if not re.fullmatch(r'[0-9]{1,10}', length):
+            raise TransportError('malformed_request', 400)
+        length = int(length)
+        if length > payment_events.MAX_EVENT_BYTES:
+            raise TransportError('payload_too_large', 413)
+        if not payment_events.acceptable_content_type(environ.get('CONTENT_TYPE', '')):
+            raise TransportError('malformed_request', 400)
+        body = environ['wsgi.input'].read(length)
+        if len(body) != length:
+            raise TransportError('malformed_request', 400)
+        kid = payment_events.verify_signature(config, environ.get('HTTP_WEBHOOK_SIGNATURE', ''), body, self.clock())
+        event = payment_events.parse_event(config, environ.get('HTTP_WEBHOOK_ID'), parse_strict_json(body))
+        headers = self._default_headers()
+        if event.challenge is not None:
+            headers.append(('Webhook-Test-Proof', payment_events.challenge_proof(config, kid, event.challenge)))
+        else:
+            payment_events.store_event(self.get_authority(), event, body)
+        return 200, headers, serialize_json({'ok': True})
 
     def _dispatch_accounts(self, authority, environ, method, path, body_data, account_token, oauth_value,
                            account_cred, guest_cred, used_cookie):

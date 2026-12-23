@@ -1,5 +1,11 @@
 # Phase transition decisions
 
+## 2026-12-23 — Simulated-payment callbacks: implementation readiness
+
+**Decision: PASS for building an optional, default-disabled receiver for KaiPay's signed simulated-payment callbacks.** The owner approved building it on 2026-12-23. They did not approve merging or deploying, so work stops at a reviewed pull request, although routine merges are normally autonomous. Risk class **HIGH**: persistence, an additive table and a security-sensitive route. Design and reasons: [`.scratch/payment-callbacks/SPEC.md`](../../.scratch/payment-callbacks/SPEC.md).
+
+Required before the pull request counts as ready: evidence that no other table changes, the published signature example, replay, duplicate and failure tests, an independent review by someone who did not write the code, the full local suite, and green CI on the reviewed head. Running it together with a real KaiPay is a separate step and is not covered.
+
 ## 2026-12-20 — One payment, counted once (PR #93)
 
 **Orchestrator decision: PASS / MERGED / DEPLOYED.** [PR #93](https://github.com/KAIYI7/settle-table/pull/93) closes the double count found in the review of PR #92. Whoever makes a payment count must say it is a separate payment if another is already there for the same people; otherwise the server refuses with `possible_double_count` and changes nothing. It covers money between diners and restaurant payments. Risk class **HIGH**: financial correctness. Design and reasons: [`.scratch/no-double-count/SPEC.md`](../../.scratch/no-double-count/SPEC.md).

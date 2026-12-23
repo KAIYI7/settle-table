@@ -143,7 +143,7 @@ class FixtureTests(ErasureCase):
                                               "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
                      if not db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]]
         self.assertEqual(empty, ['account_login_throttle', 'checkout_demo_offsets', 'checkout_demos', 'invitations',
-                                 'participant_lifecycle', 'payment_simulations'])
+                                 'participant_lifecycle', 'payment_simulation_events', 'payment_simulations'])
         raw = self.raw_bytes()
         for text in (b'zqorgname', b'zqbobnote', b'zqorgreason', b'zqcarolname', b'zqdish', b'zqpage', b'zqtitle'):
             self.assertIn(text, raw)
@@ -198,6 +198,48 @@ class DeleteMealTests(ErasureCase):
                      b'zqdish', b'zqpage', b'zqtitle'):
             self.assertNotIn(text, raw)
         self.assertEqual(self.run_cli('delete-meal', '--meal', GONE)[0], 1)
+
+    def add_payment_events(self):
+        """A simulated payment in each meal, with callbacks for both and for a payment of neither."""
+        with self.db() as db:
+            for meal, payment in ((GONE, 'pay-zqbob'), (KEPT, 'pay-other'), (GONE, None)):
+                db.execute("INSERT INTO payment_simulations (integration_id,meal_id,finalize_actor_id,"
+                           "finalize_command_id,participant_id,purpose_version,client_reference,basis,outcome,payment_id) "
+                           "VALUES ('i',?,'O','c',?,'v',?,x'00','x',?)",
+                           (meal, 'D1' if payment else 'D2', f'{meal}-{payment}', payment))
+            for number, payment in enumerate(('pay-zqbob', 'pay-zqbob', 'pay-other', 'pay-nobody', None)):
+                db.execute("INSERT INTO payment_simulation_events VALUES ('m',?,'payment.authorized',?,'AUTHORIZED',"
+                           "5,'MYR','2026-12-23T00:00:00Z',1,'d')", (f'event-{number}', payment))
+            db.commit()
+
+    def event_ids(self):
+        with self.db() as db:
+            return [row[0] for row in db.execute('SELECT event_id FROM payment_simulation_events ORDER BY event_id')]
+
+    def test_payment_callbacks_of_the_meal_go_and_others_stay(self):
+        self.add_payment_events()
+        dry = self.run_cli('delete-meal', '--meal', GONE)[1]
+        self.assertIn('payment_simulation_events: 2', dry)
+        self.assertEqual(len(self.event_ids()), 5)
+        status, out, err = self.apply('delete-meal', '--meal', GONE)
+        self.assertEqual((status, err), (0, ''), out)
+        self.assertEqual(self.event_ids(), ['event-2', 'event-3', 'event-4'])
+        self.assertNotIn(b'pay-zqbob', self.raw_bytes())
+
+    def test_a_new_payment_callback_makes_the_code_stale(self):
+        self.add_payment_events()
+        code = self.code_for('delete-meal', '--meal', GONE)
+        with self.db() as db:
+            db.execute("UPDATE payment_simulation_events SET payment_id='pay-zqbob' WHERE event_id='event-3'")
+            db.commit()
+        self.assertIn('plan_changed', self.run_cli('delete-meal', '--meal', GONE, '--confirm', code)[2])
+        self.assertEqual(len(self.event_ids()), 5)
+
+    def test_a_database_from_before_payment_callbacks(self):
+        with self.db() as db:
+            db.execute('DROP TABLE payment_simulation_events')
+            db.commit()
+        self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
 
     def test_ledger_rows_still_cannot_be_deleted_by_the_app(self):
         self.apply('delete-meal', '--meal', GONE)

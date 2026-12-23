@@ -1154,6 +1154,14 @@ class Authority:
                     PRIMARY KEY(integration_id,meal_id,finalize_actor_id,finalize_command_id,participant_id,purpose_version),
                     UNIQUE(integration_id,client_reference),
                     FOREIGN KEY(meal_id,participant_id) REFERENCES participants(meal_id,id));
+                -- Additive, nonfinancial: KaiPay's signed simulated-payment callbacks, kept as evidence.
+                -- No meal_id: an event can arrive before its payment is known here, or for another payment.
+                CREATE TABLE IF NOT EXISTS payment_simulation_events (
+                    merchant_id TEXT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
+                    payment_id TEXT, status TEXT, amount_cents INTEGER, currency TEXT,
+                    occurred_at TEXT NOT NULL, received_at REAL NOT NULL, body_sha256 TEXT NOT NULL,
+                    PRIMARY KEY(merchant_id,event_id));
+                CREATE INDEX IF NOT EXISTS idx_payment_simulation_events_payment ON payment_simulation_events (payment_id);
                 -- Additive, nonfinancial: an experimental synthetic checkout demo intent.
                 CREATE TABLE IF NOT EXISTS checkout_demos (
                     meal_id TEXT NOT NULL REFERENCES meals(id) ON DELETE CASCADE,

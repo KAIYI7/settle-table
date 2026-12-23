@@ -4656,10 +4656,12 @@ function renderSimulationControl(participant, snap) {
     FAILED: 'Simulated authorization definitively failed', CONFLICT: 'Request conflict — operator review needed',
     UNAVAILABLE: 'Status unavailable — refresh to check again', UNEXPECTED_STATUS: 'Unsupported payment status — operator review needed',
   };
+  // The server learned this result from KaiPay's signed callback, not from a status check.
+  const fromCallback = value?.source === 'callback' && ['AUTHORIZED', 'DECLINED', 'FAILED'].includes(value.state);
   const terminal = ['NO_PAYMENT_NEEDED', 'AUTHORIZED', 'DECLINED', 'FAILED', 'CONFLICT', 'UNEXPECTED_STATUS'].includes(value?.state);
   const canInitiate = snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
   return `<div class="allocation-simulation" data-simulation-participant="${escapeHtml(participant.id)}">
-    <span class="simulation-status" role="status">${busy ? 'Checking simulation…' : (labels[value?.state] || 'Simulation status not loaded')}</span>
+    <span class="simulation-status" role="status">${busy ? 'Checking simulation…' : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '')}</span>
     ${value?.observedAt ? `<span class="simulation-observed">Last observed ${escapeHtml(new Date(value.observedAt * 1000).toLocaleTimeString())}</span>` : ''}
     <div class="simulation-actions">
       ${canInitiate ? `<button type="button" class="btn btn-secondary" data-simulation-action="initiate" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>${value?.exists && value.state !== 'NOT_SENT' ? 'Retry same simulation' : 'Simulate authorization'}</button>` : ''}

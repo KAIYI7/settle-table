@@ -104,6 +104,17 @@ def _counts(db, column, value):
     return tuple(rows)
 
 
+# Payment callbacks carry no meal, only the payment ID that the meal's simulation learned.
+_MEAL_EVENTS = '''FROM payment_simulation_events WHERE payment_id IN
+    (SELECT payment_id FROM payment_simulations WHERE meal_id=? AND payment_id IS NOT NULL)'''
+
+
+def _meal_events(db, meal_id):
+    if not (_has_table(db, 'payment_simulation_events') and _has_table(db, 'payment_simulations')):
+        return 0
+    return db.execute(f'SELECT COUNT(*) {_MEAL_EVENTS}', (meal_id,)).fetchone()[0]
+
+
 def _notion(db, meal_id):
     if not _has_table(db, 'notion_exports'):
         return ()
@@ -168,11 +179,17 @@ def plan_meal(db, photo_dir, meal_id):
     if _has_table(db, 'account_meal_memberships'):
         linked = db.execute('SELECT COUNT(*) FROM account_meal_memberships WHERE meal_id=? AND revoked=0',
                             (meal_id,)).fetchone()[0]
-    return MealPlan(meal_id, finalized, people, _counts(db, 'meal_id', meal_id), photos, photo,
+    rows = _counts(db, 'meal_id', meal_id)
+    events = _meal_events(db, meal_id)
+    if events:
+        rows += (('payment_simulation_events', events),)
+    return MealPlan(meal_id, finalized, people, rows, photos, photo,
                     _notion(db, meal_id), linked)
 
 
 def delete_meal_rows(db, plan):
+    if _meal_events(db, plan.meal_id):  # before the simulations that name their payments
+        db.execute(f'DELETE {_MEAL_EVENTS}', (plan.meal_id,))
     for table in _tables_with(db, 'meal_id'):
         if table == 'account_audit_events':
             db.execute('UPDATE account_audit_events SET meal_id=NULL, participant_id=NULL WHERE meal_id=?',
