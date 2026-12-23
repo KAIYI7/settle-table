@@ -2,7 +2,7 @@
 
 ## 2026-12-23 — Production deploy of PR #95 and PR #94
 
-**Decision: DEPLOYED / HEALTHY / REAL EMAIL NOT CHECKED YET.** The owner put the email key in the host `.env` and approved this deploy. Password reset is on; the simulated-payment callbacks are off.
+**Decision: DEPLOYED / HEALTHY / REAL EMAILS ARRIVED.** The owner put the email key in the host `.env` and approved this deploy. Password reset is on; the simulated-payment callbacks are off.
 
 | Check | Result |
 | --- | --- |
@@ -10,8 +10,8 @@
 | Backup | Quiet database and photo backup in `C:/Users/user/SettleTableBackups/pre-password-reset-20261223`, taken with the app stopped; its integrity check is ok |
 | Data | Integrity check ok, no foreign key errors, and every table has the same number of rows as the backup. New and empty: `account_password_resets`, `payment_simulation_events` |
 | Live site | `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` matches the commit; public config reports password reset on; the reset page opens in a browser |
-| Email service | DNS records for the sender are visible, and signing in with the key works (`235`). Nothing was sent |
-| Still to do | One real reset link and one notice, checked by the owner. Production has no account with a password yet, so this needs a test sign-up |
+| Email service | DNS records for the sender are visible, and signing in with the key works (`235`) |
+| Real reset | PASS: The owner tried it on the live site the same day with a new password account and reported that both emails arrived; the live records show the request, the reset and a sign-in with the new password about three minutes later. The log has no email errors. The owner did not say whether the link's address was checked for tracking |
 
 ## 2026-12-23 — Password reset by email (PR #95)
 
