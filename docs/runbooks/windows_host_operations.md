@@ -452,7 +452,7 @@ To guarantee 100% quiescence with zero in-flight uploads:
 If restoring from Google Drive or offsite encrypted cloud storage:
 0. **Prepare the host**:
    - *Same host*: stop the app first (section 6.3, steps 1 and 2).
-   - *New host*: install Docker Desktop and 7-Zip, clone the repository and run `docker compose build settletable`. Then recreate `.env`: the Cloudflare tunnel token, the Google and Turnstile secrets and the public origin are **not** in the backup, so keep them in your password manager.
+   - *New host*: install Docker Desktop and 7-Zip, clone the repository and run `docker compose build settletable`. Then recreate `.env`: the Cloudflare tunnel token, the Google and Turnstile secrets, the email API key (`SETTLETABLE_SMTP_PASSWORD`) and the public origin are **not** in the backup, so keep them in your password manager.
 1. **Retrieve Cloud Archive**: Copy `settletable_backup_${timestamp}.7z` from `<GDRIVE_BACKUPS_DIR>` to a clean local staging directory: `$stagingDir`.
 2. **Decrypt with 7-Zip**:
    ```powershell
@@ -535,6 +535,25 @@ SETTLETABLE_RATE_LIMIT_DAILY=10
 2. **Hard Transactional Bounds**: Room limits (`max_total_meals=100` and `max_meals_per_day=25`) are enforced within SQLite `BEGIN IMMEDIATE` transactions, making it impossible for concurrent bursts to exceed capacity. Daily limits persist across container restarts.
 3. **Loopback Bootstrap Isolation**: Administrative `POST /api/meals/{meal_id}/bootstrap` remains strictly loopback-only and rejects any request containing reverse-proxy headers (`CF-Connecting-IP`, `X-Forwarded-For`).
 4. **Non-Secret Device Storage**: The browser's `localStorage` registry retains only non-sensitive meal metadata (`meal_id`, `title`, `role`, and timestamps). Bearer tokens and session credentials are never persisted in client storage. Single-use organizer claim tokens provide one-time emergency disaster recovery, not persistent session switching.
+
+#### 6.4.5 Password Reset Email
+Password reset stays off, and the app shows no sign of it, until `SETTLETABLE_SMTP_PASSWORD` is set in the host `.env`. The defaults fit Resend's free plan (100 emails a day):
+
+```bash
+# API key with "Sending access" only. Never paste it anywhere except .env and your password manager.
+SETTLETABLE_SMTP_PASSWORD=
+# Optional; defaults shown
+SETTLETABLE_SMTP_HOST=smtp.resend.com
+SETTLETABLE_SMTP_PORT=465
+SETTLETABLE_SMTP_USERNAME=resend
+SETTLETABLE_MAIL_FROM=no-reply@settle.kybuilds.com
+```
+
+- The sender's domain (`settle.kybuilds.com`) must be verified at the email service first. Leave open and click tracking off, because the links are secret.
+- Recreate the container after changing `.env` (`docker compose up -d --no-build settletable`). A malformed setting stops the app from starting; a wrong key does not, and shows up only when an email is sent.
+- **Links not arriving**: run `docker compose logs settletable` and look for `Account email not sent`. `535` means the key is wrong, `550` or `403` usually means the domain is not verified, and `ConnectionRefusedError` or `TimeoutError` means the email service could not be reached. The log never holds addresses or links. No log line usually means no password account uses that address, or a limit was reached: 3 links an hour and 5 a day for each account, 40 a day for the whole site.
+- **To switch it off**, empty `SETTLETABLE_SMTP_PASSWORD` and recreate the container. Links already sent stop working.
+- **If the key leaks**, delete it at the email service, create a new one, put it in `.env` and recreate the container.
 
 ### 6.5 Safe Production Application Image Rebuild & Schema Upgrade Procedure
 

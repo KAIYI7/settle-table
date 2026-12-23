@@ -23,6 +23,8 @@ from urllib.parse import urlencode, urlparse
 import urllib.error
 import urllib.request
 
+from settletable.mailer import MailConfig
+
 # __Host- cookies cannot be planted by a sibling subdomain (cookie tossing): the browser
 # only accepts them from this exact origin with Secure, Path=/ and no Domain.
 ACCOUNT_COOKIE = '__Host-settletable_account'
@@ -49,6 +51,8 @@ RATE_LIMITS = {
     'register': (5, 3600),
     'login': (20, 900),
     'password': (10, 900),
+    'reset_request': (5, 3600),
+    'reset_complete': (10, 900),
     'google_start': (20, 900),
     'google_callback': (30, 900),
     'associate': (30, 900),
@@ -85,6 +89,7 @@ class GoogleConfig:
 @dataclass(frozen=True)
 class AccountConfig:
     google: GoogleConfig | None = None
+    mail: MailConfig | None = None  # password reset by email (SPEC password-reset)
 
     @classmethod
     def from_env(cls, server_origin, environ=None):
@@ -97,14 +102,15 @@ class AccountConfig:
             # Google settings are ignored while accounts are off, so the owner can stage
             # the secret before enabling without breaking a production restart.
             return None
+        mail = MailConfig.from_env(server_origin, env)
         client_id = env.get('SETTLETABLE_GOOGLE_CLIENT_ID') or None
         secret = env.get('SETTLETABLE_GOOGLE_CLIENT_SECRET') or None
         if client_id is None and secret is None:
-            return cls()
+            return cls(mail=mail)
         if client_id is None or secret is None:
             raise ValueError(CONFIG_ERROR)
         redirect_uri = env.get('SETTLETABLE_GOOGLE_REDIRECT_URI') or (str(server_origin).rstrip('/') + CALLBACK_PATH)
-        return cls(google_config(client_id.strip(), secret.strip(), redirect_uri.strip()))
+        return cls(google_config(client_id.strip(), secret.strip(), redirect_uri.strip()), mail)
 
 
 def google_config(client_id, client_secret, redirect_uri):

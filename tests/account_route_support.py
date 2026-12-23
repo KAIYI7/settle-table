@@ -191,7 +191,7 @@ class AccountRouteCase(unittest.TestCase):
         self.logs = []
         self.app = self.make_app()
 
-    def make_app(self, *, account_config='default', public_gate=None):
+    def make_app(self, *, account_config='default', public_gate=None, mailer=None):
         if account_config == 'default':
             google = (accounts.google_config(CLIENT_ID, CLIENT_SECRET, REDIRECT_URI) if self.google else None)
             account_config = accounts.AccountConfig(google)
@@ -200,7 +200,7 @@ class AccountRouteCase(unittest.TestCase):
             google_client = accounts.GoogleOidcClient(account_config.google, clock=self.clock, post=self.fake_google)
         app = SettleTableApp(self.db_path, clock=self.clock, logger=self.logs.append,
                              account_config=account_config, google_client=google_client,
-                             password_hasher=FAST, public_creation_gate=public_gate)
+                             password_hasher=FAST, public_creation_gate=public_gate, mailer=mailer)
         self.addCleanup(app.close)
         return app
 

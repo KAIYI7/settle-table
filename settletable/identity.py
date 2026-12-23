@@ -21,6 +21,7 @@ class IdentityError(ValueError):
 
 
 ACCOUNT_SESSION_DOMAIN = b'settletable-account-session-v1\0'
+PASSWORD_RESET_DOMAIN = b'settletable-password-reset-v1\0'
 LOGIN_THROTTLE_DOMAIN = b'settletable-login-throttle-v1\0'
 PASSWORD_SCHEME = 'scrypt-v1'
 
@@ -100,6 +101,12 @@ def account_session_verifier(token):
     if type(token) is not str or _TOKEN_RE.fullmatch(token) is None:
         raise IdentityError('invalid_session')
     return hashlib.sha256(ACCOUNT_SESSION_DOMAIN + token.encode('ascii')).digest()
+
+
+def password_reset_verifier(token):
+    if type(token) is not str or _TOKEN_RE.fullmatch(token) is None:
+        raise IdentityError('invalid_reset_link')
+    return hashlib.sha256(PASSWORD_RESET_DOMAIN + token.encode('ascii')).digest()
 
 
 def login_throttle_key(normalized_email):

@@ -815,7 +815,8 @@ async function apiCall(endpoint, method = 'GET', body = null, extraHeaders = {},
 const SIGNIN_NEXT_KEY = 'settletable_signin_next';
 const SAFE_NEXT_RE = /^#\/(?:|my-meals|meal\/[A-Za-z0-9_-]+|invite\/[A-Za-z0-9_-]+|claim\/[A-Za-z0-9_-]+|join\/[A-Za-z0-9_-]+)$/;
 const MY_MEALS_ROUTE = '#/my-meals';
-const ACCOUNT_ROUTES = ['#/signin', '#/signup', '#/account'];
+const RESET_ROUTES = ['#/forgot-password', '#/reset-password'];
+const ACCOUNT_ROUTES = ['#/signin', '#/signup', '#/account', ...RESET_ROUTES];
 
 const GOOGLE_REDIRECT_ERRORS = {
   google_unavailable: "Google sign-in isn't available right now. Use your email and password instead.",
@@ -852,6 +853,10 @@ function accountsEnabled() {
 
 function isSignedIn() {
   return accountsEnabled() && Boolean(state.account?.signed_in);
+}
+
+function passwordResetEnabled() {
+  return accountsEnabled() && Boolean(state.publicConfig?.password_reset_enabled);
 }
 
 function accountName() {
@@ -1087,9 +1092,14 @@ function renderAccountRoute(hashPath, params) {
   } else if (hashPath === '#/account' && !signedIn) {
     window.history.replaceState(null, '', '/#/signin');
     hashPath = '#/signin';
+  } else if (RESET_ROUTES.includes(hashPath) && !passwordResetEnabled()) {
+    hashPath = signedIn ? '#/account' : '#/signin';
+    window.history.replaceState(null, '', `/${hashPath}`);
   }
   renderHeaderAccount();
-  if (hashPath === '#/signin') renderSignin(next, params.get('error'));
+  if (hashPath === '#/forgot-password') renderForgotPassword();
+  else if (hashPath === '#/reset-password') renderResetPassword(params.get('token'));
+  else if (hashPath === '#/signin') renderSignin(next, params.get('error'));
   else if (hashPath === '#/signup') renderSignup(next);
   else renderAccountPage();
   const heading = document.getElementById('auth-title');
@@ -1125,6 +1135,7 @@ function renderSignin(next, errorCode) {
         <p class="auth-form-error" id="signin-error" role="alert" hidden></p>
         <button type="submit" class="btn btn-primary btn-block" id="signin-submit">Sign in</button>
       </form>
+      ${passwordResetEnabled() ? '<p class="auth-switch"><a href="#/forgot-password" id="signin-forgot">Forgot your password?</a></p>' : ''}
       <p class="auth-switch">New to SettleTable? <a href="#/signup${nextQuery}">Create an account</a></p>
     </section>`;
   bindPasswordToggles(app);
@@ -1132,6 +1143,10 @@ function renderSignin(next, errorCode) {
   if (errorCode !== null) {
     showFormError('google-error', GOOGLE_REDIRECT_ERRORS[errorCode] || GOOGLE_REDIRECT_ERRORS.signin_failed);
   }
+
+  document.getElementById('signin-forgot')?.addEventListener('click', () => {
+    forgotPasswordEmail = document.getElementById('signin-email').value.trim();
+  });
 
   const form = document.getElementById('signin-form');
   form.addEventListener('submit', async (e) => {
@@ -1157,6 +1172,142 @@ function renderSignin(next, errorCode) {
       showFormError('signin-error', accountErrorMessage(err), err.code === 'invalid_email' ? emailEl : passwordEl);
     }
   });
+}
+
+// --- Password reset (SPEC password-reset) ---
+let forgotPasswordEmail = '';  // typed on the sign-in screen, offered on the next one
+let passwordResetToken = null;  // kept in memory only, once taken out of the address bar
+
+function focusAuthTitle() {
+  const heading = document.getElementById('auth-title');
+  heading?.setAttribute('tabindex', '-1');
+  heading?.focus({ preventScroll: true });
+}
+
+function renderForgotPassword() {
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title">Reset your password</h2>
+      <p class="card-desc">Enter the email you signed up with and we'll send you a link to choose a new password.${state.account?.google_enabled ? ' If you signed up with Google, go back and choose Continue with Google instead.' : ''}</p>
+      <form id="forgot-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="forgot-email">Email</label>
+          <input type="email" id="forgot-email" autocomplete="email" inputmode="email" maxlength="254" required
+            autocapitalize="none" spellcheck="false" value="${escapeHtml(forgotPasswordEmail)}">
+        </div>
+        <p class="auth-form-error" id="forgot-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="forgot-submit">Email me a link</button>
+      </form>
+      <p class="auth-switch"><a href="${isSignedIn() ? '#/account' : '#/signin'}">${isSignedIn() ? 'Back to your account' : 'Back to sign in'}</a></p>
+    </section>`;
+  const form = document.getElementById('forgot-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const emailEl = document.getElementById('forgot-email');
+    const email = emailEl.value.trim();
+    if (!email) return showFormError('forgot-error', 'Enter your email address.', emailEl);
+    showFormError('forgot-error', '');
+    const restore = setPending(document.getElementById('forgot-submit'), 'Sending…');
+    try {
+      await apiCall('/api/auth/password-reset/request', 'POST', { email });
+      if (form.isConnected) renderResetLinkSent(email);
+    } catch (err) {
+      restore();
+      showFormError('forgot-error', accountErrorMessage(err), emailEl);
+    }
+  });
+}
+
+function renderResetLinkSent(email) {
+  forgotPasswordEmail = email;
+  document.getElementById('app').innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title" id="reset-link-sent">
+      <h2 class="auth-title" id="auth-title">Check your email</h2>
+      <p>If <strong class="auth-email">${escapeHtml(email)}</strong> has a SettleTable account with a password, a link is on its way. It works for 30 minutes.</p>
+      <p class="card-desc">Nothing after a few minutes? Look in your spam folder and check the address. We send at most 3 links an hour.${state.account?.google_enabled ? ' If you signed up with Google, you have no password to reset: choose Continue with Google to sign in.' : ''}</p>
+      <p class="auth-switch"><a href="#/forgot-password" id="forgot-again">Try again or use another email</a></p>
+      <p class="auth-switch"><a href="${isSignedIn() ? '#/account' : '#/signin'}">${isSignedIn() ? 'Back to your account' : 'Back to sign in'}</a></p>
+    </section>`;
+  // The address is already #/forgot-password, so the link alone would do nothing.
+  document.getElementById('forgot-again').addEventListener('click', (e) => {
+    e.preventDefault();
+    renderForgotPassword();
+    document.getElementById('forgot-email').focus();
+  });
+  focusAuthTitle();
+}
+
+function renderResetPassword(token) {
+  if (token !== null) {
+    passwordResetToken = token;
+    window.history.replaceState(null, '', '/#/reset-password');
+  }
+  if (!passwordResetToken) {
+    renderDeadResetLink();
+    return;
+  }
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title">
+      <h2 class="auth-title" id="auth-title">Choose a new password</h2>
+      <p class="card-desc">You'll be signed out on every device, then sign in with the new password. Your saved meals stay saved.</p>
+      <form id="reset-form" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="reset-password">New password</label>
+          ${passwordFieldHtml('reset-password', 'new-password', 'reset-password-hint')}
+          <p class="field-hint" id="reset-password-hint">At least 12 characters. A short phrase is easier to remember than symbols.</p>
+        </div>
+        <div class="form-group">
+          <label for="reset-password-again">New password again</label>
+          ${passwordFieldHtml('reset-password-again', 'new-password')}
+        </div>
+        <p class="auth-form-error" id="reset-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="reset-submit">Save new password</button>
+      </form>
+    </section>`;
+  bindPasswordToggles(app);
+  const form = document.getElementById('reset-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const newEl = document.getElementById('reset-password');
+    const againEl = document.getElementById('reset-password-again');
+    if (Array.from(newEl.value.normalize('NFKC')).length < 12) return showFormError('reset-error', ACCOUNT_ERROR_COPY.weak_password, newEl);
+    if (newEl.value !== againEl.value) return showFormError('reset-error', "The two passwords don't match.", againEl);
+    showFormError('reset-error', '');
+    const usedToken = passwordResetToken;
+    const restore = setPending(document.getElementById('reset-submit'), 'Saving…');
+    try {
+      await apiCall('/api/auth/password-reset/complete', 'POST', { token: usedToken, new_password: newEl.value });
+    } catch (err) {
+      if (err.code === 'invalid_reset_link') {
+        if (passwordResetToken === usedToken) passwordResetToken = null;
+        if (form.isConnected) {
+          renderDeadResetLink();
+          focusAuthTitle();
+        }
+        return;
+      }
+      restore();
+      showFormError('reset-error', accountErrorMessage(err), newEl);
+      return;
+    }
+    if (passwordResetToken === usedToken) passwordResetToken = null;
+    // The reset ended this browser's session too, unless it belongs to another account.
+    await refreshAccountSession();
+    if (form.isConnected) window.location.hash = '#/signin';
+    setTimeout(() => showAlert('Password changed. Sign in with your new password.', 'success'), 50);
+  });
+}
+
+function renderDeadResetLink() {
+  document.getElementById('app').innerHTML = `
+    <section class="card auth-card" aria-labelledby="auth-title" id="reset-link-dead">
+      <h2 class="auth-title" id="auth-title">This link no longer works</h2>
+      <p class="card-desc">Reset links work once and expire after 30 minutes. If you've already changed your password, sign in with the new one.</p>
+      <a href="#/forgot-password" class="btn btn-primary btn-block" id="reset-new-link">Email me a new link</a>
+      <p class="auth-switch"><a href="#/signin">Back to sign in</a></p>
+    </section>`;
 }
 
 function renderSignup(next) {
@@ -1287,8 +1438,10 @@ function renderAccountPage() {
         <p class="auth-form-success" id="password-success" role="status" hidden></p>
         <button type="submit" class="btn btn-primary btn-block" id="password-submit">Change password</button>
       </form>
+      ${passwordResetEnabled() ? '<p class="auth-switch"><a href="#/forgot-password" id="account-forgot">Forgot your current password?</a></p>' : ''}
     </section>` : ''}`;
   bindPasswordToggles(app);
+  document.getElementById('account-forgot')?.addEventListener('click', () => { forgotPasswordEmail = acct.email || ''; });
   loadAccountDevices();
 
   document.getElementById('account-signout').addEventListener('click', async (e) => {

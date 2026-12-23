@@ -3368,6 +3368,10 @@ input[type=number].ocr-edit-item-qty:focus {
   text-align: center;
 }
 
+.auth-email {
+  overflow-wrap: anywhere;
+}
+
 .auth-switch a,
 .account-landing-hint a {
   color: #a5b4fc;
