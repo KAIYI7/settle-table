@@ -48,14 +48,15 @@ close it, or KaiPay stops, the result is not recorded.
   `payment_events.py` after the existing permission checks have allowed the read.
 - **The key is `(merchant_id, event_id)`,** as the contract says, not the event ID alone.
 - **Unknown types get 200.** They are correctly signed, and a refusal would be final.
-- **Extra fields are ignored,** so KaiPay can add one without breaking this receiver.
+- **Extra fields are ignored,** so KaiPay can add one without breaking this receiver. Decimal numbers and deep
+  nesting are still refused anywhere in the body, as for every request here.
 
 ## Deleting
 
 - Events that match no simulation here are deleted once they are older than 30 days, when another event is
   stored and at startup. KaiPay retries for 24 hours, so duplicates are still recognized.
 - `delete-meal` deletes the events of the meal's payments and lists them in its dry run. An event whose payment ID
-  was never learned, or that arrives after the deletion, cannot be linked to the meal and goes after 30 days.
+  was never learned, or that arrives after the deletion, cannot be linked to the meal and goes by the 30-day rule above.
   It holds a random payment ID, an amount, a status and times, and no name.
 
 ## Limits

@@ -103,8 +103,9 @@ by default and needs the simulation above. Polling keeps working and stays the f
 Set both or neither. Startup fails if one is missing or malformed, or if `SETTLETABLE_KAIPAY_ENABLED`
 is not `1`. Keep the secrets outside source control and out of command arguments. The address to
 enter in KaiPay is `http://127.0.0.1:<port>/api/integrations/kaipay/events`. KaiPay sends only to
-that computer, so run SettleTable there as a plain process, with its own port and database, and add
-`127.0.0.1:<port>` to `SETTLETABLE_ALLOWED_HOSTS`. A container cannot be reached at that address.
+that computer, so run SettleTable there as a plain process with `python -m settletable.wsgi`, its own
+`SETTLETABLE_PORT` and `SETTLETABLE_DB_PATH`, and `127.0.0.1:<port>` in `SETTLETABLE_ALLOWED_HOSTS`.
+A container cannot be reached at that address.
 
 The route follows KaiPay's [webhook contract](https://github.com/KAIYI7/KaiPay/blob/0ec28b9045a1ec29620bdda4268649a850189030/docs/webhooks.md).
 The signature is its only credential; it ignores cookies, bearer credentials, the action header and
@@ -118,13 +119,14 @@ the origin.
 | 404 | Not configured, or not a POST |
 | 409 | Another event with this ID is already stored |
 | 411, 413 | No `Content-Length`, or more than 4096 bytes |
-| 5xx | Not stored for sure. KaiPay sends it again |
+| 5xx | It may not be stored. KaiPay sends it again |
 
 Events are kept in `payment_simulation_events` and change nothing else: not the polled status and no
 money on the bill. While the poll is pending, a stored result is shown as "confirmed by callback" and
 the response has `"source":"callback"`; a polled result has `"source":"poll"`. A different result,
 amount or currency gives `CONFLICT`. Captures and refunds are stored but not shown. Events for
-payments unknown here are deleted after 30 days. To turn callbacks off, remove both variables and
+payments unknown here are deleted once they are older than 30 days, when the next event is stored or
+SettleTable starts (`tools/run_demo.py` does not do this at its start). To turn callbacks off, remove both variables and
 restart. Reasons and limits: [specification](../.scratch/payment-callbacks/SPEC.md).
 
 Run focused synthetic tests with `python -m unittest discover -s tests -p

@@ -109,7 +109,7 @@ class EventCase(unittest.TestCase):
         raw = body if isinstance(body, bytes) else json.dumps(body, separators=(',', ':')).encode()
         try:
             event_id = json.loads(raw)['id']
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             event_id = str(uuid.uuid4())
         environ = {'CONTENT_TYPE': 'application/json; charset=UTF-8', 'HTTP_WEBHOOK_ID': event_id,
                    'HTTP_WEBHOOK_DELIVERY_ID': str(uuid.uuid4()), 'HTTP_X_SETTLETABLE_ACTION': '', 'HTTP_ORIGIN': '',
@@ -225,6 +225,20 @@ class RouteTests(EventCase):
             with self.subTest(header=header):
                 self.assertRefused(401, self.send(VECTOR, header), 'invalid_signature')
         self.assertEqual(self.send(VECTOR, good)['status'], 200)
+
+    def test_nothing_is_parsed_or_opened_before_the_signature_is_checked(self):
+        path = Path(self.temp.name) / 'untouched.sqlite'
+        app = SettleTableApp(path, clock=lambda: self.now, simulation_config=self.cfg, simulation_client=self.kaipay,
+                             webhook_config=webhook_config())
+        self.addCleanup(app.close)
+        client = TransportTestClient(app)
+        for raw in (b'{', VECTOR):
+            with self.subTest(raw=raw):
+                self.assertRefused(401, self.send(raw, 'junk', client=client), 'invalid_signature')
+                self.assertRefused(401, self.send(raw, t=T - 301, client=client), 'invalid_signature')
+        self.assertFalse(path.exists())
+        self.assertEqual(self.send(VECTOR, client=client)['status'], 200)
+        self.assertTrue(path.exists())
 
     def test_time_window_is_300_seconds_both_ways(self):
         for t, status in ((T - 301, 401), (T + 301, 401), (T - 300, 200), (T + 300, 200)):
@@ -357,6 +371,14 @@ class StorageTests(EventCase):
         self.assertEqual(spaced['status'], 409)
         self.assertEqual(self.rows(), stored)
 
+    def test_events_are_deduplicated_per_merchant(self):
+        other = str(uuid.uuid4())
+        client = TransportTestClient(self.make_app(WebhookConfig(other, f'{KID}:{SECRET_TEXT}')))
+        body = event()
+        self.assertEqual(self.send(body)['status'], 200)
+        self.assertEqual(self.send({**body, 'merchant_id': other}, client=client)['status'], 200)
+        self.assertEqual({row[0] for row in self.rows()}, {MERCHANT, other})
+
     def test_same_event_at_the_same_time_gives_one_row(self):
         body, workers = event(), 4
         barrier = threading.Barrier(workers)
@@ -405,6 +427,7 @@ class StorageTests(EventCase):
 
     def test_only_old_unmatched_events_are_removed(self):
         self.pending()
+        self.intent('C')  # a simulation without a payment ID must not keep unmatched events alive
         matched, unmatched, nameless = event(), event(data={'payment_id': str(uuid.uuid4())}), {**event('a.b'), 'data': {}}
         for body in (matched, unmatched, nameless):
             self.send(body)
@@ -533,6 +556,12 @@ class DisplayTests(EventCase):
                 self.kaipay.outcome = {'remote': self.remote(reference, version, status)}
                 with self.subTest(data=data, status=status):
                     self.assertEqual(self.shown(), ('CONFLICT', None))
+
+    def test_one_event_that_fits_does_not_excuse_one_that_does_not(self):
+        self.pending()
+        self.send(event())
+        self.send(event(data={'amount_cents': 1}))
+        self.assertEqual(self.shown(), ('CONFLICT', None))
 
     def test_an_unsupported_polled_status_is_not_hidden(self):
         reference = self.pending()

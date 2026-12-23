@@ -68,7 +68,7 @@ Check the names, then repeat it with the code it printed:
 docker compose exec settletable python -m settletable.admin delete-meal --db /data/settletable.sqlite --meal MEAL_ID --confirm CODE
 ```
 
-If the meal used the payment simulation, this also deletes the payment callbacks stored for it. A callback that arrives later, or whose payment was never matched to the meal, holds no name and is deleted after 30 days.
+If the meal used the payment simulation, this also deletes the payment callbacks stored for it. A callback that arrives later, or whose payment was never matched to the meal, holds no name. It is deleted once it is older than 30 days, when the app next starts or stores another callback.
 
 To delete only the receipt photo, do the same with `delete-photo`:
 
