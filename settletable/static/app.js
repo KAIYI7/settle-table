@@ -31,6 +31,7 @@ const state = {
   paymentReadSeq: new Map(),
   paymentTimers: new Map(),
   paymentEpoch: 0,
+  paymentLeavingId: null, // the share whose KaiPay page is being opened
   checkoutDemo: null,
   checkoutDemoBusy: false,
   checkoutDemoTimers: [],
@@ -2044,6 +2045,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
   });
   readSavedBill(); // deletes one that is too old
+  consumePaymentReturn();
   await start();
 });
 
@@ -2116,7 +2118,16 @@ document.addEventListener('visibilitychange', () => {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
     resumeCheckoutDemoReads();
+    loadMissingSimulationReads();
   }
+});
+
+// Back from KaiPay's page to this one as it was left, with its button still locked.
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted || !state.snapshot?.payment_checkout_enabled) return;
+  resetSimulationView();
+  updateMealUI();
+  loadSimulationReads(state.snapshot);
 });
 
 function startPolling() {
@@ -4804,6 +4815,7 @@ function resetSimulationView() {
   state.paymentSimulations.clear();
   state.paymentBusy.clear();
   state.paymentReadSeq.clear();
+  state.paymentLeavingId = null;
 }
 
 function renderSimulationControl(participant, snap) {
@@ -4811,8 +4823,9 @@ function renderSimulationControl(participant, snap) {
       || snap.inactive_participant_ids?.includes(participant.id)) return '';
   const value = state.paymentSimulations.get(participant.id);
   const busy = state.paymentBusy.has(participant.id);
+  const checkout = Boolean(snap.payment_checkout_enabled);
   const labels = {
-    NO_PAYMENT_NEEDED: 'No payment needed (zero allocation)', NOT_SENT: 'Not requested',
+    NO_PAYMENT_NEEDED: 'No payment needed (zero allocation)', NOT_SENT: checkout ? 'No payment has arrived yet' : 'Not requested',
     REQUEST_UNKNOWN: 'Request uncertain — refresh status first', PENDING: 'Pending simulated authorization',
     AUTHORIZED: 'Simulated authorization approved', DECLINED: 'Simulated authorization declined',
     FAILED: 'Simulated authorization definitively failed', CONFLICT: 'Request conflict — operator review needed',
@@ -4821,15 +4834,27 @@ function renderSimulationControl(participant, snap) {
   // The server learned this result from KaiPay's signed callback, not from a status check.
   const fromCallback = value?.source === 'callback' && ['AUTHORIZED', 'DECLINED', 'FAILED'].includes(value.state);
   const terminal = ['NO_PAYMENT_NEEDED', 'AUTHORIZED', 'DECLINED', 'FAILED', 'CONFLICT', 'UNEXPECTED_STATUS'].includes(value?.state);
-  const canInitiate = snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
+  // Offered only once the status was read, so never next to a payment that is already there.
+  const canPay = checkout && value && !terminal && !value.paymentId;
+  const canInitiate = !checkout && snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
   return `<div class="allocation-simulation" data-simulation-participant="${escapeHtml(participant.id)}">
-    <span class="simulation-status" role="status">${busy ? 'Checking simulation…' : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '')}</span>
+    <span class="simulation-status" role="status">${busy ? (state.paymentLeavingId === participant.id ? 'Opening KaiPay…' : 'Checking simulation…') : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '')}</span>
     ${value?.observedAt ? `<span class="simulation-observed">Last observed ${escapeHtml(new Date(value.observedAt * 1000).toLocaleTimeString())}</span>` : ''}
     <div class="simulation-actions">
+      ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>Pay with KaiPay</button>` : ''}
       ${canInitiate ? `<button type="button" class="btn btn-secondary" data-simulation-action="initiate" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>${value?.exists && value.state !== 'NOT_SENT' ? 'Retry same simulation' : 'Simulate authorization'}</button>` : ''}
       <button type="button" class="btn btn-secondary" data-simulation-action="refresh" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>Refresh status</button>
     </div>
   </div>`;
+}
+
+function showSimulation(participantId, next, refreshed, schedule) {
+  const prior = state.paymentSimulations.get(participantId);
+  if (prior?.paymentVersion != null && next.paymentVersion != null && next.paymentVersion < prior.paymentVersion) return;
+  next.refreshed = refreshed;
+  state.paymentSimulations.set(participantId, next);
+  if (['PENDING', 'REQUEST_UNKNOWN'].includes(next.state) && schedule) scheduleSimulationReads(participantId);
+  else if (!['PENDING', 'REQUEST_UNKNOWN'].includes(next.state)) clearSimulationTimers(participantId);
 }
 
 async function requestSimulation(participantId, initiate = false, schedule = true) {
@@ -4844,13 +4869,7 @@ async function requestSimulation(participantId, initiate = false, schedule = tru
     const result = await apiCall(`/api/meals/${encodeURIComponent(meal)}/participants/${encodeURIComponent(participantId)}/payment-simulation`,
       initiate ? 'POST' : 'GET', initiate ? {} : null);
     if (state.mealId !== meal || state.paymentEpoch !== epoch || state.paymentReadSeq.get(participantId) !== seq) return;
-    const next = result.payment_simulation;
-    const prior = state.paymentSimulations.get(participantId);
-    if (prior?.paymentVersion != null && next.paymentVersion != null && next.paymentVersion < prior.paymentVersion) return;
-    next.refreshed = !initiate;
-    state.paymentSimulations.set(participantId, next);
-    if (['PENDING', 'REQUEST_UNKNOWN'].includes(next.state) && schedule) scheduleSimulationReads(participantId);
-    else if (!['PENDING', 'REQUEST_UNKNOWN'].includes(next.state)) clearSimulationTimers(participantId);
+    showSimulation(participantId, result.payment_simulation, !initiate, schedule);
   } catch (err) {
     if (state.mealId !== meal || state.paymentEpoch !== epoch) return;
     if (err.status === 401 || err.status === 403) {
@@ -4870,6 +4889,83 @@ async function requestSimulation(participantId, initiate = false, schedule = tru
   }
 }
 
+// --- "Pay with KaiPay" (docs/payment-simulation.md) ---
+const CHECKOUT_RETURN_KEY = 'settletable_checkout_return';
+
+function payButtonId(participantId) {
+  return `pay-with-kaipay-${participantId}`;
+}
+
+/** Ask for the link to KaiPay's page and go there in this tab. The link is used once and kept nowhere. */
+async function openKaiPay(participantId) {
+  if (!state.mealId || state.paymentBusy.has(participantId) || state.paymentLeavingId !== null) return;
+  const meal = state.mealId;
+  const epoch = state.paymentEpoch;
+  const current = () => state.mealId === meal && state.paymentEpoch === epoch;
+  state.paymentBusy.add(participantId);
+  state.paymentLeavingId = participantId;
+  updateMealUI();
+  let leaving = false;
+  try {
+    const result = await apiCall(`/api/meals/${encodeURIComponent(meal)}/participants/${encodeURIComponent(participantId)}/payment-checkout`,
+      'POST', {});
+    if (!current()) return;
+    showSimulation(participantId, result.payment_simulation, true, true);
+    if (result.checkout_url) {
+      try {
+        sessionStorage.setItem(CHECKOUT_RETURN_KEY,
+          JSON.stringify({ mealId: meal, reference: result.payment_simulation.clientReference }));
+      } catch {
+        // Without storage the way back simply ends on the start page.
+      }
+      leaving = true; // the button stays locked until this page is gone
+      window.location.assign(result.checkout_url);
+    }
+  } catch (err) {
+    if (!current()) return;
+    if (err.status === 401 || err.status === 403) {
+      resetSimulationView();
+      updateMealUI();
+      showAlert('Simulation access expired or was revoked. Reload your meal session.', 'error');
+    } else if (err.code === 'conflicting_credentials') {
+      handleApiError(err);
+    } else if (err.code === 'rate_limit_exceeded') {
+      showAlert(`Wait ${err.retryAfter} ${err.retryAfter === 1 ? 'second' : 'seconds'}, then try again.`, 'info');
+    } else if (err.code === 'checkout_unavailable' || err.code === 'checkout_disabled') {
+      showAlert("KaiPay's payment page isn't available now.", 'error');
+    } else if (err.code === 'checkout_retry') {
+      showAlert("KaiPay didn't answer. Try again.", 'error');
+    } else {
+      showAlert("The payment page couldn't be opened. Refresh the status, then try again.", 'error');
+    }
+  } finally {
+    if (!leaving && current()) {
+      state.paymentBusy.delete(participantId);
+      state.paymentLeavingId = null;
+      updateMealUI();
+      // The locked button lost the keyboard's place; give it back unless the person moved on.
+      if (document.activeElement === document.body) document.getElementById(payButtonId(participantId))?.focus({ preventScroll: true });
+    }
+  }
+}
+
+/** KaiPay's way back is /?reference=<id>. It proves nothing: at most it reopens the meal this tab left. */
+function consumePaymentReturn() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has('reference')) return;
+  let target = null;
+  try {
+    const left = JSON.parse(sessionStorage.getItem(CHECKOUT_RETURN_KEY));
+    if (left && left.reference === params.get('reference')) {
+      sessionStorage.removeItem(CHECKOUT_RETURN_KEY);
+      target = safeNextHash(`#/meal/${left.mealId}`);
+    }
+  } catch {
+    // No storage, or not ours: the normal start page.
+  }
+  window.history.replaceState(null, '', target ? `/${target}` : window.location.pathname + window.location.hash);
+}
+
 function scheduleSimulationReads(participantId) {
   clearSimulationTimers(participantId);
   const epoch = state.paymentEpoch;
@@ -4878,13 +4974,19 @@ function scheduleSimulationReads(participantId) {
   }, seconds * 1000)));
 }
 
-async function loadSimulationReads(snap) {
+/** A page opened in the background skipped its reads, and "Pay with KaiPay" waits for them. */
+function loadMissingSimulationReads() {
+  const snap = state.snapshot;
+  if (snap?.payment_checkout_enabled) loadSimulationReads(snap, id => !state.paymentSimulations.has(id));
+}
+
+async function loadSimulationReads(snap, wanted = () => true) {
   if (!snap.finalized || !snap.payment_simulation_enabled) return;
   const epoch = state.paymentEpoch;
   for (const participant of snap.participants || []) {
     if (state.paymentEpoch !== epoch) return;
     if ((snap.is_organizer || participant.id === snap.current_participant_id)
-        && !snap.inactive_participant_ids?.includes(participant.id)) await requestSimulation(participant.id);
+        && !snap.inactive_participant_ids?.includes(participant.id) && wanted(participant.id)) await requestSimulation(participant.id);
   }
 }
 
@@ -7831,7 +7933,9 @@ function bindEvents(snap) {
   }
 
   document.querySelectorAll('[data-simulation-action]').forEach(button => {
-    button.addEventListener('click', () => requestSimulation(button.dataset.participantId, button.dataset.simulationAction === 'initiate'));
+    const { participantId, simulationAction } = button.dataset;
+    button.addEventListener('click', () => (simulationAction === 'pay' ? openKaiPay(participantId)
+      : requestSimulation(participantId, simulationAction === 'initiate')));
   });
   document.querySelectorAll('[data-checkout-demo-action]').forEach(button => {
     button.addEventListener('click', () => requestCheckoutDemo(button.dataset.checkoutDemoAction === 'request'

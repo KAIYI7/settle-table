@@ -33,6 +33,7 @@ from settletable.authority import (
 )
 from settletable import accounts
 from settletable import identity
+from settletable import payment_checkout
 from settletable import payment_events
 from settletable.identity import ScryptHasher
 from settletable.mailer import MailWorker, SmtpMailer, password_changed_email, reset_link_email
@@ -182,6 +183,9 @@ STATUS_MAP = {
     'busy': 503,
     'ocr_unavailable': 503,
     'simulation_disabled': 503,
+    'checkout_disabled': 503,
+    'checkout_retry': 503,
+    'checkout_unavailable': 503,
     'checkout_demo_disabled': 503,
     'public_creation_disabled': 503,
     'notion_auth_error': 400,
@@ -201,7 +205,7 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 # unauthenticated redeem/claim/inspect routes never resolve. POST join-requests (create)
 # is excluded at the call site.
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
-    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-simulation|checkout-demo|organizer-claims'
+    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
     r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?'
     r'|transfer-screenshots/[^/]+)')
@@ -386,7 +390,7 @@ class SettleTableApp:
                  webhook_config=None, checkout_demo_config=None, checkout_demo_client=None,
                  storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None,
                  account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None,
-                 mailer=None):
+                 mailer=None, payment_checkout_origin=None):
         self.db_path = str(db_path)
         self.storage_dir = Path(storage_dir) if storage_dir is not None else None
         self.allowed_hosts = set(allowed_hosts)
@@ -398,7 +402,17 @@ class SettleTableApp:
         self.session_ttl = session_ttl
         from settletable.payment_simulation import SimulationConfig, KaiPayClient
         self.simulation_config = simulation_config if simulation_config is not None else SimulationConfig.from_env()
-        self.simulation_client = (simulation_client or KaiPayClient(self.simulation_config)) if self.simulation_config else None
+        # "Pay with KaiPay": off unless configured, and only with the simulation on.
+        self.payment_checkout_origin = (payment_checkout.checkout_origin(payment_checkout_origin)
+                                        or payment_checkout.checkout_origin_from_env())
+        if self.payment_checkout_origin is not None and self.simulation_config is None:
+            raise ValueError('invalid_checkout_configuration')
+        self.payment_checkout_limiter = payment_checkout.CheckoutLimiter(self.clock)
+        self.simulation_client = None
+        if self.simulation_config is not None:
+            self.simulation_client = simulation_client or (
+                KaiPayClient(self.simulation_config) if self.payment_checkout_origin is None
+                else payment_checkout.CheckoutClient(self.simulation_config, self.payment_checkout_origin))
         # Signed simulated-payment callbacks: off (404) unless configured, and only with the simulation on.
         self.webhook_config = webhook_config if webhook_config is not None else payment_events.WebhookConfig.from_env()
         if self.webhook_config is not None and self.simulation_config is None:
@@ -1175,6 +1189,8 @@ class SettleTableApp:
             out['current_participant_id'] = part_id
             out['is_organizer'] = is_org
             out['payment_simulation_enabled'] = self.simulation_config is not None
+            if self.payment_checkout_origin is not None:
+                out['payment_checkout_enabled'] = True
             if account_cred is not None:
                 # Only when an account cookie took part in resolution: did this request act
                 # through the account's seat (True) or the guest cookie (False)?
@@ -1201,12 +1217,36 @@ class SettleTableApp:
             if method == 'POST' and body_data != {}:
                 raise TransportError('invalid_input', 400)
             from settletable.payment_simulation import perform_simulation
-            result = perform_simulation(authority, active_cred, *m_sim.groups(),
-                                        self.simulation_config, self.simulation_client, initiate=method == 'POST')
-            if self.webhook_config is not None:
-                result = payment_events.with_events(authority, result, self.webhook_config)
-            code = 202 if result['state'] in ('PENDING', 'REQUEST_UNKNOWN') else 200
+            target = (authority, active_cred, *m_sim.groups(), self.simulation_config, self.simulation_client)
+            if method == 'GET' and self.payment_checkout_origin is not None:
+                result = payment_checkout.read_status(*target)
+            else:
+                result = perform_simulation(*target, initiate=method == 'POST')
+            code, result = self._shown_simulation(authority, result)
             return code, self._default_headers(), serialize_json({'ok': True, 'payment_simulation': result})
+
+        # "Pay with KaiPay": the diner for their own share, the organizer for anyone.
+        m_pay = re.fullmatch(r'/api/meals/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/participants/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/payment-checkout', path)
+        if m_pay and method == 'POST':
+            if not active_cred:
+                raise TransportError('invalid_session', 401)
+            if self.payment_checkout_origin is None:
+                # Authenticate before disclosing even the feature's availability.
+                authority.authenticate(active_cred, m_pay.group(1))
+                raise TransportError('checkout_disabled', 503)
+            if body_data != {}:
+                raise TransportError('invalid_input', 400)
+            try:
+                result, link = payment_checkout.perform_checkout(
+                    authority, active_cred, *m_pay.groups(), self.simulation_config, self.simulation_client,
+                    self.payment_checkout_limiter)
+            except payment_checkout.CheckoutRefused as refused:
+                if refused.retry_after is None:
+                    raise TransportError(refused.code) from None
+                return self._refused_for_now(refused.code, refused.retry_after)
+            code, result = self._shown_simulation(authority, result)
+            return code, self._default_headers(), serialize_json(
+                {'ok': True, 'checkout_url': link, 'payment_simulation': result})
 
         # Experimental synthetic checkout demo: organizer only, display only.
         m_demo = re.fullmatch(r'/api/meals/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/checkout-demo', path)
@@ -2216,6 +2256,12 @@ class SettleTableApp:
             raise TransportError('invalid_input', 400)
         return values
 
+    def _shown_simulation(self, authority, result):
+        """Status code and simulation as shown, with stored callbacks when they are configured."""
+        if self.webhook_config is not None:
+            result = payment_events.with_events(authority, result, self.webhook_config)
+        return 202 if result['state'] in ('PENDING', 'REQUEST_UNKNOWN') else 200, result
+
     def _account_rate_limit(self, bucket, environ):
         return self._limited(self.account_limiter.hit(bucket, accounts.limiter_key(extract_client_ip(environ))))
 
@@ -2224,12 +2270,13 @@ class SettleTableApp:
         return self._limited(self.account_limiter.hit('scrypt_global', accounts.GLOBAL_KEY))
 
     def _limited(self, retry_after):
-        if not retry_after:
-            return None
+        return self._refused_for_now('rate_limit_exceeded', retry_after) if retry_after else None
+
+    def _refused_for_now(self, code, retry_after):
         headers = self._default_headers()
         headers.append(('Retry-After', str(retry_after)))
-        return 429, headers, serialize_json({'ok': False, 'error': 'rate_limit_exceeded', 'detail': None,
-                                             'retry_after': retry_after})
+        return STATUS_MAP[code], headers, serialize_json({'ok': False, 'error': code, 'detail': None,
+                                                          'retry_after': retry_after})
 
     def _signin_error_redirect(self, code, cookies=()):
         if code not in accounts.REDIRECT_ERRORS:
