@@ -1,5 +1,22 @@
 # Phase transition decisions
 
+## 2026-12-24 — Browser test reliability (PR #97 and PR #98)
+
+**Decision: PASS / MERGED / NOTHING TO DEPLOY.** The owner approved both merges on 2026-12-24. Only `tools/` and `tests/` change. Risk class **MEDIUM**. [PR #97](https://github.com/KAIYI7/settle-table/pull/97) gives seven browser scripts free ports, a time limit for Chrome and a better failure report. [PR #98](https://github.com/KAIYI7/settle-table/pull/98) makes the scripts check a snapshot only after a new read is on the page, frees the ports of three more scripts, and lets the local test server answer each connection in its own thread.
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS for both, by reviewers who did not write the code. PR #97: no blocker or major finding, three minor ones fixed; the reviewer has not seen those fixes. PR #98: no blocker; one major and three minor findings fixed and checked again by the reviewer, who has not seen the last four added waits |
+| Tests that would notice | PASS: with a real transfer recorded just before an overtaken last read, the old `verify_checkout_demo_observed` and `verify_checkout_demo_observed_multi` passed and the new ones fail. The new `tests/test_run_demo_server.py` times out on the old server |
+| Threads and SQLite | PASS: the application keeps one connection per thread and production already runs 4 threads. The test server creates the database before it starts, because simultaneous first requests on a new one failed as locked |
+| Repeated runs, 3 at a time | PASS: 91 of 91 on `bb4630e` (PR #97) and 97 of 97 on PR #98. The three scripts changed after that batch passed again on their final version: 5 of 5, 5 of 5 and 12 of 12 |
+| Python tests | PASS: 1151 locally; only browser scripts changed after that run |
+| Hosted CI | PASS on the exact heads `bb4630e` ([run 51590425418](https://github.com/KAIYI7/settle-table/actions/runs/51590425418)) and `3a0880a` ([run 51614065278](https://github.com/KAIYI7/settle-table/actions/runs/51614065278)) |
+| Merge | PASS: `7780f92` and `900efb0`, both non-fast-forward; the tree of `900efb0` equals the tested head |
+| `main` after the merge | PASS: Python tests on `7780f92` ([run 51607345943](https://github.com/KAIYI7/settle-table/actions/runs/51607345943)) and `900efb0` ([run 51616585990](https://github.com/KAIYI7/settle-table/actions/runs/51616585990)) |
+| Step 11 of `tools/e2e_browser_test.mjs` | OPEN: a silent connection that blocks the old test server gives the same symptom and can no longer do so, but it is not proven to be the cause |
+| Not covered | `capture_recruiter_demo.mjs` was changed but not run, because it starts a Docker container on the production host. Two other test servers still handle one connection at a time, and four scripts still use fixed ports; `PROJECT_STATUS.md` names them |
+
 ## 2026-12-24 — Pay with KaiPay (PR #96)
 
 **Decision: PASS / MERGED / NOT DEPLOYED.** The owner approved the merge on 2026-12-24. [PR #96](https://github.com/KAIYI7/settle-table/pull/96) lets a diner open KaiPay's own page for their share and come back, off by default. Simulated payments only: nothing on a bill changes. Risk class **HIGH**: a security-sensitive route and a link that works like a secret. Design and reasons: [`.scratch/payment-checkout/SPEC.md`](../../.scratch/payment-checkout/SPEC.md).
@@ -10,7 +27,7 @@
 | Off by default | PASS: without its setting every answer and page stays as it was, except that the new route answers 503 after sign-in |
 | Tests that would notice | PASS: 47 deliberate mistakes in the server and the page, all caught |
 | Local regression | PASS: 1150 Python tests on `c633bef`. Each of the 23 browser and page scripts passed on `9b1c3d8`, though not all in one run; only a Python test changed after it |
-| Browser script reliability | OPEN, not from this change: scripts that share port 8089 fail when run at the same time, also on `main`. One failure of `tools/e2e_browser_test.mjs` in step 11 is not explained. Details are in the pull request; the repair is a separate task |
+| Browser script reliability | OPEN, not from this change: scripts that share port 8089 fail when run at the same time, also on `main`. One failure of `tools/e2e_browser_test.mjs` in step 11 is not explained. Details are in the pull request; the repair is a separate task. Repaired later in PR #97 and PR #98 (entry above); the step 11 failure has a likely cause, not a proven one |
 | Hosted CI | PASS on the exact head `c633bef` ([run 51547196431](https://github.com/KAIYI7/settle-table/actions/runs/51547196431)) |
 | Merge | PASS: `dfaffd5`, non-fast-forward, parents `9c61735` and `c633bef`; its tree equals the reviewed head |
 | `main` after the merge | PASS: [Python tests](https://github.com/KAIYI7/settle-table/actions/runs/51583278967) and [Pages](https://github.com/KAIYI7/settle-table/actions/runs/51583279077) on `dfaffd5` |
