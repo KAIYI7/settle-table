@@ -4809,6 +4809,21 @@ function resetSimulationView() {
   state.paymentLeavingId = null;
 }
 
+/**
+ * What a final simulated result means for the person looking at it. A finalized share has one payment
+ * reference and KaiPay takes one payment for it, so nobody, the organizer included, can start another try.
+ */
+function simulationHint(result, participant, snap) {
+  if (result === 'AUTHORIZED') return 'Simulation only: no money moved and the bill is unchanged.';
+  const own = participant.id === snap.current_participant_id;
+  // The balance of the settlement card further down: the hint must not send someone who owes nothing to pay.
+  const balance = snap.settlement?.outstanding_net_balances?.find(b => b.participant_id === participant.id)?.outstanding_net_balance_sen;
+  const next = balance >= 0 ? `but ${own ? "you don't" : `${participant.name} doesn't`} owe anything on this bill`
+    : !own ? `so agree with ${participant.name} on how to settle this share`
+      : snap.is_organizer ? 'so settle your share as usual, without KaiPay' : 'so ask the organizer how to settle your share';
+  return `This simulated payment ${result === 'DECLINED' ? 'was declined' : 'failed'} and can't be tried again, ${next}.`;
+}
+
 function renderSimulationControl(participant, snap) {
   if (!snap.payment_simulation_enabled || (!snap.is_organizer && participant.id !== snap.current_participant_id)
       || snap.inactive_participant_ids?.includes(participant.id)) return '';
@@ -4819,7 +4834,7 @@ function renderSimulationControl(participant, snap) {
     NO_PAYMENT_NEEDED: 'No payment needed (zero allocation)', NOT_SENT: checkout ? 'No payment has arrived yet' : 'Not requested',
     REQUEST_UNKNOWN: 'Request uncertain — refresh status first', PENDING: 'Pending simulated authorization',
     AUTHORIZED: 'Simulated authorization approved', DECLINED: 'Simulated authorization declined',
-    FAILED: 'Simulated authorization definitively failed', CONFLICT: 'Request conflict — operator review needed',
+    FAILED: 'Simulated authorization failed', CONFLICT: 'Request conflict — operator review needed',
     UNAVAILABLE: 'Status unavailable — refresh to check again', UNEXPECTED_STATUS: 'Unsupported payment status — operator review needed',
   };
   // The server learned this result from KaiPay's signed callback, not from a status check.
@@ -4828,8 +4843,16 @@ function renderSimulationControl(participant, snap) {
   // Offered only once the status was read, so never next to a payment that is already there.
   const canPay = checkout && value && !terminal && !value.paymentId;
   const canInitiate = !checkout && snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
+  const status = busy ? (state.paymentLeavingId === participant.id ? 'Opening KaiPay…' : 'Checking simulation…')
+    : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '');
+  // Approved, declined and failed differ by icon and words, not only by colour.
+  const icon = busy ? undefined : { AUTHORIZED: '✓', DECLINED: '✕', FAILED: '!' }[value?.state];
   return `<div class="allocation-simulation" data-simulation-participant="${escapeHtml(participant.id)}">
-    <span class="simulation-status" role="status">${busy ? (state.paymentLeavingId === participant.id ? 'Opening KaiPay…' : 'Checking simulation…') : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '')}</span>
+    ${icon ? `<div class="simulation-result simulation-result-${value.state.toLowerCase()}" role="status">
+      <span class="simulation-icon" aria-hidden="true">${icon}</span>
+      <strong class="simulation-status">${status}</strong>
+      <span class="simulation-hint">${escapeHtml(simulationHint(value.state, participant, snap))}</span>
+    </div>` : `<span class="simulation-status" role="status">${status}</span>`}
     ${value?.observedAt ? `<span class="simulation-observed">Last observed ${escapeHtml(new Date(value.observedAt * 1000).toLocaleTimeString())}</span>` : ''}
     <div class="simulation-actions">
       ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>Pay with KaiPay</button>` : ''}
