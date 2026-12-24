@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -271,6 +272,7 @@ class WhoMayStartTests(CheckoutCase):
             status, body, _ = self.start('A', share)
             self.assertEqual((status, body['checkout_url'], body['payment_simulation']['state']), (200, None, 'NO_PAYMENT_NEEDED'))
         self.assertEqual(len(self.kaipay.calls), 1)
+        self.assertEqual([row[3] for row in sorted(self.rows())], ['NO_PAYMENT_NEEDED', 'NOT_SENT', 'NO_PAYMENT_NEEDED'])
 
     def test_everybody_else_is_refused_without_a_trace(self):
         self.finalize()
@@ -369,17 +371,16 @@ class AnswerTableTests(CheckoutCase):
         for name, answer in answers.items():
             self.kaipay.answer = lambda *_, answer=answer: answer
             with self.subTest(name=name):
-                body, _ = self.refused('checkout_retry')
-                self.assertNotIn('retry_after', body)
+                self.assertEqual(self.refused('checkout_retry')[0]['retry_after'], 15)
             self.now += 15
         self.assertEqual(len(self.kaipay.calls), len(answers))  # never repeated automatically
         self.kaipay.answer = None
         self.assertEqual(self.start()[0], 200)
 
     def test_503_keeps_its_retry_time_and_429_pauses_every_call(self):
-        self.kaipay.answer = refuse(503, 'TEMPORARILY_UNAVAILABLE', **{'Retry-After': '7'})
+        self.kaipay.answer = refuse(503, 'TEMPORARILY_UNAVAILABLE', **{'Retry-After': '40'})
         body, headers = self.refused('checkout_retry')
-        self.assertEqual((body['retry_after'], headers['Retry-After']), (7, '7'))
+        self.assertEqual((body['retry_after'], headers['Retry-After']), (40, '40'))
         self.now += 15
         self.kaipay.answer = refuse(429, 'RATE_LIMITED', **{'Retry-After': '30'})
         self.assertEqual(self.refused('checkout_retry')[0]['retry_after'], 30)
@@ -393,7 +394,7 @@ class AnswerTableTests(CheckoutCase):
         slots = self.app.simulation_client.slots
         for _ in range(4):
             slots.acquire()
-        self.assertEqual(self.refused('checkout_retry')[0]['retry_after'], 2)
+        self.assertEqual(self.refused('checkout_retry')[0]['retry_after'], 15)  # not 2: the own limit counted it
         self.assertEqual(self.kaipay.calls, [])
         slots.release()
         self.now += 15
@@ -502,6 +503,58 @@ class LimitTests(CheckoutCase):
         self.assertEqual(self.kaipay.calls[-1][0], 'GET')
 
 
+class RequestTests(unittest.TestCase):
+    """The time limits, the pinned address and the clean-up of one request."""
+    def serve(self, answer):
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+
+        def run():
+            try:
+                connection = listener.accept()[0]
+                with connection:
+                    connection.recv(65536)
+                    answer(connection)
+            except OSError:
+                pass  # the client gave up, as it should
+        threading.Thread(target=run, daemon=True).start()
+        opened, real = [], socket.create_connection
+
+        def connect(address, timeout=None):
+            opened.append((address, timeout, real(address, timeout=timeout)))
+            return opened[-1][2]
+        port = listener.getsockname()[1]
+        client = CheckoutClient(sim.config(f'http://localhost:{port}'), ORIGIN)
+        client.addresses = ('127.0.0.1',)  # as pinned at startup, whatever localhost means now
+        with patch.object(payment_checkout.socket, 'create_connection', connect):
+            started = time.monotonic()
+            result = client.checkout(REFERENCE, 1234)
+        took = time.monotonic() - started
+        ((address, timeout, used),) = opened
+        self.assertEqual((address, timeout), (('127.0.0.1', port), 2))
+        self.assertEqual(used.fileno(), -1)  # closed
+        self.assertTrue(all(client.slots.acquire(blocking=False) for _ in range(4)))
+        return result, took
+
+    def test_a_slow_answer_in_time_is_accepted(self):
+        raw = ok(checkout())[2]
+
+        def answer(connection):
+            time.sleep(0.6)
+            connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(raw) + raw)
+        self.assertEqual(self.serve(answer)[0].link, LINK)
+
+    def test_an_answer_that_trickles_ends_after_five_seconds(self):
+        def answer(connection):
+            connection.sendall(b'HTTP/1.1 200 OK\r\nX-Slow: ')
+            for _ in range(40):
+                time.sleep(0.25)
+                connection.sendall(b'x')
+        result, took = self.serve(answer)
+        self.assertEqual(result, CheckoutAnswer(refusal='checkout_retry'))
+        self.assertTrue(4.5 < took < 6.5, took)
+
+
 class StorageTests(CheckoutCase):
     def setUp(self):
         super().setUp()
@@ -519,6 +572,12 @@ class StorageTests(CheckoutCase):
             self.now += 15
             self.kaipay.before = None
             self.authority._db.execute("UPDATE sessions SET revoked=0")
+
+    def test_revoked_just_before_the_call_means_no_call(self):
+        limiter = self.app.payment_checkout_limiter
+        with patch.object(limiter, 'wait', side_effect=lambda _: self.revoke() or 0):
+            self.assertEqual(self.start()[0], 401)
+        self.assertEqual(self.kaipay.calls, [])
 
     def revoke(self):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
@@ -593,6 +652,10 @@ class StorageTests(CheckoutCase):
         shown = body['payment_simulation']
         self.assertEqual((status, shown['state'], shown['exists'], shown['retryAfter']), (200, 'NOT_SENT', True, None))
         self.assertEqual(self.rows(), [('B', None, None, 'NOT_SENT', None)])
+        self.authority._db.execute("UPDATE payment_simulations SET outcome='UNAVAILABLE',payment_id=?", (sim.PAYMENT,))
+        payment_checkout._store_row(self.authority, self.credentials['B'], 'meal', 'B', self.cfg, no_payment=True)
+        self.assertEqual(self.rows(), [('B', sim.PAYMENT, None, 'UNAVAILABLE', None)])
+        self.authority._db.execute('UPDATE payment_simulations SET payment_id=NULL')
         for outcome in ('REQUEST_UNKNOWN', 'REQUEST_UNKNOWN_CHECKED', 'UNAVAILABLE'):
             self.authority._db.execute('UPDATE payment_simulations SET outcome=?', (outcome,))
             self.assertEqual(self.status()[1]['payment_simulation']['state'], 'NOT_SENT', outcome)

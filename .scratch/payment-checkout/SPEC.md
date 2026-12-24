@@ -44,6 +44,9 @@ Only the organizer could start a simulated authorization, and nobody saw a payme
   "Status unavailable" until it was paid. A row with a payment ID or a conflict is never touched.
 - **"No payment has arrived yet"**, not "not paid": a Pay pressed just before can still arrive.
 
+- **Locked until the page has left, but not for good.** If the browser is still on the old page after 20 seconds,
+  because somebody pressed Stop, the status is read again and the button comes back. A second start replaces the link.
+
 ## Limits
 
 - KaiPay's page works only in a browser on the same computer, so not from a diner's phone.

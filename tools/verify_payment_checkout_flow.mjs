@@ -242,7 +242,7 @@ async function screenshot(page, name) {
 }
 
 const MEAL = 'checkout-e2e-7f8a9b';
-const PEOPLE = ['alice', 'bob', 'cara', 'dan', 'eve', 'fay'];
+const PEOPLE = ['alice', 'bob', 'cara', 'dan', 'eve', 'fay', 'gil'];
 
 const PAYER_PAGE = `<!doctype html><title>KaiPay</title><h1>Pay (simulation)</h1><p id="state">…</p>
 <button id="pay" hidden>Pay</button> <a id="back" hidden>Back to SettleTable</a>
@@ -403,7 +403,7 @@ async function main() {
       await p.load(`${O}/#/meal/${MEAL}`, "document.querySelector('.allocation-simulation')");
     };
 
-    console.log('[1/8] A finalized bill of RM 48 for six people...');
+    console.log('[1/9] A finalized bill of RM 56 for seven people...');
     const alice = await person();
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: ${JSON.stringify(PEOPLE)}
@@ -417,7 +417,7 @@ async function main() {
     };
     await apply(`(f) => ({ kind: 'ReplaceReceipt', expected_financial_revision: f.fin, receipt: {
       items: ${JSON.stringify(PEOPLE)}.map((id) => ({ id, label: 'Set for ' + id, quantity: [1, 1], line_sen: 800 })),
-      adjustments: [], subtotal_sen: 4800, total_sen: 4800, included_tax_sen: 0 } })`);
+      adjustments: [], subtotal_sen: 5600, total_sen: 5600, included_tax_sen: 0 } })`);
     for (const who of PEOPLE) {
       await apply(`(f) => ({ kind: 'AssignParticipantQuantity', participant_id: '${who}', item_id: '${who}', quantity: 1,
         expected_item_revision: f.item['${who}'], expected_financial_revision: f.fin })`);
@@ -437,7 +437,7 @@ async function main() {
       return p;
     };
 
-    console.log('[2/8] Bob pays with the keyboard only, at 320 px...');
+    console.log('[2/9] Bob pays with the keyboard only, at 320 px...');
     const bob = await join_('bob', 320);
     await ready(bob, 'bob');
     assert(await bob.ev("document.querySelectorAll('.allocation-simulation').length") === 1, 'a diner sees only their own share');
@@ -465,7 +465,7 @@ async function main() {
     assert(!await bob.ev(`document.querySelector('${pay('bob')}')`), 'nothing left to pay');
     await screenshot(bob.page, 'checkout-approved-320');
 
-    console.log('[3/8] Cara: the button stays locked until the page is gone, and comes back unpaid...');
+    console.log('[3/9] Cara: the button stays locked until the page is gone, and comes back unpaid...');
     const cara = await join_('cara');
     await ready(cara, 'cara');
     // Chrome answers no debugger command while the next page is on its way, so the page checks itself:
@@ -521,7 +521,7 @@ async function main() {
     await ready(cara, 'cara');
     assert(await cara.ev(`document.activeElement === document.querySelector('${pay('cara')}')`), 'the keyboard is back on the button');
 
-    console.log('[4/8] Dan goes back with the browser, then forward, and is declined...');
+    console.log('[4/9] Dan goes back with the browser, then forward, and is declined...');
     const dan = await join_('dan');
     await ready(dan, 'dan');
     await dan.click(pay('dan'));
@@ -541,7 +541,7 @@ async function main() {
     await shows(dan, 'dan', 'Simulated authorization declined');
     assert(!await dan.ev(`document.querySelector('${pay('dan')}')`), 'a final result is not offered again');
 
-    console.log('[5/8] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
+    console.log('[5/9] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
     await open(alice);
     for (const id of ['alice', 'cara', 'eve', 'fay']) await ready(alice, id);
     await shows(alice, 'bob', 'Simulated authorization approved');
@@ -572,7 +572,7 @@ async function main() {
     await open(alice);
     await shows(alice, 'eve', 'Simulated authorization approved');
 
-    console.log('[6/8] A stranger with a real reference gets the start page and no access...');
+    console.log('[6/9] A stranger with a real reference gets the start page and no access...');
     const stranger = await person();
     await startPage(stranger, `?reference=${bobReference}`);
     await stranger.ev(`sessionStorage.setItem('settletable_checkout_return', JSON.stringify({ mealId: '${MEAL}', reference: '${bobReference}' })); true`);
@@ -584,7 +584,7 @@ async function main() {
     await stranger.ev("sessionStorage.setItem('settletable_checkout_return', '{'); true");
     await startPage(stranger, '?reference=x');
 
-    console.log('[7/8] KaiPay is switched off, or does not answer...');
+    console.log('[7/9] KaiPay is switched off, or does not answer...');
     await open(alice);
     await ready(alice, 'alice');
     kaipay.refuse = 404;
@@ -598,11 +598,34 @@ async function main() {
     await ready(alice, 'fay');
     kaipay.refuse = 0;
 
-    console.log('[8/8] The bill never changed, and no link is left anywhere...');
+    console.log('[8/9] Gil opens the meal in the background, and later stops the browser on its way...');
+    const gil = await join_('gil');
+    await gil.page.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__shown = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { get: () => window.__shown });
+      const later = window.setTimeout; window.setTimeout = (f, ms, ...rest) => later(f, ms === 20000 ? 500 : ms, ...rest);` });
+    await open(gil);
+    await shows(gil, 'gil', 'Simulation status not loaded');
+    assert(!await gil.ev(`document.querySelector('${pay('gil')}')`), 'nothing is offered before the status is read');
+    await gil.ev("window.__shown = 'visible'; document.dispatchEvent(new Event('visibilitychange')); true");
+    await shows(gil, 'gil', NOT_YET);
+    await ready(gil, 'gil');
+    const stopped = gate();
+    kaipay.gate = { page: stopped.promise, status: null };
+    await gil.ev(`(async () => { while (!sessionStorage.getItem('settletable_checkout_return')) await new Promise((r) => setTimeout(r, 10));
+      window.stop(); })(); true`);
+    await gil.click(pay('gil'));
+    await gil.wait("sessionStorage.getItem('settletable_checkout_return')");
+    await shows(gil, 'gil', NOT_YET);
+    await ready(gil, 'gil'); // the 20 seconds are shortened above
+    assert(await gil.ev('location.origin') === O, 'the page was never left');
+    kaipay.gate = { page: null, status: null };
+    stopped.open();
+
+    console.log('[9/9] The bill never changed, and no link is left anywhere...');
     assert(await bill() === before, 'funding, settlement, shares and revision are unchanged');
     const kept = [server.output, ...persons.map((p) => p.page.console.join()),
       ...(await fs.promises.readdir(dir)).filter((name) => name.startsWith('checkout.sqlite')).map((name) => fs.readFileSync(join(dir, name), 'latin1'))].join('\n');
-    assert(kaipay.tokens.length === 4 && kept.includes(bobReference), `the check looks in the right place (${kaipay.tokens.length} links)`);
+    assert(kaipay.tokens.length === 5 && kept.includes(bobReference), `the check looks in the right place (${kaipay.tokens.length} links)`);
     for (const link of kaipay.tokens) assert(!kept.includes(link), 'a link is in the database, a log or a console');
 
     console.log('PASS: Pay with KaiPay E2E');

@@ -165,10 +165,10 @@ that of any active participant. SettleTable stores the same row as the simulatio
 | --- | --- | --- |
 | A link | No payment data | 200 with `checkout_url` and `payment_simulation` |
 | A payment exists | As a status read stores it | 200 or 202, `checkout_url` null |
-| No answer, a malformed one, 429, 5xx, or no free slot | Nothing new | 503 `checkout_retry`, with `retry_after` if known |
+| No answer, a malformed one, 429, 5xx, or no free slot | Nothing new | 503 `checkout_retry`, with `retry_after`: KaiPay's time if it named one, at least 15 seconds |
 | 404, a link to another page, 400, 401, 403, or calls already stopped | Nothing new | 503 `checkout_unavailable` |
 | 409 | `CONFLICT` | 200, `checkout_url` null |
-| Not asked: the share is final or zero | Nothing new | 200, `checkout_url` null |
+| Not asked: the share is final or zero | Nothing new, except the row of a first request for a zero share | 200, `checkout_url` null |
 | Not asked: own limit reached | Nothing new | 429 `rate_limit_exceeded`, with `retry_after` |
 | Not asked: the variable is absent | Nothing | 503 `checkout_disabled`, after authentication |
 

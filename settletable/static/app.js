@@ -2118,16 +2118,7 @@ document.addEventListener('visibilitychange', () => {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
     resumeCheckoutDemoReads();
-    loadMissingSimulationReads();
   }
-});
-
-// Back from KaiPay's page to this one as it was left, with its button still locked.
-window.addEventListener('pageshow', (event) => {
-  if (!event.persisted || !state.snapshot?.payment_checkout_enabled) return;
-  resetSimulationView();
-  updateMealUI();
-  loadSimulationReads(state.snapshot);
 });
 
 function startPolling() {
@@ -4891,6 +4882,7 @@ async function requestSimulation(participantId, initiate = false, schedule = tru
 
 // --- "Pay with KaiPay" (docs/payment-simulation.md) ---
 const CHECKOUT_RETURN_KEY = 'settletable_checkout_return';
+const CHECKOUT_LEAVING_MS = 20000;
 
 function payButtonId(participantId) {
   return `pay-with-kaipay-${participantId}`;
@@ -4920,6 +4912,8 @@ async function openKaiPay(participantId) {
       }
       leaving = true; // the button stays locked until this page is gone
       window.location.assign(result.checkout_url);
+      // Still here after a while: the person stopped the browser on its way. Do not stay locked for good.
+      setTimeout(() => { if (current()) readSimulationsAgain(); }, CHECKOUT_LEAVING_MS);
     }
   } catch (err) {
     if (!current()) return;
@@ -4966,18 +4960,32 @@ function consumePaymentReturn() {
   window.history.replaceState(null, '', target ? `/${target}` : window.location.pathname + window.location.hash);
 }
 
+// A page opened in the background skipped its reads, and "Pay with KaiPay" waits for them.
+document.addEventListener('visibilitychange', () => {
+  const snap = state.snapshot;
+  if (document.visibilityState === 'visible' && state.mealId && snap?.payment_checkout_enabled) {
+    loadSimulationReads(snap, id => !state.paymentSimulations.has(id));
+  }
+});
+
+/** Unlock the buttons, but offer nothing before the status was read. */
+function readSimulationsAgain() {
+  resetSimulationView();
+  updateMealUI();
+  loadSimulationReads(state.snapshot);
+}
+
+// Back from KaiPay's page to this one as it was left, with its button still locked.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && state.mealId && state.snapshot?.payment_checkout_enabled) readSimulationsAgain();
+});
+
 function scheduleSimulationReads(participantId) {
   clearSimulationTimers(participantId);
   const epoch = state.paymentEpoch;
   state.paymentTimers.set(participantId, [2, 5, 10, 30, 60, 90, 120].map(seconds => setTimeout(() => {
     if (state.paymentEpoch === epoch && document.visibilityState !== 'hidden') requestSimulation(participantId, false, false);
   }, seconds * 1000)));
-}
-
-/** A page opened in the background skipped its reads, and "Pay with KaiPay" waits for them. */
-function loadMissingSimulationReads() {
-  const snap = state.snapshot;
-  if (snap?.payment_checkout_enabled) loadSimulationReads(snap, id => !state.paymentSimulations.has(id));
 }
 
 async function loadSimulationReads(snap, wanted = () => true) {

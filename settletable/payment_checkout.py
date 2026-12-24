@@ -268,7 +268,9 @@ def perform_checkout(authority, credential, meal_id, participant_id, config, cli
         return authority.observe_payment_simulation(*target, answer.observation), None
     if answer.link is None:
         authority.payment_simulation(*target)
-        raise CheckoutRefused(answer.refusal, answer.retry_after)
+        if answer.refusal == 'checkout_retry':  # never a shorter wait than the own limit, which counted this start
+            raise CheckoutRefused(answer.refusal, max(answer.retry_after or 0, SHARE_SECONDS))
+        raise CheckoutRefused(answer.refusal)
     current = _store_row(authority, *target, no_payment=True)
     # Another request may have found the payment meanwhile. Then there is nothing left to pay.
     payable = current['paymentId'] is None and current['state'] not in TERMINAL
