@@ -25,6 +25,12 @@
 .allocation-simulation { margin-top: 10px; max-width: 30rem; font-size: 0.85rem; font-weight: 400; }
 .simulation-status, .simulation-observed { display: block; overflow-wrap: anywhere; }
 .simulation-observed { color: var(--text-muted); font-size: 0.8rem; margin-top: 3px; }
+.simulation-result { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 4px 8px; padding: 8px 10px; border: 1px solid; border-left-width: 4px; border-radius: var(--radius-sm); }
+.simulation-icon { width: 20px; height: 20px; border: 2px solid; border-radius: 50%; font-size: 0.75rem; font-weight: 700; line-height: 16px; text-align: center; }
+.simulation-hint { grid-column: 1 / -1; color: var(--text-main); overflow-wrap: anywhere; }
+.simulation-result-authorized { background-color: rgba(16, 185, 129, 0.2); border-color: var(--accent-emerald); color: #a7f3d0; }
+.simulation-result-declined { background-color: rgba(244, 63, 94, 0.2); border-color: var(--accent-rose); color: #fecdd3; }
+.simulation-result-failed { background-color: rgba(245, 158, 11, 0.2); border-color: var(--accent-amber); color: #fde68a; }
 .simulation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .simulation-actions .btn { min-height: 40px; padding: 8px 10px; font-size: 0.8rem; white-space: normal; }
 .simulation-actions .btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }

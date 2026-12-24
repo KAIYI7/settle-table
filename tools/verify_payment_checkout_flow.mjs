@@ -395,6 +395,17 @@ async function main() {
     const alerts = (p, words) => p.wait(`document.querySelector('.alert-message')?.textContent === ${JSON.stringify(words)}`);
     const atKaiPay = (p, state = 'READY') => p.wait(`location.origin === '${kaipay.page}' && document.getElementById('state')?.textContent === '${state}'`);
     const stored = (p) => p.ev("sessionStorage.getItem('settletable_checkout_return')");
+    const NO_MONEY = 'Simulation only: no money moved and the bill is unchanged.';
+    const noRetry = (what, next) => `This simulated payment ${what} and can't be tried again, so ${next}.`;
+    const ASK = 'ask the organizer how to settle your share';
+    // The whole result as a reader gets it: kind, icon, words and hint, all in the one status element.
+    const result = (p, id) => p.ev(`(() => { const all = document.querySelectorAll('${control(id)} [role="status"]'); const e = all[0];
+      return JSON.stringify([all.length, e.className, e.querySelector('[aria-hidden="true"]')?.textContent ?? null,
+        (e.querySelector('.simulation-status') ?? e).textContent, e.querySelector('.simulation-hint')?.textContent ?? null]); })()`);
+    const looks = async (p, id, kind, icon, words, hint) => {
+      const expected = JSON.stringify([1, `simulation-result simulation-result-${kind}`, icon, words, hint]);
+      assert(await result(p, id) === expected, `${id}: ${await result(p, id)} instead of ${expected}`);
+    };
     const inMeal = async (p) => {
       await p.wait(`location.href === '${O}/#/meal/${MEAL}'`);
       await p.ev(PAGE_HELPERS);
@@ -461,6 +472,7 @@ async function main() {
     await press(bob.page, 'Enter', 13, '\r');
     await inMeal(bob);
     await shows(bob, 'bob', 'Simulated authorization approved');
+    await looks(bob, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
     assert(await stored(bob) === null, 'the return is used up');
     assert(!await bob.ev(`document.querySelector('${pay('bob')}')`), 'nothing left to pay');
     await screenshot(bob.page, 'checkout-approved-320');
@@ -539,6 +551,7 @@ async function main() {
     await dan.click('#back');
     await inMeal(dan);
     await shows(dan, 'dan', 'Simulated authorization declined');
+    await looks(dan, 'dan', 'declined', '✕', 'Simulated authorization declined', noRetry('was declined', ASK));
     assert(!await dan.ev(`document.querySelector('${pay('dan')}')`), 'a final result is not offered again');
 
     console.log('[5/9] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
@@ -546,6 +559,9 @@ async function main() {
     for (const id of ['alice', 'cara', 'eve', 'fay']) await ready(alice, id);
     await shows(alice, 'bob', 'Simulated authorization approved');
     await shows(alice, 'dan', 'Simulated authorization declined');
+    await looks(alice, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
+    await looks(alice, 'dan', 'declined', '✕', 'Simulated authorization declined',
+      noRetry('was declined', 'agree with dan on how to settle this share'));
     await alice.click(pay('eve'));
     await atKaiPay(alice);
     const startPage = async (p, query) => {
@@ -597,6 +613,75 @@ async function main() {
     await shows(alice, 'fay', NOT_YET);
     await ready(alice, 'fay');
     kaipay.refuse = 0;
+
+    // KaiPay reports a failure for Fay and a declined payment for the organizer's own share.
+    for (const [id, status] of [['fay', 'FAILED'], ['alice', 'DECLINED']]) {
+      const reference = await alice.ev(`__get('/api/meals/${MEAL}/participants/${id}/payment-simulation').then((r) => r.body.payment_simulation.clientReference)`);
+      kaipay.payments.set(reference, { clientReference: reference, paymentId: randomUUID(), amountCents: 800, currency: 'MYR',
+        status, version: 2, simulation: true, updatedAt: '2026-12-24T00:00:00Z' });
+      await alice.click(`${control(id)} [data-simulation-action="refresh"]`);
+    }
+    await shows(alice, 'fay', 'Simulated authorization failed');
+    await looks(alice, 'fay', 'failed', '!', 'Simulated authorization failed', noRetry('failed', 'agree with fay on how to settle this share'));
+    await shows(alice, 'alice', 'Simulated authorization declined');
+    await looks(alice, 'alice', 'declined', '✕', 'Simulated authorization declined',
+      noRetry('was declined', 'settle your share as usual, without KaiPay'));
+    assert(await alice.ev(`!document.querySelector('${pay('fay')}, ${pay('alice')}')`), 'a final result is not offered again');
+
+    // Every state as the page draws it, for a diner and for the organizer. Only the page's own copy is changed.
+    const draw = (p, id, value, snapshot = {}) => p.ev(`(() => { const { state, updateMealUI } = settletable;
+      const kept = [state.snapshot, state.paymentSimulations.get('${id}')];
+      state.snapshot = { ...kept[0], ...${JSON.stringify(snapshot)} };
+      state.snapshot.participants = state.snapshot.participants.map((x) => (x.id === '${id}' ? { ...x, name: '<i>${id}</i>' } : x));
+      state.paymentSimulations.set('${id}', ${JSON.stringify(value)});
+      updateMealUI();
+      const e = document.querySelector('${control(id)}');
+      const drawn = e && { status: e.querySelector('.simulation-status').textContent, hint: e.querySelector('.simulation-hint')?.textContent ?? null,
+        icon: e.querySelector('.simulation-icon')?.textContent ?? null, results: e.querySelectorAll('.simulation-result').length,
+        roles: e.querySelectorAll('[role="status"]').length, markup: e.querySelectorAll('i').length };
+      state.snapshot = kept[0];
+      state.paymentSimulations.set('${id}', kept[1]);
+      updateMealUI();
+      return drawn; })()`);
+    for (const [p, next] of [[dan, ASK], [alice, 'agree with <i>dan</i> on how to settle this share']]) {
+      for (const [name, icon, words, hint] of [
+        ['AUTHORIZED', '✓', 'Simulated authorization approved', NO_MONEY],
+        ['DECLINED', '✕', 'Simulated authorization declined', noRetry('was declined', next)],
+        ['FAILED', '!', 'Simulated authorization failed', noRetry('failed', next)],
+        ['PENDING', null, 'Pending simulated authorization', null],
+        ['CONFLICT', null, 'Request conflict — operator review needed', null],
+        ['NOT_SENT', null, NOT_YET, null],
+        ['REQUEST_UNKNOWN', null, 'Request uncertain — refresh status first', null],
+        ['UNAVAILABLE', null, 'Status unavailable — refresh to check again', null],
+        ['UNEXPECTED_STATUS', null, 'Unsupported payment status — operator review needed', null],
+        ['NO_PAYMENT_NEEDED', null, 'No payment needed (zero allocation)', null],
+      ]) {
+        const drawn = JSON.stringify(await draw(p, 'dan', { state: name, exists: true }));
+        const expected = JSON.stringify({ status: words, hint, icon, results: icon ? 1 : 0, roles: 1, markup: 0 });
+        assert(drawn === expected, `${name}: ${drawn} instead of ${expected}`);
+      }
+      assert(await draw(p, 'dan', { state: 'DECLINED' }, { payment_simulation_enabled: false }) === null, 'switched off: nothing is shown');
+    }
+    // Readable on every width: no sideways scrolling, and at least 4.5:1 for the words on the tinted box.
+    for (const width of [320, 375, 1280]) {
+      await alice.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: width < 1000 });
+      const seen = await alice.ev(`(() => {
+        const rgba = (c) => { const v = c.match(/[\\d.]+/g).map(Number); return [...v.slice(0, 3), v[3] ?? 1]; };
+        const light = (c) => c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const card = rgba(getComputedStyle(document.getElementById('apportionment-section')).backgroundColor);
+        const table = document.querySelector('.breakdown-table').parentElement;
+        const ratios = [...document.querySelectorAll('.simulation-result')].flatMap((box) => {
+          const tint = rgba(getComputedStyle(box).backgroundColor);
+          const back = light([0, 1, 2].map((i) => tint[i] * tint[3] + card[i] * (1 - tint[3])));
+          return [...box.children].map((e) => { const front = light(rgba(getComputedStyle(e).color).slice(0, 3));
+            return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05); });
+        });
+        return [document.documentElement.scrollWidth - innerWidth, table.scrollWidth - table.clientWidth, ratios.length, Math.min(...ratios)]; })()`);
+      assert(seen[0] <= 0 && seen[1] <= 0 && seen[2] >= 12 && seen[3] >= 4.5, `results at ${width}px: ${seen}`);
+      await alice.ev(`document.querySelector('${control('dan')}').scrollIntoView({ block: 'center' }); true`);
+      await screenshot(alice.page, `checkout-results-organizer-${width}`);
+    }
 
     console.log('[8/9] Gil opens the meal in the background, and later stops the browser on its way...');
     const gil = await join_('gil');

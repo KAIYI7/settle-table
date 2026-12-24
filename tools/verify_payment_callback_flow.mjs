@@ -355,6 +355,8 @@ async function main() {
     await sendCallback(O, payment, 'payment.authorized', 'AUTHORIZED');
     await open();
     await shows('bob', 'Simulated authorization approved, confirmed by callback');
+    assert(await b.text(`${control('bob')} [role="status"] .simulation-hint`) === 'Simulation only: no money moved and the bill is unchanged.',
+      'the approved result says that no money moved');
     assert(await b.ev(`!document.querySelector('${control('bob')} [data-simulation-action="initiate"]')`), 'nothing left to request');
     assert((await b.text('.simulation-notice')).includes('Simulation only'), 'the notice stays');
     for (const width of [320, 375]) {
