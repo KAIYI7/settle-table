@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -264,6 +265,7 @@ async function startChrome(chromeBin, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     return { proc, page };
   } catch (error) {
     proc.kill(); // the caller does not know this Chrome yet
@@ -1000,7 +1002,8 @@ async function main() {
       if (btn) btn.click();
     })()`);
     await pageB.waitFor(`!state.snapshot?.claims?.some(c => c.participant_id === 'D1' && c.item_id === ${JSON.stringify(teaId)})`);
-    await pageA.evaluate('fetchSnapshot(true)');
+    // Alice may never have seen this claim, so the wait below alone could pass on her old page.
+    await pageA.evaluate('__settled()');
     await pageA.waitFor(`!state.snapshot?.claims?.some(c => c.participant_id === 'D1' && c.item_id === ${JSON.stringify(teaId)})`);
     await pageA.evaluate(`(() => {
       const btn = [...document.querySelectorAll('[data-action="hybrid-quick-assign"][data-target="D1"]')].find(el => el.dataset.item === ${JSON.stringify(teaId)});

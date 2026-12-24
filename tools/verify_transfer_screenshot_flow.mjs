@@ -537,6 +537,8 @@ async function main() {
     const caraToDee = await report(cara, 'dee', 200);
     await cara.ev(`(async () => __post('${SHOTS}/${caraToDee}', { content_type: 'image/png',
       data: await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); __bankShot(300, 600, 'image/png').then((b) => f.readAsDataURL(b)); }) }))()`);
+    // Cara must have seen her own report, or waiting for it to be answered passes before it is.
+    await cara.ev('__settled()');
     await alice.ev('__settled()');
     await alice.click(`.decline-pending-transfer-btn[data-id="${caraToDee}"]`);
     await cara.wait(`!state.snapshot.pending_transfers.some((t) => t.report_id === '${caraToDee}' && t.status === 'pending')`);

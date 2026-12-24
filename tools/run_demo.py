@@ -87,6 +87,10 @@ def main():
         public_creation_gate=pub_gate,
     )
 
+    # Create the database before serving: requests that do so at the same moment can fail as locked.
+    app.get_authority()
+    app._close_thread_authority()
+
     def application(environ, start_response):
         try:
             return app(environ, start_response)

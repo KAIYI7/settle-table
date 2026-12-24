@@ -29,8 +29,8 @@ class SilentConnectionTests(unittest.TestCase):
         deadline = time.monotonic() + 30
         while True:
             try:
-                if self.request('GET', '/api/public-config')[0] == 200:
-                    return
+                socket.create_connection(('127.0.0.1', self.port), timeout=5).close()
+                return
             except OSError:
                 pass
             self.assertIsNone(server.poll(), 'the test server exited')
@@ -63,10 +63,8 @@ class SilentConnectionTests(unittest.TestCase):
                      b'POST /api/meals/x/bootstrap HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\n'
                      b'X-SettleTable-Action: 1\r\nContent-Length: 50\r\n\r\n' % self.port):
             self.hold(sent)
-        status, body = self.create_meal('alone')
-        self.assertEqual(status, 201, body)
-        # Each connection has its own thread, so writes really can meet in SQLite.
-        with ThreadPoolExecutor(8) as pool:
+        # Four at a time, as in production, from the first request on a new database.
+        with ThreadPoolExecutor(4) as pool:
             answers = list(pool.map(self.create_meal, range(24)))
         self.assertEqual([status for status, _ in answers], [201] * 24, answers)
 

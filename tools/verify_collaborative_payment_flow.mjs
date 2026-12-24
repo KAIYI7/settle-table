@@ -361,7 +361,8 @@ async function main() {
       // Finalize
       window.confirm = () => true;
       document.getElementById('finalize-btn').click();
-      await fetchSnapshot(true);
+      // An invitation changes the meal's revision, so one that arrives first would make Finalize fail.
+      for (let i = 0; i < 20 && !state.snapshot.finalized; i++) await __settled();
 
       // Issue invitation for Bob on finalized meal
       const invBob = await apiCall(`/api/meals/${mid}/invitations`, 'POST', { participant_id: bob.id });
