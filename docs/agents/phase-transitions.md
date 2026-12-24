@@ -1,5 +1,22 @@
 # Phase transition decisions
 
+## 2026-12-24 — Pay with KaiPay (PR #96)
+
+**Decision: PASS / MERGED / NOT DEPLOYED.** The owner approved the merge on 2026-12-24. [PR #96](https://github.com/KAIYI7/settle-table/pull/96) lets a diner open KaiPay's own page for their share and come back, off by default. Simulated payments only: nothing on a bill changes. Risk class **HIGH**: a security-sensitive route and a link that works like a secret. Design and reasons: [`.scratch/payment-checkout/SPEC.md`](../../.scratch/payment-checkout/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Independent review | PASS after two rounds by a reviewer who did not write the code, with no blocker or major finding. Round two approved the product code on `9b1c3d8` and found one unreliable new test. `c633bef` fixes that test; the reviewer has not seen this last commit |
+| Off by default | PASS: without its setting every answer and page stays as it was, except that the new route answers 503 after sign-in |
+| Tests that would notice | PASS: 47 deliberate mistakes in the server and the page, all caught |
+| Local regression | PASS: 1150 Python tests on `c633bef`. Each of the 23 browser and page scripts passed on `9b1c3d8`, though not all in one run; only a Python test changed after it |
+| Browser script reliability | OPEN, not from this change: scripts that share port 8089 fail when run at the same time, also on `main`. One failure of `tools/e2e_browser_test.mjs` in step 11 is not explained. Details are in the pull request; the repair is a separate task |
+| Hosted CI | PASS on the exact head `c633bef` ([run 51547196431](https://github.com/KAIYI7/settle-table/actions/runs/51547196431)) |
+| Merge | PASS: `dfaffd5`, non-fast-forward, parents `9c61735` and `c633bef`; its tree equals the reviewed head |
+| `main` after the merge | PASS: [Python tests](https://github.com/KAIYI7/settle-table/actions/runs/51583278967) and [Pages](https://github.com/KAIYI7/settle-table/actions/runs/51583279077) on `dfaffd5` |
+| Not tested | A real KaiPay; Safari, iOS and Firefox; screen readers; a real restore of the page from the browser's memory; the Python 3.12 container with the feature on |
+| Deploy | Waiting for the owner's go-ahead. No database change. Before switching the feature on, update KaiPay first and run it against a real KaiPay |
+
 ## 2026-12-23 — Production deploy of PR #95 and PR #94
 
 **Decision: DEPLOYED / HEALTHY / REAL EMAILS ARRIVED.** The owner put the email key in the host `.env` and approved this deploy. Password reset is on; the simulated-payment callbacks are off.
