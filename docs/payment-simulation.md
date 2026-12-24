@@ -4,7 +4,8 @@ After finalization, an organizer can explicitly simulate authorization of one ac
 participant's accepted consumption amount. This is an authorization-only simulation:
 no money moves and consumption, contributions, reimbursement and settlement remain
 unchanged. A managed diner does not need a session to be an organizer's target.
-An active diner can read only their own simulation. Only organizers can initiate.
+An active diner can read only their own simulation. Only organizers can initiate, unless
+["Pay with KaiPay"](#optional-pay-with-kaipay) is switched on: then a diner can start their own share.
 
 The feature is disabled by default. To configure a supervised local demonstration,
 set these server-process variables using private configuration outside source control:
@@ -129,7 +130,73 @@ payments unknown here are deleted once they are older than 30 days, when the nex
 SettleTable starts (`tools/run_demo.py` does not do this at its start). To turn callbacks off, remove both variables and
 restart. Reasons and limits: [specification](../.scratch/payment-callbacks/SPEC.md).
 
+## Optional "Pay with KaiPay"
+
+A diner opens KaiPay's own page for their share, presses Pay there and comes back. It is the same simulated
+authorization with the same reference: **no money moves and nothing on the bill changes.** It is off by
+default and needs the simulation above. Callbacks are optional and work with it.
+
+| Variable | Meaning |
+| --- | --- |
+| `SETTLETABLE_KAIPAY_CHECKOUT_ORIGIN` | Where KaiPay's page is: exactly `http://localhost:<port>`, the same value as KaiPay's `kaipay.checkout.page-origin`. Absent: off |
+
+Startup fails for any other form, or if `SETTLETABLE_KAIPAY_ENABLED` is not `1`.
+
+**Switching on: KaiPay first.**
+
+1. Update KaiPay to `58d7f64` or later and switch on its
+   [payer checkout](https://github.com/KAIYI7/KaiPay/blob/58d7f64e9af773b79182bee69d802250dda53931/docs/integration-api.md#payer-checkout).
+   It works with a portal key, not with an operator binding. An older KaiPay answers this route with 403, and
+   that stops **all** of SettleTable's KaiPay calls until SettleTable restarts.
+2. In KaiPay, have `http://127.0.0.1:<port>/` of SettleTable approved as the return address. Without one,
+   payers get no button back.
+3. Run SettleTable as a plain process at that address, as described for the callbacks above, set the variable
+   and restart. Open the page at `http://127.0.0.1:<port>`, not at `localhost`: the way back leads there, and
+   the browser keeps the two apart.
+
+**Switching off: remove this variable first** and restart, then switch off KaiPay's page.
+
+`POST /api/meals/{meal}/participants/{participant}/payment-checkout` takes an empty body or `{}`, with the same
+session, action-header and same-origin checks as the simulation. A diner may start their own share, an organizer
+that of any active participant. SettleTable stores the same row as the simulation, asks KaiPay once with
+`PUT /v1/integrations/checkouts/{clientReference}`, checks access again and only then answers.
+
+| KaiPay | Stored | Answer |
+| --- | --- | --- |
+| A link | No payment data | 200 with `checkout_url` and `payment_simulation` |
+| A payment exists | As a status read stores it | 200 or 202, `checkout_url` null |
+| No answer, a malformed one, 429, 5xx, or no free slot | Nothing new | 503 `checkout_retry`, with `retry_after`: KaiPay's time if it named one, at least 15 seconds |
+| 404, a link to another page, 400, 401, 403, or calls already stopped | Nothing new | 503 `checkout_unavailable` |
+| 409 | `CONFLICT` | 200, `checkout_url` null |
+| Not asked: the share is final or zero | Nothing new, except the row of a first request for a zero share | 200, `checkout_url` null |
+| Not asked: own limit reached | Nothing new | 429 `rate_limit_exceeded`, with `retry_after` |
+| Not asked: the variable is absent | Nothing | 503 `checkout_disabled`, after authentication |
+
+If KaiPay sends a link although a payment ID is already stored here, for example after its database was
+restored, the link is not passed on and the stored state is shown.
+
+- Own limit: one start per share every 15 seconds and 20 a minute in total, per server process.
+- The link is a secret for 30 minutes: whoever has it can press Pay. It is checked against the variable, given
+  to the caller once, and never stored or logged. If it leads to another page, one warning without the link
+  names the variable to check.
+- A share without a payment goes back to `NOT_SENT`, shown as "No payment has arrived yet", as soon as KaiPay
+  says that it has none. Without the variable, one failed read leaves it `UNAVAILABLE`, as before.
+- KaiPay opens `/?reference=<clientReference>` on the way back. The page removes that query and reopens the meal
+  only if the same tab started this payment. **The return proves nothing**: the result comes from KaiPay's
+  answer to a status read, and access still needs the session.
+
+Limits:
+
+- KaiPay's page works only in a browser on the same computer, so not from a diner's phone.
+- Callbacks are matched by payment ID, which SettleTable learns only from a status read. If a diner pays and
+  closes the tab, the result shows when somebody opens the meal again while KaiPay is reachable.
+- "Paid" means a simulated authorization. It does not prove who pressed Pay.
+- Not run against a real KaiPay yet.
+
+Reasons: [specification](../.scratch/payment-checkout/SPEC.md).
+
 Run focused synthetic tests with `python -m unittest discover -s tests -p
-test_payment_simulation.py -v` (callbacks: `-p test_payment_events.py`), the full suite with `python -m unittest discover -s
-tests -v`, and browser regressions with `node tools/e2e_browser_test.mjs`
-and `node tools/verify_payment_callback_flow.mjs`.
+test_payment_simulation.py -v` (callbacks: `-p test_payment_events.py`,
+Pay with KaiPay: `-p test_payment_checkout.py`), the full suite with `python -m unittest discover -s
+tests -v`, and browser regressions with `node tools/e2e_browser_test.mjs`,
+`node tools/verify_payment_callback_flow.mjs` and `node tools/verify_payment_checkout_flow.mjs`.
