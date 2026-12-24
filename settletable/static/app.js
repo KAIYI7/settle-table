@@ -4815,9 +4815,13 @@ function resetSimulationView() {
  */
 function simulationHint(result, participant, snap) {
   if (result === 'AUTHORIZED') return 'Simulation only: no money moved and the bill is unchanged.';
-  const next = participant.id !== snap.current_participant_id ? `agree with ${participant.name} on how to settle this share`
-    : snap.is_organizer ? 'settle your share as usual, without KaiPay' : 'ask the organizer how to settle your share';
-  return `This simulated payment ${result === 'DECLINED' ? 'was declined' : 'failed'} and can't be tried again, so ${next}.`;
+  const own = participant.id === snap.current_participant_id;
+  // The balance of the settlement card further down: the hint must not send someone who owes nothing to pay.
+  const balance = snap.settlement?.outstanding_net_balances?.find(b => b.participant_id === participant.id)?.outstanding_net_balance_sen;
+  const next = balance >= 0 ? `but ${own ? "you don't" : `${participant.name} doesn't`} owe anything on this bill`
+    : !own ? `so agree with ${participant.name} on how to settle this share`
+      : snap.is_organizer ? 'so settle your share as usual, without KaiPay' : 'so ask the organizer how to settle your share';
+  return `This simulated payment ${result === 'DECLINED' ? 'was declined' : 'failed'} and can't be tried again, ${next}.`;
 }
 
 function renderSimulationControl(participant, snap) {

@@ -78,11 +78,13 @@ The page shows these three results in a box with an icon and one sentence:
 | ✕ Simulated authorization declined | The diner, own share | This simulated payment was declined and can't be tried again, so ask the organizer how to settle your share. |
 | | The organizer, someone else's share | … so agree with (name) on how to settle this share. |
 | | The organizer, own share | … so settle your share as usual, without KaiPay. |
-| ! Simulated authorization failed | As for declined | This simulated payment failed and can't be tried again, so … |
+| | Anyone, when the person owes nothing | … but you don't owe anything on this bill. / … but (name) doesn't owe anything on this bill. |
+| ! Simulated authorization failed | As for declined | This simulated payment failed and can't be tried again, … |
 
 "Can't be tried again" holds for the organizer too. A share has one reference, KaiPay takes one payment for
-it, and SettleTable sends no new request after a final result. A finalized bill can't be reopened, so it never
-gets a new reference. All other states stay plain text.
+it, and the page offers no new payment after a final result; "Refresh status" only reads. A finalized bill can't
+be reopened, so it never gets a new reference. Whether someone owes something is the balance under "Peer
+Settlements & Reimbursements" on the same page. All other states stay plain text.
 
 There are no automatic PUT retries. Refresh status after uncertainty; an explicit
 organizer retry preserves the same reference and amount. If no status check has

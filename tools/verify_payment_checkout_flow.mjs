@@ -396,8 +396,8 @@ async function main() {
     const atKaiPay = (p, state = 'READY') => p.wait(`location.origin === '${kaipay.page}' && document.getElementById('state')?.textContent === '${state}'`);
     const stored = (p) => p.ev("sessionStorage.getItem('settletable_checkout_return')");
     const NO_MONEY = 'Simulation only: no money moved and the bill is unchanged.';
-    const noRetry = (what, next) => `This simulated payment ${what} and can't be tried again, so ${next}.`;
-    const ASK = 'ask the organizer how to settle your share';
+    const noRetry = (what, next) => `This simulated payment ${what} and can't be tried again, ${next}.`;
+    const ASK = 'so ask the organizer how to settle your share';
     // The whole result as a reader gets it: kind, icon, words and hint, all in the one status element.
     const result = (p, id) => p.ev(`(() => { const all = document.querySelectorAll('${control(id)} [role="status"]'); const e = all[0];
       return JSON.stringify([all.length, e.className, e.querySelector('[aria-hidden="true"]')?.textContent ?? null,
@@ -561,7 +561,7 @@ async function main() {
     await shows(alice, 'dan', 'Simulated authorization declined');
     await looks(alice, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
     await looks(alice, 'dan', 'declined', '✕', 'Simulated authorization declined',
-      noRetry('was declined', 'agree with dan on how to settle this share'));
+      noRetry('was declined', 'so agree with dan on how to settle this share'));
     await alice.click(pay('eve'));
     await atKaiPay(alice);
     const startPage = async (p, query) => {
@@ -622,19 +622,21 @@ async function main() {
       await alice.click(`${control(id)} [data-simulation-action="refresh"]`);
     }
     await shows(alice, 'fay', 'Simulated authorization failed');
-    await looks(alice, 'fay', 'failed', '!', 'Simulated authorization failed', noRetry('failed', 'agree with fay on how to settle this share'));
+    await looks(alice, 'fay', 'failed', '!', 'Simulated authorization failed', noRetry('failed', 'so agree with fay on how to settle this share'));
     await shows(alice, 'alice', 'Simulated authorization declined');
     await looks(alice, 'alice', 'declined', '✕', 'Simulated authorization declined',
-      noRetry('was declined', 'settle your share as usual, without KaiPay'));
+      noRetry('was declined', 'so settle your share as usual, without KaiPay'));
     assert(await alice.ev(`!document.querySelector('${pay('fay')}, ${pay('alice')}')`), 'a final result is not offered again');
 
     // Every state as the page draws it, for a diner and for the organizer. Only the page's own copy is changed.
-    const draw = (p, id, value, snapshot = {}) => p.ev(`(() => { const { state, updateMealUI } = settletable;
+    const draw = (p, id, value, snapshot = {}, busy = false) => p.ev(`(() => { const { state, updateMealUI } = settletable;
       const kept = [state.snapshot, state.paymentSimulations.get('${id}')];
       state.snapshot = { ...kept[0], ...${JSON.stringify(snapshot)} };
       state.snapshot.participants = state.snapshot.participants.map((x) => (x.id === '${id}' ? { ...x, name: '<i>${id}</i>' } : x));
       state.paymentSimulations.set('${id}', ${JSON.stringify(value)});
+      if (${busy}) state.paymentBusy.add('${id}');
       updateMealUI();
+      if (${busy}) state.paymentBusy.delete('${id}');
       const e = document.querySelector('${control(id)}');
       const drawn = e && { status: e.querySelector('.simulation-status').textContent, hint: e.querySelector('.simulation-hint')?.textContent ?? null,
         icon: e.querySelector('.simulation-icon')?.textContent ?? null, results: e.querySelectorAll('.simulation-result').length,
@@ -643,7 +645,7 @@ async function main() {
       state.paymentSimulations.set('${id}', kept[1]);
       updateMealUI();
       return drawn; })()`);
-    for (const [p, next] of [[dan, ASK], [alice, 'agree with <i>dan</i> on how to settle this share']]) {
+    for (const [p, next] of [[dan, ASK], [alice, 'so agree with <i>dan</i> on how to settle this share']]) {
       for (const [name, icon, words, hint] of [
         ['AUTHORIZED', '✓', 'Simulated authorization approved', NO_MONEY],
         ['DECLINED', '✕', 'Simulated authorization declined', noRetry('was declined', next)],
@@ -659,6 +661,20 @@ async function main() {
         const drawn = JSON.stringify(await draw(p, 'dan', { state: name, exists: true }));
         const expected = JSON.stringify({ status: words, hint, icon, results: icon ? 1 : 0, roles: 1, markup: 0 });
         assert(drawn === expected, `${name}: ${drawn} instead of ${expected}`);
+      }
+      const declined = (over) => JSON.stringify({ status: 'Simulated authorization declined', hint: noRetry('was declined', next),
+        icon: '✕', results: 1, roles: 1, markup: 0, ...over });
+      assert(JSON.stringify(await draw(p, 'dan', { state: 'DECLINED', source: 'callback' })) ===
+        declined({ status: 'Simulated authorization declined, confirmed by callback' }), 'declined by callback');
+      assert(JSON.stringify(await draw(p, 'dan', { state: 'DECLINED' }, {}, true)) ===
+        declined({ status: 'Checking simulation…', hint: null, icon: null, results: 0 }), 'no result while the status is read');
+      // Someone who already settled or paid the restaurant owes nothing, as the settlement card says.
+      for (const [sen, words] of [[-1, next], [0, null], [800, null]]) {
+        const settlement = { ...await p.ev('settletable.state.snapshot.settlement'), outstanding_net_balances: [
+          { participant_id: 'dan', name: 'dan', outstanding_net_balance_sen: sen }] };
+        const hint = noRetry('was declined', words ?? `but ${p === dan ? "you don't" : "<i>dan</i> doesn't"} owe anything on this bill`);
+        const drawn = JSON.stringify(await draw(p, 'dan', { state: 'DECLINED' }, { settlement }));
+        assert(drawn === declined({ hint }), `balance ${sen}: ${drawn}`);
       }
       assert(await draw(p, 'dan', { state: 'DECLINED' }, { payment_simulation_enabled: false }) === null, 'switched off: nothing is shown');
     }
