@@ -295,7 +295,17 @@ async function main() {
     // Clicks with the given answer ready, and returns what the page asked.
     const clickAndAnswer = (b, selector, answer) => b.ev(`(() => { __asked = []; __answer = ${answer};
       document.querySelector(${JSON.stringify(selector)}).click(); return __asked.join('|'); })()`);
-    const settled = (b) => b.ev('fetchSnapshot(true).then(() => true)');
+    // Waits until a read that started after this call is on the page. fetchSnapshot drops its own answer (and
+    // returns false) when the page's 3-second refresh overtakes it; then the refresh brings the new snapshot.
+    const settled = (b) => b.ev(`(async () => {
+      const before = state.snapshot;
+      for (let i = 0; i < 300; i++) {
+        if (i % 60 === 0) fetchSnapshot(true);
+        await new Promise((r) => setTimeout(r, 50));
+        if (state.snapshot !== before) return true;
+      }
+      throw new Error('no snapshot read was applied within 15 seconds');
+    })()`);
     for (const b of [alice, bob]) await size(b, 375);
 
     console.log('[1/8] A finalized bill of RM 60; Alice, Bob and Cara ate RM 20 each...');

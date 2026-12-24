@@ -20,7 +20,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8089,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
     uiRegressionsOnly: args.includes('--ui-regressions-only'),
@@ -236,9 +236,10 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   return { proc, page };
 }
 
-async function freePort() {
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+async function freePort(wanted) {
   const server = createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => server.once('error', reject).listen(wanted, '127.0.0.1', resolve));
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   return port;
@@ -271,10 +272,11 @@ const statusIs = text => `${statusText} === ${JSON.stringify(text)}`;
 const requestButtons = "document.querySelectorAll('[data-checkout-demo-action=\"request\"]').length";
 const financial = "fetchSnapshot(true).then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
 try {
-  const port = await freePort();
+  const options = parseArgs();
+  const port = await freePort(options.port);
   const origin = `http://127.0.0.1:${port}`;
   const nonce = randomBytes(32).toString('hex');
-  server = spawn(resolvePythonPath(), [join(REPO_ROOT, 'tools/verify_checkout_demo_observed_runner.py'), '--port', String(port),
+  server = spawn(resolvePythonPath(options.python), [join(REPO_ROOT, 'tools/verify_checkout_demo_observed_runner.py'), '--port', String(port),
     '--db', join(dir, 'test.sqlite'), '--mock-notion', '--mock-ocr'],
     { cwd: REPO_ROOT, env: { ...process.env, SETTLETABLE_TEST_NONCE: nonce } });
   let serverError = null;
@@ -308,7 +310,7 @@ try {
   // A fresh browser profile per meal: an organizer and the test counterparty share one RM0.02
   // item, and the organizer paid it, so the only suggestion is a one-sen transfer to the organizer.
   const openOneSenMeal = async mealId => {
-    const page = (await startChrome(resolveChromePath(), join(dir, mealId), procs)).page;
+    const page = (await startChrome(resolveChromePath(options.chrome), join(dir, mealId), procs)).page;
     await page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 740, deviceScaleFactor: 1, mobile: true });
     await page.navigate(origin + '/');
     await wait(page, "document.getElementById('create-meal-form')");

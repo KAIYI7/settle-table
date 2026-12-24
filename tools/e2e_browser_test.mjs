@@ -18,7 +18,7 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8089,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
     uiRegressionsOnly: args.includes('--ui-regressions-only'),
@@ -123,22 +123,32 @@ class CDPPage {
     };
   }
 
-  async send(method, params = {}) {
-    await this.ready;
+  // Chrome can lose an answer when a navigation swaps the renderer, so never wait without a limit.
+  async send(method, params = {}, limitMs = 20000) {
     const id = ++this.id;
-    return new Promise((resolve, reject) => {
+    let timer;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`No answer from Chrome to ${method} within ${limitMs} ms`)), limitMs);
+    });
+    const answer = this.ready.then(() => new Promise((resolve, reject) => {
       this.callbacks.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
-    });
+    }));
+    try {
+      return await Promise.race([answer, limit]);
+    } finally {
+      clearTimeout(timer);
+      this.callbacks.delete(id);
+    }
   }
 
-  async evaluate(expr) {
+  async evaluate(expr, limitMs) {
     const exprStr = typeof expr === 'function' ? `(${expr.toString()})()` : expr;
     const res = await this.send('Runtime.evaluate', {
       expression: exprStr,
       returnByValue: true,
       awaitPromise: true,
-    });
+    }, limitMs);
     if (res.exceptionDetails) {
       throw new Error(`Evaluation failed in browser: ${JSON.stringify(res.exceptionDetails)}`);
     }
@@ -161,16 +171,46 @@ class CDPPage {
     await fs.promises.writeFile(filePath, buffer);
   }
 
-  async waitFor(expr, timeoutMs = 8000) {
+  async waitFor(expr, timeoutMs = 15000) {
     const start = Date.now();
+    let lastError;
     while (Date.now() - start < timeoutMs) {
       try {
-        const val = await this.evaluate(expr);
+        const val = await this.evaluate(expr, 4000); // short, so that a lost answer is asked for again
         if (val) return val;
-      } catch (e) {}
+        lastError = null;
+      } catch (e) {
+        lastError = e;
+      }
       await new Promise(r => setTimeout(r, 100));
     }
-    throw new Error(`Timeout waiting for expression: ${expr}`);
+    throw new Error(`Timeout waiting for expression: ${expr}${lastError ? ` (last error: ${lastError.message})` : ''}`);
+  }
+
+  // What the page shows, for a failure report. Invitation tokens in addresses are left out.
+  async describe() {
+    try {
+      return JSON.stringify(await this.evaluate(() => {
+        const safe = text => String(text ?? '').replace(/((?:invite|claim|claim-organizer)\/)[\w-]+/g, '$1[REDACTED]');
+        return {
+          address: safe(location.href),
+          loading: document.readyState,
+          alerts: [...document.querySelectorAll('.alert-message')].map(el => safe(el.textContent)),
+          meal: typeof state === 'undefined' ? null : { id: state.mealId, mutationActive: state.mutationActive },
+          forms: [...document.forms].map(form => ({
+            id: form.id,
+            valid: form.matches(':valid'),
+            fields: Object.fromEntries([...form.elements].filter(el => el.id && el.type !== 'submit')
+              .map(el => [el.id, el.type === 'password' ? '[REDACTED]' : safe(el.value)])),
+            // "Creating private room..." and disabled: the page did send its request.
+            buttons: [...form.querySelectorAll('button')].map(el => `${el.textContent.trim()}${el.disabled ? ' (disabled)' : ''}`),
+          })),
+          text: safe(document.getElementById('app')?.innerText).slice(0, 300),
+        };
+      }, 4000), null, 2);
+    } catch (e) {
+      return `page state not available: ${e.message}`;
+    }
   }
 
   close() {
@@ -180,10 +220,10 @@ class CDPPage {
   }
 }
 
-async function startChrome(chromeBin, port, dataDir) {
+async function startChrome(chromeBin, dataDir) {
   const proc = spawn(chromeBin, [
     '--headless=new',
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
     `--user-data-dir=${dataDir}`,
     '--no-first-run',
@@ -199,15 +239,15 @@ async function startChrome(chromeBin, port, dataDir) {
   let stderr = '';
   proc.stderr?.on('data', d => { stderr += d.toString(); });
 
-  // Wait for DevTools HTTP endpoint
-  const endpoint = `http://127.0.0.1:${port}/json/list`;
+  // Chrome picks a free port itself and writes it to its profile folder.
   let target = null;
   for (let i = 0; i < 300; i++) {
     if (proc.exitCode !== null) {
-      throw new Error(`Chrome exited prematurely with code ${proc.exitCode} on port ${port}: ${stderr}`);
+      throw new Error(`Chrome exited prematurely with code ${proc.exitCode}: ${stderr}`);
     }
     try {
-      const res = await fetch(endpoint);
+      const port = Number((await fs.promises.readFile(join(dataDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
       const list = await res.json();
       target = list.find(t => t.type === 'page');
       if (target && target.webSocketDebuggerUrl) break;
@@ -217,13 +257,18 @@ async function startChrome(chromeBin, port, dataDir) {
 
   if (!target || !target.webSocketDebuggerUrl) {
     proc.kill();
-    throw new Error(`Could not connect to Chrome on port ${port} after 30s. Stderr: ${stderr}`);
+    throw new Error(`Could not connect to Chrome after 30s. Stderr: ${stderr}`);
   }
 
-  const page = new CDPPage(target.webSocketDebuggerUrl);
-  await page.send('Page.enable');
-  await page.send('Runtime.enable');
-  return { proc, page };
+  try {
+    const page = new CDPPage(target.webSocketDebuggerUrl);
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    return { proc, page };
+  } catch (error) {
+    proc.kill(); // the caller does not know this Chrome yet
+    throw error;
+  }
 }
 
 async function runUiRegressions(page, serverOrigin) {
@@ -254,7 +299,12 @@ async function runUiRegressions(page, serverOrigin) {
         subtotal_sen: 3000, total_sen: 3000, adjustments: [], included_tax_sen: 0,
       },
     });
-    await fetchSnapshot(true);
+    // The page's own refresh can overtake this read, so wait for the new receipt instead of the call.
+    for (let i = 0; i < 300 && state.snapshot.receipt?.items?.length !== 5; i++) {
+      if (i % 60 === 0) fetchSnapshot(true);
+      await new Promise(r => setTimeout(r, 50));
+    }
+    if (state.snapshot.receipt?.items?.length !== 5) throw new Error('the new receipt did not arrive within 15 seconds');
     return JSON.stringify(state.snapshot.receipt);
   });
   const checkReceiptDom = async () => {
@@ -385,17 +435,16 @@ async function main() {
   const options = parseArgs();
   const chromeBin = resolveChromePath(options.chrome);
   const pythonBin = resolvePythonPath(options.python);
-  const serverPort = options.port;
-  const serverOrigin = `http://127.0.0.1:${serverPort}`;
-
-  // Refuse occupied ports rather than accidentally test an unrelated listener.
-  for (const port of [serverPort, 9224, 9225]) {
-    await new Promise((resolve, reject) => {
-      const probe = createServer();
-      probe.once('error', reject);
-      probe.listen(port, '127.0.0.1', () => probe.close(resolve));
+  // 0 picks a free port; an occupied one is refused rather than accidentally testing an unrelated listener.
+  const serverPort = await new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(options.port, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
     });
-  }
+  });
+  const serverOrigin = `http://127.0.0.1:${serverPort}`;
 
   console.log('--- Starting SettleTable Real Browser End-to-End Test ---');
   console.log(`[Config] Chrome: ${chromeBin}`);
@@ -423,21 +472,21 @@ async function main() {
   serverProc.stderr.on('data', d => console.error('[SERVER STDERR]:', d.toString()));
   serverProc.stdout.on('data', d => console.log('[SERVER STDOUT]:', d.toString()));
 
-  // Wait for server to respond
-  for (let i = 0; i < 50; i++) {
-    try {
-      const res = await fetch(`${serverOrigin}/`);
-      if (res.ok) break;
-    } catch (e) {}
-    await new Promise(r => setTimeout(r, 100));
-  }
-
   let orgChrome, dinerChrome;
   try {
+    // Wait for server to respond
+    let ready = false;
+    for (let i = 0; i < 150 && !ready; i++) {
+      if (serverProc.exitCode !== null) throw new Error(`The test server exited with code ${serverProc.exitCode}`);
+      ready = await fetch(`${serverOrigin}/`, { signal: AbortSignal.timeout(4000) }).then(res => res.ok, () => false);
+      if (!ready) await new Promise(r => setTimeout(r, 100));
+    }
+    if (!ready) throw new Error('The test server did not start');
+
     // 3. Launch isolated Chrome instances
     console.log('[2/8] Launching isolated Organizer and Diner Chrome instances...');
-    orgChrome = await startChrome(chromeBin, 9224, dirOrg);
-    dinerChrome = await startChrome(chromeBin, 9225, dirDiner);
+    orgChrome = await startChrome(chromeBin, dirOrg);
+    dinerChrome = await startChrome(chromeBin, dirDiner);
 
     const pageA = orgChrome.page;
     const pageB = dinerChrome.page;
@@ -1218,6 +1267,15 @@ async function main() {
     console.log('\n===========================================================');
     console.log(' ALL 12 REAL BROWSER E2E TEST STAGES PASSED SUCCESSFULLY! ');
     console.log('===========================================================');
+  } catch (error) {
+    // The server handles one connection at a time: a silent one blocks all requests, and none reaches its log.
+    const server = await fetch(`${serverOrigin}/api/public-config`, { signal: AbortSignal.timeout(4000) })
+      .then(res => `answers with ${res.status}`, err => `does not answer (${err.name})`);
+    console.error(`[FAILURE] Server ${server}, exit code ${serverProc.exitCode}`);
+    for (const [who, chrome] of [['Organizer', orgChrome], ['Diner', dinerChrome]]) {
+      if (chrome) console.error(`[FAILURE] ${who} page: ${await chrome.page.describe()}`);
+    }
+    throw error;
   } finally {
     if (orgChrome) {
       orgChrome.page.close();

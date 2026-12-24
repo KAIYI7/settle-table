@@ -21,7 +21,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8089,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
     uiRegressionsOnly: args.includes('--ui-regressions-only'),
@@ -237,9 +237,10 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   return { proc, page };
 }
 
-async function freePort() {
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+async function freePort(wanted) {
   const server = createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => server.once('error', reject).listen(wanted, '127.0.0.1', resolve));
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   return port;
@@ -279,10 +280,11 @@ const cardIs = (name, text) => `${cardStatus(name)} === ${JSON.stringify(text)}`
 const cardButton = name => `${card(name)}?.querySelector('[data-checkout-demo-action="request"]')`;
 const financial = "fetchSnapshot(true).then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
 try {
-  const port = await freePort();
+  const options = parseArgs();
+  const port = await freePort(options.port);
   const origin = `http://127.0.0.1:${port}`;
   const nonce = randomBytes(32).toString('hex');
-  server = spawn(resolvePythonPath(), [join(REPO_ROOT, 'tools/verify_checkout_demo_observed_multi_runner.py'), '--port', String(port),
+  server = spawn(resolvePythonPath(options.python), [join(REPO_ROOT, 'tools/verify_checkout_demo_observed_multi_runner.py'), '--port', String(port),
     '--db', join(dir, 'test.sqlite'), '--mock-notion', '--mock-ocr'],
     { cwd: REPO_ROOT, env: { ...process.env, SETTLETABLE_TEST_NONCE: nonce } });
   let serverError = null;
@@ -318,7 +320,7 @@ try {
   const reference = name => ev(a, `state.checkoutDemo.intents.find(i => i.senderId === state.snapshot.participants.find(p => p.name === ${JSON.stringify(name)}).id).reference`);
 
   console.log('[1/6] Four diners, two with the same share: one card each, no plain duplicate share...');
-  a = (await startChrome(resolveChromePath(), join(dir, 'profile'), procs)).page;
+  a = (await startChrome(resolveChromePath(options.chrome), join(dir, 'profile'), procs)).page;
   await a.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 740, deviceScaleFactor: 1, mobile: true });
   await a.navigate(origin + '/');
   await wait(a, "document.getElementById('create-meal-form')");
