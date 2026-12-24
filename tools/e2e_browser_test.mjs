@@ -1268,7 +1268,7 @@ async function main() {
     console.log(' ALL 12 REAL BROWSER E2E TEST STAGES PASSED SUCCESSFULLY! ');
     console.log('===========================================================');
   } catch (error) {
-    // The server handles one connection at a time: a silent one blocks all requests, and none reaches its log.
+    // Tells a page that sent nothing from a server that no longer answers.
     const server = await fetch(`${serverOrigin}/api/public-config`, { signal: AbortSignal.timeout(4000) })
       .then(res => `answers with ${res.status}`, err => `does not answer (${err.name})`);
     console.error(`[FAILURE] Server ${server}, exit code ${serverProc.exitCode}`);

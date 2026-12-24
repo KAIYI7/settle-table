@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -198,6 +199,7 @@ async function startChrome(chromeBin, port, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     await page.send('Network.enable');
     return { proc, page };
   } catch (error) {
@@ -302,7 +304,7 @@ async function main() {
           included_tax_sen: 0,
         }
       });
-      await fetchSnapshot(true);
+      await __settled();
     }, mealId);
 
     // Confirm receipt
@@ -354,7 +356,7 @@ async function main() {
         expected_item_revision: item3Rev,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
 
       // Finalize
       window.confirm = () => true;
@@ -382,7 +384,7 @@ async function main() {
     await page.evaluate(async (data) => {
       await apiCall(`/api/meals/${data.mealId}/invitations/redeem`, 'POST', { invitation_token: data.bobInviteToken });
       state.token = null;
-      await fetchSnapshot(true);
+      await __settled();
     }, tokens);
     const bobCookie = await page.getSessionCookie(origin);
 
@@ -439,7 +441,7 @@ async function main() {
     await page.setSessionCookie(origin, aliceCookie);
     await page.evaluate(async () => {
       state.token = null;
-      await fetchSnapshot(true);
+      await __settled();
     });
 
     // Alice confirms Bob's reported payment
@@ -515,7 +517,7 @@ async function main() {
     await page.setSessionCookie(origin, bobCookie);
     await page.evaluate(async () => {
       state.token = null;
-      await fetchSnapshot(true);
+      await __settled();
     });
 
     // Bob sees "Confirm Received" button

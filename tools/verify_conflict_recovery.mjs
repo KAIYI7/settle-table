@@ -13,6 +13,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -232,6 +233,7 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   owned.page = page;
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
 }
 
@@ -296,7 +298,7 @@ try {
  await ev(a, `document.querySelector('details[data-service-scope]').open=true; document.querySelector('.service-scope-item').checked=false`); await ev(a,`document.querySelector('[data-action="hybrid-toggle-details"][data-item="item-1"]').click()`); await wait(a, `document.getElementById('hybrid-bottom-sheet')`); await ev(a, `document.querySelector('[data-action="toggle-split-diner"][data-target="D1"]').click()`); await ev(a,`document.getElementById('new-item-label').value='Unsaved draft'; document.querySelector('[data-action="hybrid-step"][data-item="item-1"][data-target="O"][data-step="1"]').click()`); await wait(a,"document.querySelector('.alert-message')?.textContent.includes('Refresh failed')"); if (mutations !== 3) throw Error(`Expected one stale allocation POST after receipt setup, got ${mutations}`); await ev(a, `document.querySelector('[data-action="hybrid-step"][data-target="O"][data-step="1"]').click()`); if (mutations !== 3) throw Error('Stale allocation sent while refresh pending'); if (!(await ev(a, `document.querySelector('.alert-message').textContent.includes('Refresh failed')`))) throw Error('Blocked refresh incorrectly reported as successful'); console.log('BLOCKED REFRESH STATUS OK');
  if (!(await ev(a, `document.querySelector('.alert-message').textContent.includes('close Details / Split')`))) throw Error('Missing modal retry instructions'); await ev(a, `document.querySelector('.bottom-sheet-close-btn').click()`); await a.send('Network.setBlockedURLs',{urls:[]}); await ev(a,"document.getElementById('manual-refresh-btn').click()");await wait(a,"state.snapshot.claims.some(c=>c.participant_id==='D2') && document.querySelector('.alert-message')?.textContent.includes('Latest state reloaded')"); if (await ev(a, `document.getElementById('new-item-label').value`) !== 'Unsaved draft') throw Error('Draft lost during refresh'); if (await ev(a, `state.selectedSplitDiners.get('item-1').has('D1')`)) throw Error('Split selection lost'); if (!(await ev(a, `document.querySelector('details[data-service-scope]').open && !document.querySelector('.service-scope-item').checked`))) throw Error('Unsaved service scope selection lost'); await ev(a, 'updateMealUI()'); if (await ev(a, `document.getElementById('new-item-label').value`) !== 'Unsaved draft') throw Error('Draft lost on subsequent redraw'); if (mutations !== 3) throw Error('Refresh issued another mutation'); console.log('REFRESHED',JSON.stringify(await ev(a,'state.snapshot.claims')));
  // A separate real conflict with the network available must confirm automatic refresh.
- await ev(a,'stopPolling()'); await ev(b,'fetchSnapshot(true)'); await ev(b,`document.querySelector('.claim-dec-btn[data-id="item-1"]').click()`); await wait(b,"!state.snapshot.claims.some(c=>c.participant_id==='D1')");
+ await ev(a,'stopPolling()'); await ev(b,'__settled()'); await ev(b,`document.querySelector('.claim-dec-btn[data-id="item-1"]').click()`); await wait(b,"!state.snapshot.claims.some(c=>c.participant_id==='D1')");
  await ev(a, `window.baseRaceFetch=window.fetch; window.raceCount=0; window.fetch=async (...args)=>{if(args[0].includes('/snapshot')){const n=++window.raceCount; await new Promise(resolve=>window['releaseRace'+n]=resolve); if(n===1) throw Error('blocked stale refresh');} return window.baseRaceFetch(...args)}; document.querySelector('[data-action="hybrid-quick-assign"][data-item="item-1"][data-target="O"]').click()`);
  await wait(a, `window.releaseRace1`); await ev(a, `void fetchSnapshot(true)`); await wait(a, `window.releaseRace2`); await ev(a, `window.releaseRace1()`);
  await ev(a, `new Promise(resolve=>setTimeout(resolve,100))`);
@@ -320,11 +322,11 @@ try {
  await wait(a, `state.snapshot.receipt.items.length===3`);
  if (await ev(a, `document.getElementById('new-item-label').value`) !== 'Next unsaved item') throw Error('New edits were cleared after delayed response'); await ev(a, 'window.fetch=window.originalTestFetch');
  await ev(a, `document.querySelector('.bottom-sheet-close-btn').click(); const details=document.querySelector('details[data-service-scope]'); details.open=true; for(const input of details.querySelectorAll('.service-scope-item')) input.checked=input.defaultChecked;`);
- await ev(a, `(async()=>{const snap=state.snapshot; const adjustments=snap.receipt.adjustments.map(a=>a.id==='fee'?{...a,scope_mode:'fixed_items',eligible_item_ids:['item-1']}:a); await apiCall('/api/meals/'+snap.meal_id+'/apply','POST',{kind:'ReplaceReceipt',command_id:'scope-external-test',expected_revision:snap.revision,expected_financial_revision:snap.financial_revision,receipt:{...snap.receipt,adjustments}}); await fetchSnapshot(true);})()`);
+ await ev(a, `(async()=>{const snap=state.snapshot; const adjustments=snap.receipt.adjustments.map(a=>a.id==='fee'?{...a,scope_mode:'fixed_items',eligible_item_ids:['item-1']}:a); await apiCall('/api/meals/'+snap.meal_id+'/apply','POST',{kind:'ReplaceReceipt',command_id:'scope-external-test',expected_revision:snap.revision,expected_financial_revision:snap.financial_revision,receipt:{...snap.receipt,adjustments}}); await __settled();})()`);
  if (!(await ev(a, `document.querySelector('details[data-service-scope]').open && ![...document.querySelectorAll('.service-scope-item')].find(el=>el.value===state.snapshot.receipt.items.find(i=>i.label==='Delayed item').id).checked`))) throw Error('Pristine scope editor hid authoritative change');
  console.log('PRISTINE SCOPE REFRESH OK');
  await ev(a, `document.querySelector('.service-scope-item[value="item-1"]').checked=false`);
- await ev(a, `(async()=>{const snap=state.snapshot; const adjustments=snap.receipt.adjustments.map(a=>a.id==='fee'?{...a,scope_mode:'all_items',eligible_item_ids:snap.receipt.items.map(i=>i.id)}:a); await apiCall('/api/meals/'+snap.meal_id+'/apply','POST',{kind:'ReplaceReceipt',command_id:'scope-external-2',expected_revision:snap.revision,expected_financial_revision:snap.financial_revision,receipt:{...snap.receipt,adjustments}}); await fetchSnapshot(true);})()`);
+ await ev(a, `(async()=>{const snap=state.snapshot; const adjustments=snap.receipt.adjustments.map(a=>a.id==='fee'?{...a,scope_mode:'all_items',eligible_item_ids:snap.receipt.items.map(i=>i.id)}:a); await apiCall('/api/meals/'+snap.meal_id+'/apply','POST',{kind:'ReplaceReceipt',command_id:'scope-external-2',expected_revision:snap.revision,expected_financial_revision:snap.financial_revision,receipt:{...snap.receipt,adjustments}}); await __settled();})()`);
  if (!(await ev(a, `!document.querySelector('.service-scope-item[value="item-1"]').checked && document.querySelector('.scope-draft-warning')`))) throw Error('Dirty scope draft was not retained and warned');
  await ev(a, 'updateMealUI()');
  if (!(await ev(a, `document.querySelector('.scope-draft-warning')`))) throw Error('Scope warning disappeared while draft remained');

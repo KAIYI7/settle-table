@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -179,6 +180,7 @@ async function startChrome(chromeBin, port, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     return { proc, page };
   } catch (error) {
     proc.kill();
@@ -412,7 +414,7 @@ async function main() {
     await bob.click('#xfer-shot-choose-btn');
     await bob.ev("(async () => { const b = await __bankShot(1290, 2796, 'image/jpeg'); window.__srcSize = b.size; return __pick(b, 'bank.jpg'); })()");
     await bob.wait("document.querySelector('.shot-field .shot-preview')?.naturalWidth > 0", 30000);
-    await bob.ev('fetchSnapshot(true)');
+    await bob.ev('__settled().then(updateMealUI)');
     // Someone else's report changes the meal's revision while Bob is still typing.
     const before = await bob.ev('state.snapshot.revision');
     const caraReport = await report(cara, 'alice', 300);
@@ -444,7 +446,7 @@ async function main() {
     assert((await dee.ev("[...document.querySelectorAll('.shot-hint')].map((e) => e.textContent).join()")).includes('Check your bank or e-wallet before confirming.'),
       'the hint sits beside Confirm Received');
     for (const b of [alice, cara]) {
-      await b.ev('fetchSnapshot(true)');
+      await b.ev('__settled()');
       assert(await b.ev("state.snapshot.transfer_screenshots.length === 0 && !document.querySelector('.shot-view-btn')"), 'others see nothing');
       assert(await b.ev(`fetch('${SHOTS}/${bobReport}').then((r) => r.status)`) === 404, 'others cannot load it');
     }
@@ -460,14 +462,14 @@ async function main() {
       layout = JSON.parse(await dee.ev(LAYOUT));
       assert(layout.overflow <= 0 && layout.small.length === 0, `viewer layout at ${width}px: ${JSON.stringify(layout)}`);
     }
-    await dee.ev('fetchSnapshot(true)');
+    await dee.ev('__settled().then(updateMealUI)');
     assert(await dee.ev("Boolean(document.querySelector('#shot-dialog[open]'))"), 'a redraw must not close the viewer');
 
     console.log('[5/14] Replaced or removed while Dee looks: the viewer closes and says why...');
     await bob.click('.shot-replace-btn');
     await bob.ev("(async () => __pick(await __bankShot(1080, 2400, 'image/png'), 'other.png'))()");
     await bob.wait("document.getElementById('shot-save-btn') && !document.getElementById('shot-save-btn').disabled", 30000);
-    await bob.ev('fetchSnapshot(true)');
+    await bob.ev('__settled().then(updateMealUI)');
     assert(await bob.ev("Boolean(document.querySelector('.shot-panel .shot-preview'))"), 'a chosen image survives a redraw');
     await bob.click('#shot-save-btn');
     await dee.wait("!document.getElementById('shot-dialog')");
@@ -535,7 +537,7 @@ async function main() {
     const caraToDee = await report(cara, 'dee', 200);
     await cara.ev(`(async () => __post('${SHOTS}/${caraToDee}', { content_type: 'image/png',
       data: await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); __bankShot(300, 600, 'image/png').then((b) => f.readAsDataURL(b)); }) }))()`);
-    await alice.ev('fetchSnapshot(true)');
+    await alice.ev('__settled()');
     await alice.click(`.decline-pending-transfer-btn[data-id="${caraToDee}"]`);
     await cara.wait(`!state.snapshot.pending_transfers.some((t) => t.report_id === '${caraToDee}' && t.status === 'pending')`);
     assert(await cara.ev(`fetch('${SHOTS}/${caraToDee}').then((r) => r.status)`) === 404, 'declined by the organizer: gone');
@@ -638,7 +640,7 @@ async function main() {
     await alice.click('#xfer-shot-choose-btn');
     await alice.ev("(async () => __pick(await __bankShot(1080, 2400, 'image/png'), 'o.png'))()");
     await alice.wait("document.querySelector('.shot-field .shot-preview')?.naturalWidth > 0", 30000);
-    await alice.ev('fetchSnapshot(true)');
+    await alice.ev('__settled().then(updateMealUI)');
     assert(await alice.ev("Boolean(document.querySelector('.shot-field .shot-preview'))"), 'the form survives a redraw');
     for (const width of [320, 375]) {
       await alice.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });

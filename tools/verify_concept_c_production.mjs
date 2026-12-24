@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ARTIFACT_DIR = process.env.ARTIFACT_DIR || join(REPO_ROOT, 'artifacts');
@@ -132,10 +134,10 @@ class CDPPage {
   }
 }
 
-async function launchChrome(port, userDataDir, windowSize = '1280,800') {
+async function launchChrome(userDataDir, windowSize = '1280,800') {
   const chromePath = resolveChromePath();
   const proc = spawn(chromePath, [
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -152,6 +154,8 @@ async function launchChrome(port, userDataDir, windowSize = '1280,800') {
   for (let i = 0; i < 300; i++) {
     if (proc.exitCode !== null) throw new Error(`Chrome exited before debugger startup: ${proc.exitCode}`);
     try {
+      // Chrome picks a free port itself and writes it to its profile folder.
+      const port = Number((await fs.promises.readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
       const res = await fetch(`http://127.0.0.1:${port}/json/version`);
       if (res.ok) {
         const listRes = await fetch(`http://127.0.0.1:${port}/json/list`);
@@ -161,20 +165,30 @@ async function launchChrome(port, userDataDir, windowSize = '1280,800') {
         await page.ready;
         await page.send('Page.enable');
         await page.send('Runtime.enable');
+        await installSettled(page);
         return { proc, page };
       }
     } catch {}
     await new Promise(r => setTimeout(r, 100));
   }
   proc.kill();
-  throw new Error(`Could not connect to Chrome on port ${port}`);
+  throw new Error(`Could not connect to Chrome after 30s`);
+}
+
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+async function freePort(wanted) {
+  const probe = createServer();
+  await new Promise((resolve, reject) => probe.once('error', reject).listen(wanted, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  return port;
 }
 
 async function main() {
   console.log('=== SettleTable Concept C Comprehensive Verification & Evidence Capture ===');
   const testDir = await mkdtemp(join(tmpdir(), 'settletable-concept-c-'));
   const dbPath = join(testDir, 'concept_c.sqlite');
-  const serverPort = 8096;
+  const serverPort = await freePort(0);
   const serverOrigin = `http://127.0.0.1:${serverPort}`;
 
   // Start local server
@@ -183,13 +197,20 @@ async function main() {
     env: { ...process.env, SETTLETABLE_MOCK_OCR: '1', SETTLETABLE_MOCK_NOTION: '1' },
     stdio: 'inherit'
   });
-  await new Promise(r => setTimeout(r, 1200));
 
   let orgDesktop, orgMobile, dinerBob;
   try {
+    let ready = false;
+    for (let i = 0; i < 150 && !ready; i++) {
+      if (serverProc.exitCode !== null) throw new Error(`The test server exited with code ${serverProc.exitCode}`);
+      ready = await fetch(`${serverOrigin}/`, { signal: AbortSignal.timeout(4000) }).then(res => res.ok, () => false);
+      if (!ready) await new Promise(r => setTimeout(r, 100));
+    }
+    if (!ready) throw new Error('The test server did not start');
+
     // Launch Desktop Organizer (1280x800)
     console.log('[1/10] Launching Desktop Organizer Chrome (1280x800)...');
-    orgDesktop = await launchChrome(9444, join(testDir, 'chrome-desktop'), '1280,800');
+    orgDesktop = await launchChrome(join(testDir, 'chrome-desktop'), '1280,800');
     const pageDesktop = orgDesktop.page;
 
     // Create a meal with Alice (Organizer), Bob, Charlie, and Diana
@@ -516,7 +537,7 @@ async function main() {
     await pageDesktop.waitFor("state.issuedTokens['D1'] !== undefined");
     const bobToken = await pageDesktop.evaluate("state.issuedTokens['D1']");
 
-    dinerBob = await launchChrome(9445, join(testDir, 'chrome-bob'), '1280,800');
+    dinerBob = await launchChrome(join(testDir, 'chrome-bob'), '1280,800');
     const pageBob = dinerBob.page;
     pageBob.fixtureIds = fixtureIds;
     await pageBob.navigate(bobToken);
@@ -675,7 +696,7 @@ async function main() {
     // Scenario 8 & 9: Finalize meal and reconcile calculations
     console.log('[11/10] Verifying Scenario 8 & 9: Finalize & cent-level reconciliation...');
     // In pageDesktop, verify finalize button is enabled
-    await pageDesktop.evaluate("fetchSnapshot(true)");
+    await pageDesktop.evaluate("__settled()");
     await pageDesktop.waitFor("!document.getElementById('finalize-btn').disabled");
     await pageDesktop.evaluate("document.getElementById('finalize-btn').click()");
     await pageDesktop.waitFor("document.body.innerText.includes('Final Apportionment Summary')");

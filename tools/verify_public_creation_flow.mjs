@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -213,6 +214,7 @@ httpd.serve_forever()
     cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
     await cdp.connect();
     await cdp.send('Page.enable');
+    await installSettled(cdp);
     await cdp.send('DOM.enable');
     await cdp.send('Network.enable');
 
@@ -303,7 +305,7 @@ httpd.serve_forever()
             adjustments: []
           }
         });
-        await fetchSnapshot(true);
+        await __settled();
 
         // Step B: ReviewReceipt
         await apiCall(\`/api/meals/\${state.mealId}/apply\`, 'POST', {
@@ -313,7 +315,7 @@ httpd.serve_forever()
           expected_financial_revision: state.snapshot.financial_revision,
           receipt_digest: state.snapshot.receipt_digest
         });
-        await fetchSnapshot(true);
+        await __settled();
 
         // Step C: Allocate item-1 to Alice, Bob, Charlie (1/3 each)
         const item1 = (state.snapshot.items || []).find(i => i.item_id === 'item-1');
@@ -330,7 +332,7 @@ httpd.serve_forever()
             { participant_id: 'D2', quantity: [1, 3] }
           ]
         });
-        await fetchSnapshot(true);
+        await __settled();
       })()
     `);
     await sleep(600);
