@@ -455,6 +455,7 @@ async function main() {
     await bob.wait("document.querySelector('.pay-to-account')?.innerText === '555 <i>0000</i>' && document.querySelector('.pay-qr-btn')");
 
     console.log('[8/11] Settling ends access...');
+    await alice.wait("document.getElementById('pay-edit-btn')");
     await alice.click('#pay-edit-btn');
     await alice.ev("__setValue('pay-account-input', '5550000'); true");
     await alice.click('#pay-save-btn');
@@ -509,6 +510,7 @@ async function main() {
       const i = document.getElementById('pay-qr-input'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     await bob.wait("document.querySelector('.pay-qr-preview')?.naturalWidth === 200");
     await bob.click('#pay-save-btn');
+    await bob.wait("document.getElementById('pay-edit-btn')");
     await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-to')");
     assert(await alice.ev("document.querySelectorAll('.pay-to').length") === 1, 'shown once to the organizer');
     assert(await alice.text('.pay-to-account') === '777', 'the organizer sees the diner\'s number');

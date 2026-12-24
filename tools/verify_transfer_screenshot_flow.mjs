@@ -555,6 +555,7 @@ async function main() {
     await dee.click(`.shot-view-btn[data-report="${caraAgain}"]`);
     await dee.wait("document.querySelector('#shot-dialog[open]')");
     // Two more pictures Cara means for Dee: a replacement ready to attach, and one still being prepared.
+    await cara.wait(`document.querySelector('.shot-replace-btn[data-report="${caraAgain}"]')`);
     await cara.click(`.shot-replace-btn[data-report="${caraAgain}"]`);
     await cara.ev("(async () => __pick(await __bankShot(600, 1200, 'image/png'), 'c2.png'))()");
     await cara.wait("state.shotEdit?.image && !state.shotEdit.busy", 30000);
