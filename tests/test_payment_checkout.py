@@ -513,7 +513,12 @@ class RequestTests(unittest.TestCase):
             try:
                 connection = listener.accept()[0]
                 with connection:
-                    connection.recv(65536)
+                    request = b''
+                    while not request.endswith(b'"MYR"}'):  # closing with unread data would reset the connection
+                        part = connection.recv(65536)
+                        if not part:
+                            return
+                        request += part
                     answer(connection)
             except OSError:
                 pass  # the client gave up, as it should
