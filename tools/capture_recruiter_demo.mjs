@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUTPUT_DIR = join(REPO_ROOT, 'docs', 'assets', 'demo');
@@ -151,6 +152,7 @@ async function startChrome(chromeBin, port, dataDir) {
   const page = new CDPPage(target.webSocketDebuggerUrl);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
 }
 
@@ -310,7 +312,7 @@ async function runDemoCapture() {
         expected_item_revision: item1Rev,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
       rev = state.snapshot.financial_revision;
 
       // Assign 1 portion of item-1 to Sam
@@ -323,7 +325,7 @@ async function runDemoCapture() {
         expected_item_revision: state.snapshot.items.find(i => i.item_id === 'item-1').item_revision,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
       rev = state.snapshot.financial_revision;
 
       // Alex claims 1 portion of item-2 (Teh)
@@ -335,7 +337,7 @@ async function runDemoCapture() {
         expected_item_revision: state.snapshot.items.find(i => i.item_id === 'item-2').item_revision,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
       rev = state.snapshot.financial_revision;
 
       // Assign 1 portion of item-2 to Sam
@@ -348,7 +350,7 @@ async function runDemoCapture() {
         expected_item_revision: state.snapshot.items.find(i => i.item_id === 'item-2').item_revision,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
       rev = state.snapshot.financial_revision;
 
       // Assign 1 portion of item-2 to Taylor
@@ -361,7 +363,7 @@ async function runDemoCapture() {
         expected_item_revision: state.snapshot.items.find(i => i.item_id === 'item-2').item_revision,
         expected_financial_revision: rev,
       });
-      await fetchSnapshot(true);
+      await __settled();
     }, mealId);
 
     await new Promise(r => setTimeout(r, 600));
@@ -392,7 +394,7 @@ async function runDemoCapture() {
     // --- STEP 5: Finalize Meal & Multi-Payer Reconciliation ---
     console.log('[7/8] Finalizing meal and recording cashier contribution...');
     await orgPage.evaluate(async (mid) => {
-      await fetchSnapshot(true);
+      await __settled();
       await apiCall(`/api/meals/${mid}/apply`, 'POST', {
         kind: 'Finalize',
         command_id: `fin-${Date.now()}`,

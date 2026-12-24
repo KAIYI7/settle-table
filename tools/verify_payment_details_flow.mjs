@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -177,6 +178,7 @@ async function startChrome(chromeBin, port, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     return { proc, page };
   } catch (error) {
     proc.kill();
@@ -370,7 +372,7 @@ async function main() {
     await alice.wait("document.getElementById('pay-form-error').textContent.includes(\"can't be used\")");
     await alice.ev("__setValue('pay-account-input', '\\u202a012\\u2011345\\u00a06789\\u202c'); __setValue('pay-label-input', 'Maybank, <b>Alice</b> & \"co\"'); true");
     await alice.ev("document.getElementById('pay-label-input').focus(); true");
-    await alice.ev('fetchSnapshot(true)');
+    await alice.ev('__settled().then(updateMealUI)');
     assert(await alice.ev("document.getElementById('pay-account-input').value.includes('6789')"), 'typed text must survive a redraw');
     assert(await alice.ev("document.activeElement.id") === 'pay-label-input', 'focus must survive a redraw');
 
@@ -422,7 +424,7 @@ async function main() {
       layout = JSON.parse(await bob.ev(LAYOUT));
       assert(layout.overflow <= 0 && layout.small.length === 0, `payer layout at ${width}px: ${JSON.stringify(layout)}`);
     }
-    await bob.ev('fetchSnapshot(true)');
+    await bob.ev('__settled().then(updateMealUI)');
     assert(await bob.ev("Boolean(document.querySelector('#pay-qr-dialog[open]'))"), 'a redraw must not close the viewer');
     await bob.page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await bob.wait("!document.getElementById('pay-qr-dialog')");
@@ -453,6 +455,7 @@ async function main() {
     await bob.wait("document.querySelector('.pay-to-account')?.innerText === '555 <i>0000</i>' && document.querySelector('.pay-qr-btn')");
 
     console.log('[8/11] Settling ends access...');
+    await alice.wait("document.getElementById('pay-edit-btn')");
     await alice.click('#pay-edit-btn');
     await alice.ev("__setValue('pay-account-input', '5550000'); true");
     await alice.click('#pay-save-btn');
@@ -507,6 +510,7 @@ async function main() {
       const i = document.getElementById('pay-qr-input'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     await bob.wait("document.querySelector('.pay-qr-preview')?.naturalWidth === 200");
     await bob.click('#pay-save-btn');
+    await bob.wait("document.getElementById('pay-edit-btn')");
     await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-to')");
     assert(await alice.ev("document.querySelectorAll('.pay-to').length") === 1, 'shown once to the organizer');
     assert(await alice.text('.pay-to-account') === '777', 'the organizer sees the diner\'s number');

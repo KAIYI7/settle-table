@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -194,6 +195,7 @@ async function startChrome(chromeBin, port, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     return { proc, page };
   } catch (error) {
     proc.kill();
@@ -311,7 +313,7 @@ async function main() {
           included_tax_sen: 0,
         }
       });
-      await fetchSnapshot(true);
+      await __settled();
     }, mealId);
 
     // Confirm and review receipt
@@ -613,7 +615,7 @@ async function main() {
     // Verify non-navigation stability: manual refresh does not unexpectedly jump the viewport
     const yBefore = await page.evaluate(() => window.scrollY);
     await page.evaluate(async () => {
-      await fetchSnapshot(true);
+      await __settled().then(updateMealUI);
     });
     await new Promise(r => setTimeout(r, 300));
     const yAfter = await page.evaluate(() => window.scrollY);

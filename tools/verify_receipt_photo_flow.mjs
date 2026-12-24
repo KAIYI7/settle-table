@@ -60,7 +60,7 @@ function makeMinimalPngBuffer(width = 100, height = 100) {
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8092,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
   };
@@ -270,10 +270,10 @@ async function assertImageLoaded(page, selector, description) {
   return imgState;
 }
 
-async function startChrome(chromeBin, port, dataDir) {
+async function startChrome(chromeBin, dataDir) {
   const proc = spawn(chromeBin, [
     '--headless=new',
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
     `--user-data-dir=${dataDir}`,
     '--no-first-run',
@@ -298,15 +298,11 @@ async function startChrome(chromeBin, port, dataDir) {
     for (let i = 0; i < 300; i++) {
       if (spawnError) throw spawnError;
       if (proc.exitCode !== null) {
-        throw new Error(`Chrome exited prematurely with code ${proc.exitCode} on port ${port}: ${stderr}`);
+        throw new Error(`Chrome exited prematurely with code ${proc.exitCode}: ${stderr}`);
       }
       try {
-        let activePort = port;
-        try {
-          const devToolsFile = await fs.promises.readFile(join(dataDir, 'DevToolsActivePort'), 'utf8');
-          const parsed = Number(devToolsFile.split('\n')[0]);
-          if (parsed) activePort = parsed;
-        } catch {}
+        // Chrome picks a free port itself and writes it to its profile folder.
+        const activePort = Number((await fs.promises.readFile(join(dataDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
         const endpoint = `http://127.0.0.1:${activePort}/json/list`;
         const res = await fetch(endpoint);
         const list = await res.json();
@@ -323,7 +319,7 @@ async function startChrome(chromeBin, port, dataDir) {
 
     if (!target || !target.webSocketDebuggerUrl) {
       proc.kill();
-      throw new Error(`Could not connect to Chrome on port ${port} after 30s. Stderr: ${stderr}`);
+      throw new Error(`Could not connect to Chrome after 30s. Stderr: ${stderr}`);
     }
 
     const page = new CDPPage(target.webSocketDebuggerUrl);
@@ -337,11 +333,14 @@ async function startChrome(chromeBin, port, dataDir) {
 }
 
 const options = parseArgs();
-const serverPort = options.port;
-await new Promise((resolve, reject) => {
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+const serverPort = await new Promise((resolve, reject) => {
   const probe = createServer();
   probe.once('error', reject);
-  probe.listen(serverPort, '127.0.0.1', () => probe.close(resolve));
+  probe.listen(options.port, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
 });
 
 const dir = await mkdtemp(join(tmpdir(), 'settletable-receipt-test-'));
@@ -379,7 +378,7 @@ try {
   const chromeBin = resolveChromePath(options.chrome);
   const chromeDir = join(dir, 'chrome-profile');
   await fs.promises.mkdir(chromeDir, { recursive: true });
-  chrome = await startChrome(chromeBin, serverPort + 10, chromeDir);
+  chrome = await startChrome(chromeBin, chromeDir);
   const page = chrome.page;
 
   console.log('[1/8] Verifying Create Meal ID pattern regex compliance and validation...');

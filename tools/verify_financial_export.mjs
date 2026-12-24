@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -234,6 +235,7 @@ async function startChrome(chromeBin, port, dataDir) {
   const page = new CDPPage(target.webSocketDebuggerUrl);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
   } catch (error) {
     proc.kill();
@@ -443,7 +445,7 @@ try {
   await wait("document.getElementById('create-meal-form')");
   await ev(`document.getElementById('create-meal-id').value='financial-legacy';document.getElementById('create-org-name').value='Alice';document.getElementById('create-meal-form').requestSubmit()`);
   await wait("state.mealId==='financial-legacy' && document.getElementById('add-item-form')");
-  await ev(`(async()=>{const s=state.snapshot;await apiCall('/api/meals/financial-legacy/apply','POST',{kind:'ReplaceReceipt',command_id:'legacy-seed',expected_revision:s.revision,expected_financial_revision:s.financial_revision,receipt:{items:[{id:'a',label:'Rice',quantity:1,line_sen:1000},{id:'b',label:'Tea',quantity:1,line_sen:500}],subtotal_sen:1500,total_sen:1600,adjustments:[{id:'svc',label:'Service',kind:'service',amount_sen:100,eligible_item_ids:['a'],rationale:'Historical selected scope'}],included_tax_sen:0}});await fetchSnapshot(true)})()`);
+  await ev(`(async()=>{const s=state.snapshot;await apiCall('/api/meals/financial-legacy/apply','POST',{kind:'ReplaceReceipt',command_id:'legacy-seed',expected_revision:s.revision,expected_financial_revision:s.financial_revision,receipt:{items:[{id:'a',label:'Rice',quantity:1,line_sen:1000},{id:'b',label:'Tea',quantity:1,line_sen:500}],subtotal_sen:1500,total_sen:1600,adjustments:[{id:'svc',label:'Service',kind:'service',amount_sen:100,eligible_item_ids:['a'],rationale:'Historical selected scope'}],included_tax_sen:0}});await __settled()})()`);
   assert(await ev("state.snapshot.receipt.adjustments[0].scope_mode == null && state.snapshot.receipt.adjustments[0].eligible_item_ids.join(',')==='a'"), 'Legacy draft scope changed on load');
   await ev("document.getElementById('review-confirm-check').click();document.getElementById('review-submit-btn').click()");
   await wait('state.snapshot.review');

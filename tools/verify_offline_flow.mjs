@@ -15,6 +15,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { createServer } from 'node:net';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -184,6 +185,7 @@ async function startChrome(chromeBin, port, dataDir) {
     const page = new CDPPage(target.webSocketDebuggerUrl);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await installSettled(page);
     return { proc, page };
   } catch (error) {
     proc.kill();
@@ -691,7 +693,7 @@ async function main() {
     await bob.load(meal, inMeal);
     // An answer that lands while leaving must not bring it back.
     await bob.ev(`{ const real = window.fetch; window.fetch = async (u, o) => {
-      if (u === '/api/session/clear') { window.fetch = real; await fetchSnapshot(true); window.__savedWhileLeaving = localStorage.getItem('${KEY}') !== null; }
+      if (u === '/api/session/clear') { window.fetch = real; await __settled(); window.__savedWhileLeaving = localStorage.getItem('${KEY}') !== null; }
       return real(u, o); }; true }`);
     await bob.click('#header-leave-btn');
     await bob.wait(home);

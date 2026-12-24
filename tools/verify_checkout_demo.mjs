@@ -12,6 +12,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -231,6 +232,7 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   owned.page = page;
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
 }
 
@@ -307,17 +309,17 @@ try {
     await apply({kind:'ReplaceReceipt',command_id:'rcpt',expected_revision:s.revision,expected_financial_revision:s.financial_revision,
       receipt:{items:[{id:'item-a',label:'Organizer dish',quantity:[1,1],line_sen:1000},{id:'item-b',label:'Diner dish',quantity:[1,1],line_sen:863},
       {id:'item-c',label:'Other dish',quantity:[1,1],line_sen:500}],adjustments:[],subtotal_sen:2363,total_sen:2363,included_tax_sen:0}});
-    await fetchSnapshot(true);
+    await __settled();
     const ids=state.snapshot.participants; const org=ids.find(p=>p.organizer).id;
     const diner=ids.find(p=>p.name==='Demo Diner').id; const other=ids.find(p=>p.name==='Other Diner').id;
     for (const [item, who] of [['item-a',org],['item-b',diner],['item-c',other]]) {
       s=state.snapshot;
       await apply({kind:'AssignParticipantQuantity',command_id:'assign-'+item,participant_id:who,item_id:item,quantity:1,
         expected_item_revision:s.items.find(i=>i.item_id===item).item_revision,expected_financial_revision:s.financial_revision});
-      await fetchSnapshot(true);
+      await __settled();
     }
     s=state.snapshot; await apply({kind:'ReviewReceipt',command_id:'review',expected_revision:s.revision,expected_financial_revision:s.financial_revision,receipt_digest:s.receipt_digest});
-    await fetchSnapshot(true);
+    await __settled();
     s=state.snapshot; await apply({kind:'Finalize',command_id:'final',expected_revision:s.revision,expected_financial_revision:s.financial_revision});
     await fetchSnapshot(true);
     window.demoIds={org,diner,other};
@@ -389,7 +391,7 @@ try {
   console.log('   ✓ One PUT, schedule-driven GETs, polling stopped at the terminal state');
 
   console.log('[4/7] Financial state is unchanged and the debt is not repeatable...');
-  const financialAfter = await ev(a, "fetchSnapshot(true).then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))");
+  const financialAfter = await ev(a, "__settled().then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))");
   assert(financialAfter === financialBefore, 'Settlement, funding or transfers changed');
   assert(await ev(a, `![...document.querySelectorAll('[data-checkout-demo-action="request"]')].some(b=>b.dataset.senderId==='${ids.diner}')`),
     'Confirmed suggestion must not be requestable again');
@@ -420,7 +422,7 @@ try {
     void requestCheckoutDemo(null, false);
   })()`);
   assert(await ev(a, `state.checkoutDemoBusy && state.checkoutDemoSeq===${seqBeforeHeld}+1`), 'The held status read did not start');
-  await ev(a, `(async()=>{const s=state.snapshot; await apiCall('/api/meals/demo-meal/apply','POST',{kind:'RecordTransfer',command_id:'partial',expected_revision:s.revision,sender_id:'${ids.other}',receiver_id:'${ids.org}',amount_sen:100}); await fetchSnapshot(true);})()`);
+  await ev(a, `(async()=>{const s=state.snapshot; await apiCall('/api/meals/demo-meal/apply','POST',{kind:'RecordTransfer',command_id:'partial',expected_revision:s.revision,sender_id:'${ids.other}',receiver_id:'${ids.org}',amount_sen:100}); await __settled();})()`);
   assert(await ev(a, 'state.checkoutDemoBusy && Boolean(state.checkoutDemoRereadPending)'), 'A suggestion change during a read must queue a re-read');
   await ev(a, 'window.__demoHold.release(); window.__demoHold = null; window.__restoreFetch()');
   await wait(a, "document.getElementById('checkout-demo-stale')", 5000);

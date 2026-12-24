@@ -1,8 +1,9 @@
 """Local development and demonstration runner for SettleTable."""
 import argparse
 from pathlib import Path
+from socketserver import ThreadingMixIn
 import sys
-from wsgiref.simple_server import make_server
+from wsgiref import simple_server
 
 # Ensure package root is in sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -10,6 +11,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from settletable.transport import SettleTableApp
+
+
+class ThreadedServer(ThreadingMixIn, simple_server.WSGIServer):
+    """One thread per connection, so one that sends nothing (browsers open spare ones) blocks no other."""
+    daemon_threads = True
+
+
+def make_server(host, port, app):
+    return simple_server.make_server(host, port, app, server_class=ThreadedServer)
 
 
 def main():
@@ -77,6 +87,17 @@ def main():
         public_creation_gate=pub_gate,
     )
 
+    # Create the database before serving: requests that do so at the same moment can fail as locked.
+    app.get_authority()
+    app._close_thread_authority()
+
+    def application(environ, start_response):
+        try:
+            return app(environ, start_response)
+        finally:
+            # The app keeps one SQLite connection per thread, and this thread ends with its request.
+            app._close_thread_authority()
+
     print("=" * 60)
     print(" SettleTable - Local Browser MVP Demo Server")
     print("=" * 60)
@@ -87,7 +108,7 @@ def main():
     print(" Press Ctrl+C to stop.\n")
 
     try:
-        with make_server(args.host, args.port, app) as httpd:
+        with make_server(args.host, args.port, application) as httpd:
             try:
                 httpd.serve_forever()
             except KeyboardInterrupt:

@@ -15,6 +15,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -234,6 +235,7 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   owned.page = page;
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
 }
 
@@ -278,7 +280,7 @@ const card = name => `[...document.querySelectorAll('.checkout-demo-diner-card')
 const cardStatus = name => `${card(name)}?.querySelector('.checkout-demo-status')?.textContent.trim()`;
 const cardIs = (name, text) => `${cardStatus(name)} === ${JSON.stringify(text)}`;
 const cardButton = name => `${card(name)}?.querySelector('[data-checkout-demo-action="request"]')`;
-const financial = "fetchSnapshot(true).then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
+const financial = "__settled().then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
 try {
   const options = parseArgs();
   const port = await freePort(options.port);
@@ -336,18 +338,18 @@ try {
     let s=state.snapshot;
     await apply({kind:'ReplaceReceipt',command_id:'rcpt',expected_revision:s.revision,expected_financial_revision:s.financial_revision,
       receipt:{items,adjustments:[],subtotal_sen:total,total_sen:total,included_tax_sen:0}});
-    await fetchSnapshot(true);
+    await __settled();
     for (const p of people) {
       const item=p.organizer?'item-org':'item-'+p.id;
       s=state.snapshot;
       await apply({kind:'AssignParticipantQuantity',command_id:'assign-'+p.id,participant_id:p.id,item_id:item,quantity:[1,1],
         expected_item_revision:s.items.find(i=>i.item_id===item).item_revision,expected_financial_revision:s.financial_revision});
-      await fetchSnapshot(true);
+      await __settled();
     }
     s=state.snapshot; await apply({kind:'ReviewReceipt',command_id:'review',expected_revision:s.revision,expected_financial_revision:s.financial_revision,receipt_digest:s.receipt_digest});
-    await fetchSnapshot(true);
+    await __settled();
     s=state.snapshot; await apply({kind:'Finalize',command_id:'final',expected_revision:s.revision,expected_financial_revision:s.financial_revision});
-    await fetchSnapshot(true);
+    await __settled();
     s=state.snapshot; await apply({kind:'RecordContribution',command_id:'pay',expected_revision:s.revision,participant_id:org,amount_sen:total,payment_method:'card'});
     await fetchSnapshot(true);
   })()`);

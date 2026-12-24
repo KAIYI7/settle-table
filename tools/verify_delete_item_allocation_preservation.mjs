@@ -342,10 +342,10 @@ async function runTest() {
       if (btn) btn.click();
     }, item1.id);
 
-    // Wait for item 1 to be removed from receipt items
+    // Wait for item 1 to be removed, and for the page to finish: it confirms the other claims again after that
     await page.waitFor((targetId) => {
       const snap = window.settletable.state.snapshot;
-      return snap.receipt?.items?.length === 1 && snap.receipt.items[0].id === targetId;
+      return !window.settletable.state.mutationActive && snap.receipt?.items?.length === 1 && snap.receipt.items[0].id === targetId;
     }, 12000, 100, item2.id);
 
     console.log('✓ Chicken Rice deleted. Checking remaining item (Iced Tea)...');

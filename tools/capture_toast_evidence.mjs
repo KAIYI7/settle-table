@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const conversationArtifactDir = 'C:\\Users\\alpha\\.gemini\\antigravity\\brain\\8551baa0-7cf7-4f83-91eb-19824df0c298';
@@ -128,10 +129,10 @@ class CDPPage {
   }
 }
 
-async function startChrome(chromeBin, port, dataDir) {
+async function startChrome(chromeBin, dataDir) {
   const proc = spawn(chromeBin, [
     '--headless=new',
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
     `--user-data-dir=${dataDir}`,
     '--no-first-run',
@@ -147,14 +148,15 @@ async function startChrome(chromeBin, port, dataDir) {
   let stderr = '';
   proc.stderr?.on('data', d => { stderr += d.toString(); });
 
-  const endpoint = `http://127.0.0.1:${port}/json/list`;
+  // Chrome picks a free port itself and writes it to its profile folder.
   let target = null;
   for (let i = 0; i < 300; i++) {
     if (proc.exitCode !== null) {
-      throw new Error(`Chrome exited prematurely with code ${proc.exitCode} on port ${port}: ${stderr}`);
+      throw new Error(`Chrome exited prematurely with code ${proc.exitCode}: ${stderr}`);
     }
     try {
-      const res = await fetch(endpoint);
+      const port = Number((await fs.promises.readFile(join(dataDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
       const list = await res.json();
       target = list.find(t => t.type === 'page');
       if (target && target.webSocketDebuggerUrl) break;
@@ -164,16 +166,24 @@ async function startChrome(chromeBin, port, dataDir) {
 
   if (!target || !target.webSocketDebuggerUrl) {
     proc.kill();
-    throw new Error(`Could not connect to Chrome on port ${port} after 30s. Stderr: ${stderr}`);
+    throw new Error(`Could not connect to Chrome after 30s. Stderr: ${stderr}`);
   }
 
   const page = new CDPPage(target.webSocketDebuggerUrl);
   return { proc, page };
 }
 
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+async function freePort(wanted) {
+  const probe = createServer();
+  await new Promise((resolve, reject) => probe.once('error', reject).listen(wanted, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  return port;
+}
+
 async function main() {
-  const port = process.env.SETTLETABLE_PORT || '8096';
-  const chromePort = 9226;
+  const port = await freePort(Number(process.env.SETTLETABLE_PORT || 0));
   const serverOrigin = `http://127.0.0.1:${port}`;
   const pyBin = resolvePythonPath();
   const chromeBin = resolveChromePath();
@@ -186,7 +196,7 @@ async function main() {
   console.log(`[1/6] Launching test demo server on port ${port}...`);
   const serverProc = spawn(pyBin, [
     join(REPO_ROOT, 'tools', 'run_demo.py'),
-    '--port', port,
+    '--port', String(port),
     '--db', dbPath,
     '--mock-ocr',
     '--mock-notion',
@@ -208,8 +218,8 @@ async function main() {
 
   let chromeInstance = null;
   try {
-    console.log(`[2/6] Launching Chrome on port ${chromePort}...`);
-    chromeInstance = await startChrome(chromeBin, chromePort, chromeDataDir);
+    console.log(`[2/6] Launching Chrome...`);
+    chromeInstance = await startChrome(chromeBin, chromeDataDir);
     const page = chromeInstance.page;
 
     // Enable Page and Runtime

@@ -14,6 +14,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { installSettled } from './settled.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -233,6 +234,7 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   owned.page = page;
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   return { proc, page };
 }
 
@@ -270,7 +272,7 @@ const BANNED = [/paid/i, /settled/i, /payment verified/i, /payment confirmed/i, 
 const statusText = "document.getElementById('checkout-demo-status')?.textContent.trim()";
 const statusIs = text => `${statusText} === ${JSON.stringify(text)}`;
 const requestButtons = "document.querySelectorAll('[data-checkout-demo-action=\"request\"]').length";
-const financial = "fetchSnapshot(true).then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
+const financial = "__settled().then(()=>JSON.stringify({s:state.snapshot.settlement,f:state.snapshot.funding,t:state.snapshot.transfers,c:state.snapshot.contributions,p:state.snapshot.pending_transfers}))";
 try {
   const options = parseArgs();
   const port = await freePort(options.port);
@@ -321,16 +323,16 @@ try {
       let s=state.snapshot;
       await apply({kind:'ReplaceReceipt',command_id:'rcpt',expected_revision:s.revision,expected_financial_revision:s.financial_revision,
         receipt:{items:[{id:'item-s',label:'Shared test item',quantity:[1,1],line_sen:2}],adjustments:[],subtotal_sen:2,total_sen:2,included_tax_sen:0}});
-      await fetchSnapshot(true);
+      await __settled();
       const ids=state.snapshot.participants; const org=ids.find(p=>p.organizer).id; const diner=ids.find(p=>!p.organizer).id;
       for (const who of [org, diner]) {
         s=state.snapshot;
         await apply({kind:'AssignParticipantQuantity',command_id:'assign-'+who,participant_id:who,item_id:'item-s',quantity:[1,2],
           expected_item_revision:s.items.find(i=>i.item_id==='item-s').item_revision,expected_financial_revision:s.financial_revision});
-        await fetchSnapshot(true);
+        await __settled();
       }
       s=state.snapshot; await apply({kind:'ReviewReceipt',command_id:'review',expected_revision:s.revision,expected_financial_revision:s.financial_revision,receipt_digest:s.receipt_digest});
-      await fetchSnapshot(true);
+      await __settled();
       s=state.snapshot; await apply({kind:'Finalize',command_id:'final',expected_revision:s.revision,expected_financial_revision:s.financial_revision});
       await fetchSnapshot(true);
       window.demoIds={org,diner};
