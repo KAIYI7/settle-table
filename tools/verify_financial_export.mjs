@@ -16,7 +16,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8089,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
   };
@@ -242,14 +242,15 @@ async function startChrome(chromeBin, port, dataDir) {
 }
 
 const options = parseArgs();
-const serverPort = options.port;
-for (const port of [serverPort]) {
-  await new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(port, '127.0.0.1', () => probe.close(resolve));
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+const serverPort = await new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.once('error', reject);
+  probe.listen(options.port, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
   });
-}
+});
 const dir = await mkdtemp(join(tmpdir(), 'settletable-financial-'));
 const capture = join(dir, 'mock-payload.json');
 const owner = randomBytes(32).toString('hex');

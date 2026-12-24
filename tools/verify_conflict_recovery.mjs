@@ -19,7 +19,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 8089,
+    port: process.env.SETTLETABLE_PORT ? parseInt(process.env.SETTLETABLE_PORT, 10) : 0, // 0: any free port
     chrome: null,
     python: null,
     uiRegressionsOnly: args.includes('--ui-regressions-only'),
@@ -235,9 +235,10 @@ async function startChrome(chromeBin, dataDir, ownedProcesses) {
   return { proc, page };
 }
 
-async function freePort() {
+// 0 picks a free port; an occupied one is refused rather than accidentally shared.
+async function freePort(wanted) {
   const server = createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => server.once('error', reject).listen(wanted, '127.0.0.1', resolve));
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   return port;
@@ -247,14 +248,15 @@ const procs = [];
 let server, a, b, c;
 const ev=(p,s)=>p.evaluate(s); const wait=(p,s)=>p.waitFor(s,15000);
 try {
- const port = await freePort();
+ const options = parseArgs();
+ const port = await freePort(options.port);
  const origin = `http://127.0.0.1:${port}`;
  const nonce = randomBytes(32).toString('hex');
- server = spawn(resolvePythonPath(), [join(REPO_ROOT, 'tools/verify_conflict_recovery_runner.py'), '--port', String(port), '--db', join(dir, 'test.sqlite'), '--mock-notion', '--mock-ocr'], { cwd: REPO_ROOT, env: {...process.env, SETTLETABLE_TEST_NONCE: nonce} });
+ server = spawn(resolvePythonPath(options.python), [join(REPO_ROOT, 'tools/verify_conflict_recovery_runner.py'), '--port', String(port), '--db', join(dir, 'test.sqlite'), '--mock-notion', '--mock-ocr'], { cwd: REPO_ROOT, env: {...process.env, SETTLETABLE_TEST_NONCE: nonce} });
  let serverError = null; server.on('error', err => { serverError = err; });
  server.stdout?.resume(); server.stderr?.resume();
  const launch = async label => {
-   const browser = await startChrome(resolveChromePath(), join(dir, label), procs);
+   const browser = await startChrome(resolveChromePath(options.chrome), join(dir, label), procs);
    return browser.page;
  };
  let ready = false;
