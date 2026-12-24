@@ -468,37 +468,52 @@ async function main() {
     console.log('[3/8] Cara: the button stays locked until the page is gone, and comes back unpaid...');
     const cara = await join_('cara');
     await ready(cara, 'cara');
+    // Chrome answers no debugger command while the next page is on its way, so the page checks itself:
+    // still locked after a redraw, then restored from memory (status first, then the button).
+    await cara.ev(`window.__probe = (async () => {
+      const button = () => document.querySelector('${pay('cara')}');
+      const status = () => document.querySelector('${control('cara')} .simulation-status').innerText;
+      const until = async (done) => { for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
+      const saved = () => sessionStorage.getItem('settletable_checkout_return');
+      const seen = {};
+      await until(saved);
+      settletable.updateMealUI(); // as after a poll
+      Object.assign(seen, { locked: button().disabled, leaving: status(), keys: Object.keys(JSON.parse(saved())).join(),
+        kept: document.documentElement.outerHTML + JSON.stringify({ ...sessionStorage, ...localStorage })
+          + JSON.stringify(settletable.state, (k, v) => (v instanceof Map || v instanceof Set ? [...v] : v)) });
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      seen.reading = status();
+      await until(() => { seen.offeredEarly ||= status() === seen.reading && Boolean(button()); return status() !== seen.reading; });
+      Object.assign(seen, { after: status(), unlocked: button()?.disabled === false });
+      sessionStorage.setItem('e2e_seen', JSON.stringify(seen));
+      await __get('/api/meals/${MEAL}/participants/cara/payment-simulation'); // tells KaiPay's side that this is done
+    })(); true`);
+    const reads = async (count) => {
+      for (let i = 0; kaipay.calls.filter((c) => c === 'GET payments').length < count; i++) {
+        assert(i < 200, `KaiPay is asked for the status (${count})`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const readsBefore = kaipay.calls.filter((c) => c === 'GET payments').length;
     const slowPage = gate();
-    kaipay.gate.page = slowPage.promise;
-    await cara.click(pay('cara'));
-    await shows(cara, 'cara', 'Opening KaiPay…');
-    await cara.wait("sessionStorage.getItem('settletable_checkout_return')");
-    await cara.ev('settletable.updateMealUI(); true'); // a redraw while leaving, as after a poll
-    assert(await cara.ev(`document.querySelector('${pay('cara')}').disabled`), 'locked while leaving');
-    assert(await cara.ev(`Object.keys(JSON.parse(sessionStorage.getItem('settletable_checkout_return'))).join() === 'mealId,reference'`), 'only the meal and the reference are remembered');
-    const token = kaipay.tokens.at(-1);
-    assert(!(await cara.ev(`document.documentElement.outerHTML + JSON.stringify({ ...sessionStorage, ...localStorage })
-      + JSON.stringify(settletable.state, (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v))`)).includes(token), 'the link is nowhere in the page, storage or state');
-    // The browser restoring this page from memory: status first, then the button.
     const slowStatus = gate();
-    kaipay.gate.status = slowStatus.promise;
-    const reads = () => kaipay.calls.filter((c) => c === 'GET payments').length;
-    const readsBefore = reads();
-    await cara.ev("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); true");
-    await shows(cara, 'cara', 'Checking simulation…');
-    for (let i = 0; reads() === readsBefore; i++) {
-      assert(i < 200, 'the status is read again');
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert(!await cara.ev(`document.querySelector('${pay('cara')}')`), 'nothing is offered before the status is read');
+    kaipay.gate = { page: slowPage.promise, status: slowStatus.promise };
+    await cara.click(pay('cara'));
+    await reads(readsBefore + 1);
+    await new Promise((r) => setTimeout(r, 200));
     slowStatus.open();
-    kaipay.gate.status = null;
-    await ready(cara, 'cara');
+    await reads(readsBefore + 2);
+    kaipay.gate = { page: null, status: null };
     slowPage.open();
-    kaipay.gate.page = null;
     await atKaiPay(cara);
     await cara.click('#back');
     await inMeal(cara);
+    const seen = JSON.parse(await cara.ev("sessionStorage.getItem('e2e_seen')"));
+    assert(seen.locked && seen.leaving === 'Opening KaiPay…', 'locked while leaving');
+    assert(seen.keys === 'mealId,reference', 'only the meal and the reference are remembered');
+    assert(seen.kept.includes(MEAL) && !seen.kept.includes(kaipay.tokens.at(-1)), 'the link is nowhere in the page, storage or state');
+    assert(seen.reading === 'Checking simulation…' && !seen.offeredEarly, 'nothing is offered before the status is read');
+    assert(seen.after === NOT_YET && seen.unlocked, 'then the button is back');
     await shows(cara, 'cara', NOT_YET);
     await ready(cara, 'cara');
     await cara.click(pay('cara'));
