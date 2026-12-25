@@ -109,8 +109,8 @@ def _projection(authority, ctx, checks=None, last_check=None, retry_after=None):
     anyone, recorded since the watch began and not reversed. The rest of ``seen`` is still to be checked."""
     db, watches = authority._db, []
     for amount, row in sorted(ctx['rows'].items()):
-        # A start without an answer keeps its first time, but the bridge may have begun much later.
-        since = max(row['asked_at'], _epoch(row['started_at']) if row['started_at'] else 0)
+        # The bridge's own start, once known: a request can reach it long before or after its answer reaches us.
+        since = _epoch(row['started_at']) if row['started_at'] else row['asked_at']
         confirmed = db.execute('''SELECT COUNT(*) FROM peer_transfers WHERE meal_id=? AND receiver_id=? AND amount_sen=?
             AND status='confirmed' AND created_at>=?''', (ctx['meal_id'], ctx['actor'], amount, since)).fetchone()[0]
         # Another meal lately had the same amount: a payment may belong to that one.

@@ -434,6 +434,11 @@ async function main() {
     assert(transfers.length === 1 && transfers[0].sender_id === 'cara' && transfers[0].amount_sen === 2000, `one transfer: ${JSON.stringify(transfers)}`);
     assert(await flat(bob, '#diner-personal-settlement-card') === bobSaw, 'the diner page did not change');
 
+    const words = (w) => alice.ev(`paymentWatchLines({ amount_sen: 100, state: 'WATCHING', seen: 1, unclear: 0, confirmed: 0, to_check: 1, owing: ['dan'],
+      ends_at: '2026-01-01T00:00:00Z', ...${JSON.stringify(w)} }, () => 'Dan', []).join(' ')`);
+    assert((await words({})).includes('Only Dan owes'), 'a name when nobody else can have paid');
+    assert(!(await words({ elsewhere: true })).includes('Dan'), 'no name when another meal has the amount');
+
     console.log('[5/7] A report uses the usual confirmation; extra and changed notifications are explained...');
     await control('pay', 2000);
     await check();

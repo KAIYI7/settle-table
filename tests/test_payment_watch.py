@@ -37,6 +37,7 @@ class WatchFixture(multi.MultiFixture):
         self.bridge.close()
         self.bridge = StubBridge(self.bridge_token, watch_mode=True)
         self.addCleanup(self.bridge.close)
+        self.bridge.advance(5)  # one computer, one clock
         self.off = self.cfg
         self.cfg = CheckoutDemoConfig(multi.NAMESPACE, self.bridge.base_url, self.bridge_token, observed=True, payback=True)
         self.web = self.make_web()
@@ -137,7 +138,7 @@ class AccessTests(WatchFixture):
             snapshot = self.shown(who)
             self.assertIs(snapshot['payback_enabled'], True)
             self.assertEqual(snapshot['watched_amounts'], [
-                {'receiver_id': 'A', 'amount_sen': amount, 'ends_at': '2026-11-18T04:00:00Z'} for amount in (2000, 2350)])
+                {'receiver_id': 'A', 'amount_sen': amount, 'ends_at': '2026-11-18T04:00:05Z'} for amount in (2000, 2350)])
             self.assertFalse(snapshot['checkout_demo_enabled'])
         self.now += DAY
         self.assertEqual(self.shown()['watched_amounts'], [])
@@ -208,6 +209,20 @@ class StartTests(WatchFixture):
         self.start()
         self.bridge.pay(2000)
         self.assertEqual(self.numbers(), (1, 0, 1, 0))
+
+    def test_a_request_that_reaches_the_bridge_late_still_knows_what_was_confirmed(self):
+        self.bridge.fail = 'drop'
+        self.start()
+        self.bridge.fail = None
+        self.assertEqual(self.read()['by'][2000]['reason'], 'NOT_STARTED')
+        reference = self.authority._db.execute('SELECT reference FROM payment_watches WHERE amount_sen=2000').fetchone()[0]
+        self.bridge._put_watch(reference, 2000)  # the lost request arrives now
+        self.bridge.pay(2000)
+        self.later(60)
+        self.record(2000, 'C')
+        self.later(60)
+        self.start()
+        self.assertEqual(self.numbers(), (1, 1, 0, 0))
 
     def test_access_is_checked_again_after_the_bridge_answered(self):
         test, inner = self, PaymentWatchClient(self.cfg)
@@ -300,7 +315,7 @@ class CountTests(WatchFixture):
         self.later(DAY)
         self.record(2000)
         self.read()
-        self.now += 1
+        self.later(1)
         self.start()
         self.bridge.pay(2000)
         self.assertEqual(self.numbers(), (1, 0, 1, 0))

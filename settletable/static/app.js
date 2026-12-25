@@ -5398,10 +5398,10 @@ function resetPaymentWatch() {
   state.paymentWatchEpoch++;
 }
 
-function schedulePaymentWatch(delay = PAYMENT_WATCH_POLL_MS) {
+function schedulePaymentWatch(delay = PAYMENT_WATCH_POLL_MS, always = false) {
   clearTimeout(state.paymentWatchTimer);
   const open = (state.paymentWatch?.watches || []).some(w => ['ASKED', 'WATCHING'].includes(w.state));
-  state.paymentWatchTimer = (open || delay !== PAYMENT_WATCH_POLL_MS) && document.visibilityState !== 'hidden' ? setTimeout(() => loadPaymentWatch(), delay) : null;
+  state.paymentWatchTimer = (open || always) && document.visibilityState !== 'hidden' ? setTimeout(() => loadPaymentWatch(), delay) : null;
 }
 
 /** Before a redraw: money or time moved on, so the shown count may no longer offer a confirm button. */
@@ -5420,6 +5420,7 @@ async function loadPaymentWatch(start = false) {
   const epoch = state.paymentWatchEpoch;
   const shown = JSON.stringify(state.paymentWatch, (key, value) => (key === 'checked_at' ? undefined : value));
   let delay;
+  let failed = false;
   state.paymentWatchBusy = start ? 'start' : 'read';
   if (start) updateMealUI();
   try {
@@ -5433,6 +5434,7 @@ async function loadPaymentWatch(start = false) {
     if (state.paymentWatchEpoch !== epoch) return;
     if (err.status === 401 || err.status === 403) {
       resetPaymentWatch(); // no more reads, and no old counts, without access
+      state.paymentWatch = { available: true, startable: [], watches: [], last_check: 'DENIED' };
       updateMealUI();
       return;
     }
@@ -5444,7 +5446,8 @@ async function loadPaymentWatch(start = false) {
     }
     state.paymentWatch = { ...(state.paymentWatch || { available: true, startable: [], watches: [] }), last_check: 'UNAVAILABLE' };
     outdatePaymentWatch();
-    delay = 5000; // also without a known watch: the lost answer may have started one
+    failed = true; // read again also without a known watch: the lost answer may have started one
+    if (start) delay = 5000;
   } finally {
     if (state.paymentWatchEpoch === epoch) {
       state.paymentWatchBusy = false;
@@ -5453,7 +5456,7 @@ async function loadPaymentWatch(start = false) {
       const again = state.paymentWatchAgain;
       state.paymentWatchAgain = false;
       if (again) loadPaymentWatch();
-      else schedulePaymentWatch(delay);
+      else schedulePaymentWatch(delay, failed || delay !== undefined);
     }
   }
 }
@@ -5488,7 +5491,7 @@ function paymentWatchLines(w, nameOf, reporters) {
   }
   if (w.to_check && w.owing.length) {
     // A name only when nobody else can have been counted here.
-    lines.push(w.owing.length === 1 && !w.confirmed
+    lines.push(w.owing.length === 1 && !w.confirmed && !w.elsewhere
       ? `Only ${nameOf(w.owing[0])} owes this amount. Unverified: check the name in TNG.`
       : 'Unverified: check the names in TNG.');
   }
@@ -5527,6 +5530,7 @@ function renderPaymentWatch(snap) {
     const checked = result.watches.map(w => w.checked_at).filter(Boolean);
     const start = result.startable;
     body = `
+      ${result.last_check === 'DENIED' ? '<p class="payment-watch-note">You no longer have access to the counts. Reload the page.</p>' : ''}
       ${rows ? `<ul class="checkout-demo-options">${rows}</ul>` : ''}
       ${result.last_check === 'UNAVAILABLE' ? `<p class="checkout-demo-stale" role="status">The count can't be updated now.${checked.length ? ` Last checked ${watchTime(Math.min(...checked))}.` : ''}</p>` : ''}
       ${result.watches.some(w => w.seen) ? '<p class="payment-watch-note">A count is not proof: someone else may have paid the same amount, and TNG may repeat a notification.</p>' : ''}
