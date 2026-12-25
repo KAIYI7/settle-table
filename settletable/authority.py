@@ -1202,6 +1202,19 @@ class Authority:
                     offset_sen INTEGER NOT NULL CHECK(offset_sen BETWEEN 0 AND 9),
                     PRIMARY KEY(meal_id, attempt),
                     FOREIGN KEY(meal_id, attempt) REFERENCES checkout_demos(meal_id, attempt) ON DELETE CASCADE);
+                -- Additive, nonfinancial: how many payments of an amount the organizer's phone has seen
+                -- (payback mode, payment_watch.py). A count never confirms a payment.
+                CREATE TABLE IF NOT EXISTS payment_watches (
+                    meal_id TEXT NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
+                    amount_sen INTEGER NOT NULL CHECK(amount_sen >= 1),
+                    round INTEGER NOT NULL CHECK(round >= 1),
+                    receiver_id TEXT NOT NULL,
+                    reference TEXT NOT NULL UNIQUE,
+                    asked_at REAL NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('ASKED','REFUSED','WATCHING','ENDED','STOPPED')),
+                    reason TEXT, watch_id TEXT, started_at TEXT, ends_at TEXT,
+                    seen INTEGER, unclear INTEGER, checked_at REAL,
+                    PRIMARY KEY(meal_id, amount_sen, round));
                 CREATE TABLE IF NOT EXISTS payer_contributions (
                     meal_id TEXT NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
                     contribution_id TEXT NOT NULL,

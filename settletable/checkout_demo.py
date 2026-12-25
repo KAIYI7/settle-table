@@ -21,6 +21,9 @@ requires the observed flag) gives each diner who owes the organizer one single-u
 observed checkout, at the diner's share minus a sen offset of 0 to 9 that keeps every
 held amount in the meal distinct. Every branch it adds is guarded by ``config.multi``;
 when the variable is absent the behaviour is exactly the single observed mode's.
+
+Payback mode (``SETTLETABLE_CHECKOUT_DEMO_PAYBACK=true``, observed but not multi) replaces the
+checkouts by counts per amount: see ``payment_watch``. It shares only this configuration and client.
 """
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -70,6 +73,8 @@ MODE_MISMATCH = 'EVIDENCE_MODE_MISMATCH'
 # Multi-diner observed mode only.
 MULTI_FLAG = PREFIX + 'OBSERVED_MULTI'
 MAX_OFFSET_SEN = 9
+# Payback mode only: payments are counted per amount (payment_watch.py) and there are no checkouts.
+PAYBACK_FLAG = PREFIX + 'PAYBACK'
 # One attempt per diner bounds the rows; this is only a technical sanity bound, not a policy.
 MULTI_MAX_ATTEMPTS = 1_000_000
 # A manually confirmed checkout holds its amount until its own payment window ends on the
@@ -117,11 +122,14 @@ class CheckoutDemoConfig:
     ca_file: str | None = None
     observed: bool = False
     multi: bool = False
+    payback: bool = False
 
     def __post_init__(self):
         try:
             canonical_uuid(self.namespace)
             if type(self.observed) is not bool or type(self.multi) is not bool or (self.multi and not self.observed):
+                raise ValueError()
+            if type(self.payback) is not bool or (self.payback and (self.multi or not self.observed)):
                 raise ValueError()
             if type(self.credential) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', self.credential):
                 raise ValueError()
@@ -153,6 +161,10 @@ class CheckoutDemoConfig:
         # Multi-diner mode: exactly "true", and only together with the observed flag.
         multi = env.get(MULTI_FLAG)
         if multi is not None and (multi != 'true' or observed is None):
+            raise ValueError(CONFIG_ERROR)
+        # Payback mode: exactly "true", with the observed flag and without multi-diner mode.
+        payback = env.get(PAYBACK_FLAG)
+        if payback is not None and (payback != 'true' or observed is None or multi is not None):
             raise ValueError(CONFIG_ERROR)
         enabled = env.get(PREFIX + 'ENABLED', '0')
         if enabled == '0':
@@ -189,7 +201,7 @@ class CheckoutDemoConfig:
             if multi is not None:
                 return cls(namespace, base_url, credential, ca_file, observed=True, multi=True)
             if observed is not None:
-                return cls(namespace, base_url, credential, ca_file, observed=True)
+                return cls(namespace, base_url, credential, ca_file, observed=True, payback=payback is not None)
             return cls(namespace, base_url, credential, ca_file)
         except (KeyError, ValueError, TypeError, OSError, RecursionError):
             raise ValueError(CONFIG_ERROR) from None
@@ -275,6 +287,17 @@ def validate_checkout(data, observed=False):
 
 class CheckoutDemoClient:
     """Direct HTTP(S) to the pinned bridge; no environment proxies, redirects or cookies."""
+    path = CHECKOUT_PATH
+
+    def _success(self, payload):
+        return {'checkout': validate_checkout(payload, self.config.observed)}
+
+    def _refusals(self, method):
+        """The error codes of a 404 (GET) or 409 (PUT) that are answers, not failures."""
+        if method == 'GET':
+            return frozenset({'REFERENCE_NOT_FOUND'})
+        return frozenset({'SAME_AMOUNT_HELD', 'REFERENCE_CONFLICT'}) | (OBSERVED_REFUSALS if self.config.observed else frozenset())
+
     def __init__(self, config):
         self.config = config
         self.url = urlsplit(config.base_url)
@@ -320,7 +343,7 @@ class CheckoutDemoClient:
         raise TimeoutError()
 
     def request(self, method, reference, amount):
-        """At most one request. Returns {'checkout'}, {'error'} or {'transport'}."""
+        """At most one request. Returns the success body, {'error'} or {'transport'}."""
         if method not in ('GET', 'PUT'):
             raise ValueError('invalid_method')
         canonical_uuid(reference)
@@ -360,7 +383,7 @@ class CheckoutDemoClient:
                        'Accept': 'application/json', 'Connection': 'close'}
             if body is not None:
                 headers['Content-Type'] = 'application/json'
-            connection.request(method, CHECKOUT_PATH + reference, body=body, headers=headers)
+            connection.request(method, self.path + reference, body=body, headers=headers)
             sock.settimeout(max(0.001, deadline - time.monotonic()))
             response = connection.getresponse()
             raw = bytearray()
@@ -380,15 +403,11 @@ class CheckoutDemoClient:
             status = response.status
             json_body = response.getheader('Content-Type', '').split(';')[0].strip().lower() == 'application/json'
             if status in (200, 201) and json_body and (status == 200 or method == 'PUT'):
-                return {'checkout': validate_checkout(_strict_json(raw), self.config.observed)}
+                return self._success(_strict_json(raw))
             if json_body and status in (404, 409):
                 payload = _strict_json(raw)
                 code = payload.get('error') if type(payload) is dict and set(payload) == {'error'} else None
-                if status == 404 and method == 'GET' and code == 'REFERENCE_NOT_FOUND':
-                    return {'error': code}
-                if status == 409 and method == 'PUT' and code in ('SAME_AMOUNT_HELD', 'REFERENCE_CONFLICT'):
-                    return {'error': code}
-                if status == 409 and method == 'PUT' and self.config.observed and code in OBSERVED_REFUSALS:
+                if status == (404 if method == 'GET' else 409) and code in self._refusals(method):
                     return {'error': code}
             retry = response.getheader('Retry-After', '')
             retry = max(1, min(120, int(retry))) if re.fullmatch(r'[0-9]{1,3}', retry) else None
@@ -443,7 +462,12 @@ def _finalize_basis(authority, meal_id, state):
 
 
 def current_suggestions(authority, meal_id, state):
-    """Recompute suggestions exactly as the meal snapshot does (read only)."""
+    return tuple((s.sender_id, s.receiver_id, s.amount_sen)
+                 for s in current_settlement(authority, meal_id, state).suggested_transfers)
+
+
+def current_settlement(authority, meal_id, state):
+    """Recompute the settlement exactly as the meal snapshot does (read only)."""
     db = authority._db
     people = db.execute('SELECT id,name,organizer,active FROM participants WHERE meal_id=?', (meal_id,)).fetchall()
     names = {p[0]: p[1] for p in people}
@@ -467,9 +491,7 @@ def current_suggestions(authority, meal_id, state):
         for r in db.execute('''SELECT transfer_id,command_id,sender_id,receiver_id,amount_sen,note,created_at,
             created_by,status,reversed_at,reversed_by,reversal_command_id,reversal_reason
             FROM peer_transfers WHERE meal_id=? ORDER BY created_at ASC, transfer_id ASC''', (meal_id,)))
-    settlement = compute_settlement(base_net_balances=net_balances, transfers=transfers,
-                                    unfunded_sen=funding.unfunded_sen)
-    return tuple((s.sender_id, s.receiver_id, s.amount_sen) for s in settlement.suggested_transfers)
+    return compute_settlement(base_net_balances=net_balances, transfers=transfers, unfunded_sen=funding.unfunded_sen)
 
 
 def _display(row, observed=False):

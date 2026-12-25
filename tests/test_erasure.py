@@ -145,7 +145,8 @@ class FixtureTests(ErasureCase):
                                               "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
                      if not db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]]
         self.assertEqual(empty, ['account_login_throttle', 'checkout_demo_offsets', 'checkout_demos', 'invitations',
-                                 'participant_lifecycle', 'payment_simulation_events', 'payment_simulations'])
+                                 'participant_lifecycle', 'payment_simulation_events', 'payment_simulations',
+                                 'payment_watches'])
         raw = self.raw_bytes()
         for text in (b'zqorgname', b'zqbobnote', b'zqorgreason', b'zqcarolname', b'zqdish', b'zqpage', b'zqtitle'):
             self.assertIn(text, raw)
@@ -171,6 +172,8 @@ class DeleteMealTests(ErasureCase):
                        "receiver_id,amount_sen,reference,initiated_by,created_at,state) "
                        "VALUES (?,1,'O','c','D1','O',5,'zqref','O',1,'OBSERVED')", (GONE,))
             db.execute('INSERT INTO checkout_demo_offsets VALUES (?,1,3)', (GONE,))
+            db.execute("INSERT INTO payment_watches (meal_id,amount_sen,round,receiver_id,reference,asked_at,state) "
+                       "VALUES (?,5,1,'O','zqwatch',1,'ASKED')", (GONE,))
             db.execute("INSERT INTO participant_lifecycle VALUES (?,'D2',2)", (GONE,))
             db.execute("INSERT INTO invitations VALUES (x'01',?,'D2','O','zqissue',1,2,0,0,1)", (GONE,))
             db.execute("INSERT INTO payment_simulations (integration_id,meal_id,finalize_actor_id,finalize_command_id,"

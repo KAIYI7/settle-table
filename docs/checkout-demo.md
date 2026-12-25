@@ -1,5 +1,7 @@
 # Experimental checkout demo (synthetic)
 
+This page also covers [payback mode](#payback-mode), which counts real TNG payments between friends instead.
+
 After finalization, an organizer can ask an operator-run experimental checkout
 bridge to create one **synthetic, nonpayable** demo checkout for a current
 suggested transfer whose receiver is the organizer. SettleTable then only
@@ -34,6 +36,7 @@ Configuration is read once at startup and creates no account or credential.
 | `SETTLETABLE_CHECKOUT_DEMO_CA_FILE` | Optional, HTTPS only: a trust anchor for this client only |
 | `SETTLETABLE_CHECKOUT_DEMO_OBSERVED_EVIDENCE` | Optional. Exactly `true` selects [observed-evidence mode](#observed-evidence-mode); absent keeps the synthetic demo. Any other value, or setting it while the demo is disabled, fails startup. |
 | `SETTLETABLE_CHECKOUT_DEMO_OBSERVED_MULTI` | Optional, off by default. Exactly `true` selects [multi-diner observed mode](#multi-diner-observed-mode); it requires `_OBSERVED_EVIDENCE=true`. Any other value, or setting it without the observed flag, fails startup. Absent, observed mode is unchanged. |
+| `SETTLETABLE_CHECKOUT_DEMO_PAYBACK` | Optional, off by default. Exactly `true` selects [payback mode](#payback-mode); it requires `_OBSERVED_EVIDENCE=true` and refuses `_OBSERVED_MULTI`. Any other value or combination fails startup. |
 
 Exactly one of `_CREDENTIAL` and `_CREDENTIALS_FILE` must be set. HTTP is
 accepted only when every resolved address is loopback; the supported demo is a
@@ -395,6 +398,71 @@ as for observed mode. Returning to an earlier SettleTable version with multi-mod
 present is not supported; it needs a fresh database. In the synthetic and single observed
 modes the route still judges the POST body before authenticating, as before this mode.
 
+## Payback mode
+
+`SETTLETABLE_CHECKOUT_DEMO_PAYBACK=true` replaces the demo checkouts by **counts** next to the
+real settlement. Friends often owe the same share, and equal payments cannot be told apart by
+their amount. So everyone pays the full share, and the organizer sees how many payments of that
+amount their own phone has seen, for example "2 of 3 payments of RM 20.00 seen". Nobody pays or
+receives a sen less.
+
+It is for a demo on one computer: one bridge, one phone, and **one organizer, who owns that
+phone**. The setting belongs to the server, so on a server with several organizers, anyone who is
+owed money could count the phone owner's incoming payments. Keep it off on a shared or public site.
+
+**Rules.** A count never confirms anything, has no name, and writes no contribution, report or
+transfer. The organizer finds the payment in TNG, checks the name, and confirms with the ordinary
+commands. Diners never get a count.
+
+**Start.** The organizer presses "Start watching TNG" before people pay. The server picks the
+amounts: every different amount a suggested transfer owes the organizer now, up to RM 10,000. The bill
+must be final and fully funded, and the organizer must be the only person owed money. SettleTable
+stores each request before it is sent. If the answer is lost, pressing Start again repeats the
+identical request. A watch lasts 24 hours on the bridge. After that the organizer can start
+another round, which counts from zero. When a debt changes to a new amount, the Start button
+comes back for it; when it changes to a watched amount, it joins that count.
+
+**Bridge.** It must run in *watch mode* (`PUT`/`GET /api/integrations/watches/{reference}`); see the
+bridge's README. The client, limits and failure handling are those of the demo above. The
+reference is a UUIDv5 of the namespace, meal, finalization, receiver, amount and round.
+
+**Routes.** `GET` and `POST /api/meals/{meal_id}/payment-watch`, organizer only: `401
+invalid_session`, `403 forbidden`, `503 payment_watch_disabled` with the mode off, `409
+payment_watch_not_available` when there is nothing to start. `POST` takes no input. The demo's own
+route answers `503 checkout_demo_disabled` in this mode. The answer holds `available`, `startable`,
+`last_check` (`OK`, `UNAVAILABLE`, `BUSY` or null), `retry_after` and `watches`. A watch has these numbers:
+
+| Field | Meaning |
+| --- | --- |
+| `seen` | Notifications of this amount the bridge counted |
+| `unclear` | Notifications that changed after they were counted; no longer in `seen` |
+| `confirmed` | Transfers of exactly this amount to the organizer, from anyone, recorded since this round was asked for and not reversed |
+| `to_check` | `seen` minus `confirmed`, at least 0 |
+| `owing` | Who owes this amount now |
+
+**Snapshot.** With the mode on, `payback_enabled` and `watched_amounts` (receiver, amount, end) for
+everyone in the meal. The diner's page uses them for the privacy notice next to the amount.
+
+**One-tap confirm.** "Confirm Received from Bob" shows only while the watch runs, after a read that
+worked, with `to_check` above 0, no waiting report from Bob and no other meal that wanted the same
+amount. It asks for the name in TNG first. The usual form and "Confirm Received" on a report are
+always there.
+
+**What makes a count wrong.** Too high: somebody else paid the same amount, or TNG removed a
+notification and posted it again. Too low: a payment before the start; TNG changing one
+notification instead of posting a second; the phone or computer offline for hours (the phone app
+stops after ten attempts, until Retry is pressed there). Paying in cash and confirming it uses up one
+counted payment. Two meals with the same amount cannot both be watched: the second is
+refused until the first watch ends, and the first one shows a warning.
+
+**Not verified.** Two real TNG payments of the same amount have never been tried with it.
+
+**Storage.** One table, `payment_watches`, created at startup also with the mode off, and deleted with its
+meal. Earlier versions of this mode asked for up to 9 sen less and closed the rest. That is
+removed. The column `peer_transfers.written_off_sen` it added stays in databases that have it
+and is not used. A database in which that mode really closed a few sen would show them as owed
+again: use a fresh one.
+
 ## Tests
 
 ```bash
@@ -414,12 +482,21 @@ node tools/verify_checkout_demo_observed_multi.mjs
 ```
 
 ```bash
+python -m unittest discover -s tests -p "test_payment_watch.py" -v
+```
+
+```bash
+node tools/verify_payment_watch_flow.mjs
+```
+
+```bash
 node tools/test_checkout_demo_poll_schedule.mjs
 ```
 
 All but the last run against `tests/checkout_demo_stub.py`, an in-process stub
 that follows the bridge contract above (with `observed_amount` set, the
-observed-evidence contract; with `observed_count` set, the multi-checkout contract).
+observed-evidence contract; with `observed_count` set, the multi-checkout contract;
+with `watch_mode`, the watch contract).
 They use disposable random credentials, listen on random loopback ports and contact
 no real bridge, phone or wallet. `tests/test_checkout_demo_multi.py` covers the offset
 rule (both exclusion sets, duplicate shares, the no-fit state, the 1-sen floor, the
