@@ -3355,7 +3355,7 @@ function updateMealUI() {
       revision: details.dataset.financialRevision, warned: !!details.querySelector('.scope-draft-warning'),
       selected: dirty ? inputs.map(input => [input.value, input.checked]) : null };
   }).filter(draft => draft.open || draft.selected);
-  const transferDraft = readTransferDraft(snap);
+  const moneyDrafts = readMoneyDrafts();
   const activeElem = document.activeElement;
   const previousSheet = document.getElementById('hybrid-bottom-sheet');
   const sheetFocus = previousSheet?.contains(activeElem) ? focusDescriptor(activeElem) : null;
@@ -3373,7 +3373,7 @@ function updateMealUI() {
   }
 
   const restoreFocus = () => {
-    restoreTransferDraft(transferDraft);
+    restoreMoneyDrafts(moneyDrafts);
     for (const [id, value] of conflictDrafts) {
       const el = document.getElementById(id);
       if (el) el.value = value;
@@ -5960,32 +5960,55 @@ async function recordExactAmount(snap, senderId, button) {
   focusExactStatus(senderId);
 }
 
-// The organizer's half-filled record form, kept through a redraw. Diners cause many of them here.
-const TRANSFER_DRAFT_IDS = ['transfer-sender-select', 'transfer-receiver-select', 'transfer-amount-input', 'transfer-note-input'];
+// Half-filled payment forms, kept through a redraw: any change in the meal redraws the whole page.
+const MONEY_FORMS = {
+  transfer: ['transfer-sender-select', 'transfer-receiver-select', 'transfer-amount-input', 'transfer-note-input'],
+  restaurant: ['payer-participant-select', 'payer-method-select', 'payer-amount-input'],
+  counter: ['diner-payer-method-select', 'diner-payer-amount-input'],
+};
+const COUNTER_PANEL_ID = 'diner-contrib-panel';
 
-function readTransferDraft(snap) {
-  if (!paybackOn(snap)) return null;
-  const fields = TRANSFER_DRAFT_IDS.map(id => document.getElementById(id));
-  if (fields.some(el => !el)) return null;
-  const [sender, receiver, amount, note] = fields;
-  const touched = amount.value || note.value || sender.selectedIndex > 0 || receiver.selectedIndex > 0;
-  return touched ? fields.map(el => el.value) : null;
+function moneyFields(name) {
+  const fields = MONEY_FORMS[name].map(id => document.getElementById(id));
+  return fields.every(Boolean) ? fields : null;
 }
 
-function restoreTransferDraft(draft) {
-  const fields = draft && TRANSFER_DRAFT_IDS.map(id => document.getElementById(id));
-  if (!fields || fields.some(el => !el)) return;
-  // Money typed for one person is never moved to another.
-  if (fields.slice(0, 2).some((select, i) => ![...select.options].some(o => o.value === draft[i]))) return;
-  fields.forEach((el, i) => { el.value = draft[i]; });
-}
-
-function clearTransferDraft() {
-  for (const id of TRANSFER_DRAFT_IDS) {
-    const el = document.getElementById(id);
-    if (el?.tagName === 'SELECT') el.selectedIndex = 0;
-    else if (el) el.value = '';
+function readMoneyDrafts() {
+  const drafts = [];
+  for (const name of Object.keys(MONEY_FORMS)) {
+    const fields = moneyFields(name);
+    if (!fields) continue;
+    const panel = name === 'counter' ? document.getElementById(COUNTER_PANEL_ID) : null;
+    // The diner's form is folded: open is worth keeping, closed (also with Cancel) is given up.
+    const keep = panel ? panel.style.display !== 'none'
+      : fields.some(el => (el.tagName === 'SELECT' ? el.selectedIndex > 0 : el.value));
+    if (keep) drafts.push({ name, values: fields.map(el => el.value), key: panel?.dataset.draftKey });
   }
+  return drafts;
+}
+
+function restoreMoneyDrafts(drafts) {
+  for (const { name, values, key } of drafts) {
+    const fields = moneyFields(name);
+    if (!fields) continue;
+    // Money typed for one person is never moved to another.
+    if (fields.some((el, i) => el.tagName === 'SELECT' && ![...el.options].some(o => o.value === values[i]))) continue;
+    if (name === 'counter') {
+      const panel = document.getElementById(COUNTER_PANEL_ID);
+      if (panel.dataset.draftKey !== key) continue;
+      panel.style.display = 'block';
+    }
+    fields.forEach((el, i) => { el.value = values[i]; });
+  }
+}
+
+/** After a payment is saved, so that the next redraw starts with an empty form. */
+function clearMoneyDraft(name) {
+  for (const el of moneyFields(name) || []) {
+    if (el.tagName === 'SELECT') el.selectedIndex = 0;
+    else el.value = '';
+  }
+  if (name === 'counter') document.getElementById(COUNTER_PANEL_ID)?.style.setProperty('display', 'none');
 }
 
 function bindExactAmountEvents(snap) {
@@ -6472,6 +6495,12 @@ function pendingWarnings(snap, reports, keysOf, nameOf) {
   return [...new Set(reports.map(r => countedWarning(snap, keysOf(r), 'Confirm', nameOf(r))))].join('');
 }
 
+/** Another diner in this browser, or a report of this diner that was saved meanwhile (its answer can get lost): the
+    open form is not kept, or the same money could be reported twice. */
+function counterDraftKey(snap, participantId) {
+  return `${participantId}:${(snap.pending_contributions || []).filter(p => p.participant_id === participantId).length}`;
+}
+
 function renderRestaurantFundingCard(snap) {
   const funding = snap.funding;
   if (!funding) return '';
@@ -6783,7 +6812,7 @@ function renderRestaurantFundingCard(snap) {
           <button type="button" id="toggle-diner-contrib-panel-btn" class="btn btn-secondary" style="width: 100%; border: 1px dashed #60a5fa; color: #60a5fa; padding: 8px 12px; font-size: 0.9rem;">
             💳 I Paid the Restaurant Counter
           </button>
-          <div id="diner-contrib-panel" style="display: none; margin-top: 0.75rem; padding: 1rem; border-radius: 8px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.3);">
+          <div id="diner-contrib-panel" data-draft-key="${escapeHtml(counterDraftKey(snap, currentUserId))}" style="display: none; margin-top: 0.75rem; padding: 1rem; border-radius: 8px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.3);">
             <div style="font-weight: 600; font-size: 0.95rem; margin-bottom: 0.5rem; color: #93c5fd;">
               Report Restaurant Payment
             </div>
@@ -10350,6 +10379,7 @@ function bindEvents(snap) {
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
         if (res && res.ok) {
           showAlert(`Recorded ${formatSen(amountSen)} contribution ✓`, 'success');
+          clearMoneyDraft('restaurant');
           await fetchSnapshot(true);
         } else {
           showAlert(`Failed: ${res?.error || 'Could not record payment'}`, 'error');
@@ -10459,6 +10489,7 @@ function bindEvents(snap) {
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
         if (res && res.ok) {
           showAlert(`Payment report submitted for organizer confirmation ✓`, 'success');
+          clearMoneyDraft('counter');
           await fetchSnapshot(true);
         } else {
           showAlert(`Failed: ${res?.error || 'Could not report payment'}`, 'error');
@@ -10660,7 +10691,7 @@ function bindEvents(snap) {
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
         if (res && res.ok) {
           showAlert(`Recorded ${formatSen(amountSen)} reimbursement ✓`, 'success');
-          if (paybackOn(snap)) clearTransferDraft();
+          clearMoneyDraft('transfer');
           await fetchSnapshot(true);
         } else {
           showAlert(`Failed: ${res?.error || 'Could not record reimbursement'}`, 'error');
