@@ -448,8 +448,10 @@ diners press at the same time. Refusals are 409 `checkout_demo_stale`,
 after the bridge answered, before the amount is given.
 
 **Snapshot.** `payback_enabled` for everyone; `exact_amount`, the reader's own row; and
-`exact_amount_version` for the organizer, which changes on every start and retry so their
-page reads the status without a reload. They come from the database, never from the bridge.
+`exact_amount_version` for the organizer, which changes on every start, on every retry and
+when a checkout is found, so their page reads the status without a reload. They come from the
+database, never from the bridge. A transfer that closed the last sen has `written_off_sen`; no
+other transfer has the field.
 
 **What the diner sees.** The notice about the organizer's phone, "Get my exact amount", and
 then the amount with the time until which the phone can spot the payment (two minutes before
@@ -471,10 +473,42 @@ exact amount is confirmed, or the diner owes nothing more, the line and the butt
 and the bridge is not asked about that checkout again. Status reads redraw the page only if
 something changed, and the organizer's half-filled record form keeps its text.
 
+**The last 1 to 9 sen.** When the organizer confirms the exact amount, the missing sen close
+with it, and the diner owes nothing. The question before the button counts says so. It is one
+row: `amount_sen` stays the money that arrived (1999) and `written_off_sen` is the rest (1), so
+one reversal brings back the whole share. The balances count both numbers; the sums "sent" and
+"received" stay real money, with the written-off sen shown under them.
+
+`ConfirmTransfer` and `RecordTransfer` take an optional `write_off_sen` from 1 to 9. It is
+checked in the transaction that counts the payment. If one of these does not hold, the answer
+is 409 `write_off_not_available` and nothing changes:
+
+- payback mode is on;
+- the caller is the person paid and the meal's organizer;
+- the bridge created a checkout for this diner to this person in this meal, for exactly this
+  amount with exactly this reduction;
+- the diner's debt, and the current suggested transfer to the organizer, equal the share the
+  checkout was made for;
+- no transfer of this exact amount from this diner is confirmed.
+
+Someone who may not count the payment at all gets 403, as without the field, and a value that is
+not 1 to 9 gets 400.
+
+The page sends the field from all three places where an exact amount can be counted: a report,
+a clear match and the record form. The notification status is not a condition, so a diner who
+paid the exact amount late is settled too. Without the field, or for any other amount, nothing
+is ever written off.
+
+The column is added to every database when the app starts, also with this mode off; there it
+stays 0. An app version from before the column can still open such a database, but it shows the
+written-off sen as open again. Do not record those sen there: after the next update they would
+count twice. If it happened, reverse that extra payment.
+
 **Limits.**
 
-- After an exact amount is confirmed, 1 to 9 sen can stay open. The organizer can record them
-  with the existing form.
+- The last sen close only together with their exact amount. If the exact amount was confirmed
+  without them, for example because the debt had changed, 1 to 9 sen can stay open. The
+  organizer can record them with the existing form.
 - One phone belongs to one organizer, but the setting belongs to the server. Do not use it on
   a server where other people organize meals.
 - It runs on one computer. Diners cannot open it on their own phones.
@@ -485,14 +519,16 @@ something changed, and the organizer's half-filled record form keeps its text.
   contact or number has not been tried with the current rules. It is not known whether TNG
   posts a notification while its app is open on the organizer's phone, so check TNG between
   payments.
-- If a start's outcome is unknown and only the diner's later try finds the checkout, the
-  organizer's page can need "Refresh notification status" to notice.
 - Not run against a real bridge or with a real payment.
 
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -p "test_checkout_demo*.py" -v
+```
+
+```bash
+python -m unittest discover -s tests -p "test_payback_write_off.py" -v
 ```
 
 ```bash
