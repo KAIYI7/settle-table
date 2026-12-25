@@ -31,6 +31,33 @@ startup; restart applies an operator destination change. Requests use direct soc
 ignore proxy environment variables, do not follow redirects and do not forward
 cookies, participant credentials, names, receipt content or Notion credentials.
 
+## Where it is on the page
+
+The simulation is a demo inside the card "Restaurant Payers & Bill Funding", in its own box "Demo: pay the
+restaurant with KaiPay": below the real status and above the real payment forms. The box says that no money moves
+and that the demo always uses the whole share. It has one row for each person whose simulation the reader may see:
+a diner only their own, the organizer every active person with an amount. "Final Apportionment Summary" shows names
+and shares only. Installations with the simulation switched on get this place without a setting; where it is off,
+nothing about it is on the page.
+
+| Restaurant bill | What the box shows |
+| --- | --- |
+| Something is still unpaid | Every row, with the buttons its state allows |
+| Fully paid | Only rows with a result, a pending or uncertain request, or a failed status read. They keep "Refresh status" and have no button to pay, simulate or retry. Without such a row the box is gone |
+| Open again, because a restaurant payment was reversed | As for unpaid |
+
+The buttons are hidden on the page only; the server does not check whether the bill is paid. Somebody who is at
+KaiPay when the bill gets paid can still press Pay there. That changes no money, and the result is shown.
+
+Approved simulated payments have a line of their own, with a dashed border, under the real funding status. It stays
+after the bill is paid and never counts as funding: the status, the progress bar, the balances and the settlement
+don't use it.
+
+- The organizer: "Simulated: RM 40.00 approved in KaiPay at the last check (2 of 3 people). Not real money, so it
+  isn't counted here." The amount is the sum of the approved people's whole shares. The second number counts active
+  people whose share is above zero. Somebody whose last status read failed doesn't count as approved.
+- A diner: "Simulated: your RM 20.00 was approved in KaiPay. Not real money, so it isn't counted here."
+
 ## Local HTTP interface
 
 `POST /api/meals/{meal}/participants/{participant}/payment-simulation` accepts an empty
@@ -148,7 +175,8 @@ restart. Reasons and limits: [specification](../.scratch/payment-callbacks/SPEC.
 
 ## Optional "Pay with KaiPay"
 
-A diner opens KaiPay's own page for their share, presses Pay there and comes back. It is the same simulated
+With the button "Pay with KaiPay (demo)" a diner opens KaiPay's own page for their share, presses Pay there and comes
+back. It is the same simulated
 authorization with the same reference: **no money moves and nothing on the bill changes.** It is off by
 default and needs the simulation above. Callbacks are optional and work with it.
 
@@ -213,6 +241,7 @@ Reasons: [specification](../.scratch/payment-checkout/SPEC.md).
 
 Run focused synthetic tests with `python -m unittest discover -s tests -p
 test_payment_simulation.py -v` (callbacks: `-p test_payment_events.py`,
-Pay with KaiPay: `-p test_payment_checkout.py`), the full suite with `python -m unittest discover -s
+Pay with KaiPay: `-p test_payment_checkout.py`), `node tools/test_kaipay_demo_placement.mjs` for the place on the
+page and what each state offers, the full suite with `python -m unittest discover -s
 tests -v`, and browser regressions with `node tools/e2e_browser_test.mjs`,
 `node tools/verify_payment_callback_flow.mjs` and `node tools/verify_payment_checkout_flow.mjs`.

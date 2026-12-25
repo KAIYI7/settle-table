@@ -29,6 +29,11 @@ Only the organizer could start a simulated authorization, and nobody saw a payme
 5. **Coming back proves nothing.** The reference in the address only reopens a meal that this tab itself left.
 6. **No payment is offered next to an unread status.** The button appears after a status read, also when the browser
    restores the old page from memory.
+7. **It is a demo in the restaurant card, not the way to pay.** The button is "Pay with KaiPay (demo)" in a box of
+   its own. The page offers no payment once the restaurant bill is fully paid, and offers it again if a restaurant
+   payment is reversed.
+8. **The simulated line is never funding.** Approved simulated payments are summed on their own line and used nowhere
+   else.
 
 ## Why this way
 
@@ -44,6 +49,10 @@ Only the organizer could start a simulated authorization, and nobody saw a payme
   "Status unavailable" until it was paid. A row with a payment ID or a conflict is never touched.
 - **"No payment has arrived yet"**, not "not paid": a Pay pressed just before can still arrive.
 
+- **In the restaurant card** (2026-12-25). The button stood next to each share in "Final Apportionment Summary", so it
+  read like the way to pay that share, and it stayed there after the restaurant was paid.
+- **Hidden on the page only.** The server does not refuse a start on a paid bill. A payment there changes no money, and
+  somebody may already be at KaiPay when the bill gets paid.
 - **Locked until the page has left, but not for good.** If the browser is still on the old page after 20 seconds,
   because somebody pressed Stop, the status is read again and the button comes back. A second start replaces the link.
 
