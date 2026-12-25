@@ -87,7 +87,7 @@ test('the demo is in the restaurant card, between the real status and the real p
     const places = ['id="funding-status-badge"', 'id="simulated-funding-line"', 'id="funding-progress-bar-fill"', 'remaining</strong> to cover',
       'id="kaipay-demo-section"', me === 'ann' ? 'Record Restaurant Payment' : 'id="toggle-diner-contrib-panel-btn"'].map(t => page.card.indexOf(t));
     assert.ok(places.every((at, i) => at > (places[i - 1] ?? -1)), `order: ${places}`);
-    assert.match(page.section, /<h4 id="kaipay-demo-heading">Demo: pay the restaurant with KaiPay<\/h4>/);
+    assert.match(page.section, /<h3 id="kaipay-demo-heading">Demo: pay the restaurant with KaiPay<\/h3>/);
     assert.match(page.section, />Simulation only\. No money moves and the bill stays as it is\. The demo always uses the whole share\.</);
   }
   const waiting = draw({ snapshot: { pending_contributions: [{ report_id: 'r', status: 'pending', participant_id: 'bob',
@@ -111,8 +111,8 @@ test('each reader sees the rows they may see, with the whole share', () => {
 });
 
 test('every state, funding and reader: what is shown and offered', () => {
-  // Paid in cash: nothing, a part, all of it, and a part again after the last payment was reversed.
-  for (const paid of [0, 3000, 7000, 3000]) {
+  // A bill that is open again after a reversal is a partly paid one here. The reversal itself is in the browser test.
+  for (const paid of [0, 3000, 7000]) {
     for (const checkout of [true, false]) {
       for (const me of ['ann', 'bob']) {
         for (const value of [...STATES, undefined]) {

@@ -468,7 +468,7 @@ async function main() {
     assert(await bob.ev("document.querySelectorAll('.allocation-simulation').length") === 1, 'a diner sees only their own share');
     assert(!/Simulate authorization|Retry same|Not requested|not paid/i.test(await bob.text('#app')), 'the old wording is gone');
     await oneplace(bob);
-    assert((await bob.text(`${SECTION} h4`)) === 'Demo: pay the restaurant with KaiPay', 'the heading says demo');
+    assert((await bob.text(`${SECTION} h3`)) === 'Demo: pay the restaurant with KaiPay', 'the heading says demo');
     assert((await bob.text('.simulation-notice')) === 'Simulation only. No money moves and the bill stays as it is. The demo always uses the whole share.', 'the notice stays');
     assert((await bob.text(`${SECTION} .simulation-person`)).replace(/\s+/g, ' ') === 'bob RM 8.00', 'the name and the whole share');
     assert((await bob.text(pay('bob'))) === PAY_WORDS, 'the button says demo');
@@ -719,7 +719,7 @@ async function main() {
         const section = document.querySelector('${SECTION}');
         const line = document.getElementById('simulated-funding-line');
         const results = section.querySelectorAll('.simulation-result > *').length;
-        const texts = [line, ...section.querySelectorAll('h4, .simulation-notice, .simulation-person > *, .simulation-result > *, .simulation-status, .simulation-observed')];
+        const texts = [line, ...section.querySelectorAll('h3, .simulation-notice, .simulation-person > *, .simulation-result > *, .simulation-status, .simulation-observed')];
         const ratios = texts.map((e) => { const front = light(rgba(getComputedStyle(e).color).slice(0, 3)); const back = light(behind(e));
           return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05); });
         // A long name without spaces must not push anything out of its box either.

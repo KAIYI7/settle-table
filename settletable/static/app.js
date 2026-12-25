@@ -4873,9 +4873,9 @@ function renderSimulationSection(snap) {
   if (!people.length) return '';
   return `
       <section id="kaipay-demo-section" class="simulation-section" aria-labelledby="kaipay-demo-heading">
-        <h4 id="kaipay-demo-heading">Demo: pay the restaurant with KaiPay</h4>
+        <h3 id="kaipay-demo-heading">Demo: pay the restaurant with KaiPay</h3>
         <p class="simulation-notice">Simulation only. No money moves and the bill stays as it is. The demo always uses the whole share.</p>
-        <ul class="simulation-people">
+        <ul class="simulation-people" role="list">
           ${people.map(({ participant, sen }) => `<li>
             <div class="simulation-person"><strong>${escapeHtml(participant.name)}</strong> <span class="simulation-share">${formatSen(sen)}</span></div>
             ${renderSimulationControl(participant, snap, billOpen)}
