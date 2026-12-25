@@ -5041,10 +5041,11 @@ function consumePaymentReturn() {
   window.history.replaceState(null, '', target ? `/${target}` : window.location.pathname + window.location.hash);
 }
 
-// A page opened in the background skipped its reads, and "Pay with KaiPay" waits for them.
+// A page opened in the background skipped its reads. "Pay with KaiPay" waits for them, and on a paid bill a
+// status that was never read has no row to refresh. Only those are read here, so not again at every return.
 document.addEventListener('visibilitychange', () => {
   const snap = state.snapshot;
-  if (document.visibilityState === 'visible' && state.mealId && snap?.payment_checkout_enabled) {
+  if (document.visibilityState === 'visible' && state.mealId && snap?.payment_simulation_enabled) {
     loadSimulationReads(snap, id => !state.paymentSimulations.has(id));
   }
 });

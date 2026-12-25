@@ -130,6 +130,8 @@ These client admission controls are process-local and reset on restart.
 
 Visible polling uses read-only GET at elapsed 2/5/10/30/60/90/120 seconds, then stops.
 It pauses while the page is hidden. Manual refresh or revisiting can resume reads.
+A page opened in a background tab reads nothing. When the tab is first shown, it reads the status of each person whose
+status was never read; showing it again later adds no reads.
 No background worker promises progress while users are absent. Before any real
 deployment, rehearse stopped-writer backup/restore; old binaries tolerate the extra
 table, which must not be destructively removed to reverse feature enablement.
