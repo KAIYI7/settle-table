@@ -459,6 +459,15 @@ async function main() {
     await says(alice, 'bob', seen('RM 19.99'));
     assert(await alice.ev("!!document.getElementById('confirm-exact-bob')"), 'Alice can confirm without a report');
     await form('a changed status');
+    // Alice sees an old status when a diner's request keeps the bridge busy, or when its time has passed.
+    const button = (change) => alice.ev(`(() => { const kept = state.checkoutDemo, real = Date.now;
+      const st = { sender_id: 'bob', receiver_id: 'alice', amount_sen: 2000 };
+      ${change}; const shown = renderExactSuggestion(state.snapshot, st, 'Bob').includes('confirm-exact-bob');
+      state.checkoutDemo = kept; Date.now = real; return shown; })()`);
+    assert(await button(''), 'the button is there for a fresh match');
+    assert(!await button("state.checkoutDemo = { ...kept, lastCheck: 'BUSY' }"), 'no button while the status could not be read');
+    assert(!await button("Date.now = () => checkoutDemoInstant(exactIntent('bob').reviewExpiresAt)"), 'no button after the review time');
+    assert(!await button("state.checkoutDemo = { ...kept, intents: kept.intents.map((i) => ({ ...i, skipped: true })) }"), 'no button from a status that is not read any more');
     await bob.ev('__settled()');
     assert(await bob.text('#exact-own') === bobSaw, 'the diner is not told');
     await tall(alice, '#peer-settlement-card .btn');
@@ -566,7 +575,10 @@ async function main() {
     await bob.click('#submit-diner-transfer-btn');
     await exact(bob, 'waiting');
     await has(bob, '#diner-personal-settlement-card', "RM 19.99 reported. Waiting for Alice. Don't pay again.", 'waiting');
-    for (const words of ['Pay exactly', '👉 Pay', 'Show QR code']) await hasNot(bob, '#diner-personal-settlement-card', words, 'no request to pay while waiting');
+    const asksNothing = async (what) => {
+      for (const words of ['Pay exactly', '👉 Pay', 'Show QR code', "💸 I've Sent Payment"]) await hasNot(bob, '#diner-personal-settlement-card', words, what);
+    };
+    await asksNothing('no request to pay while waiting');
     await alice.wait(`document.querySelector('.exact-report-row ${line('bob')}')`); // the line moves under the report
     await says(alice, 'bob', earlier('RM 19.99'));
     await alice.ev('window.__asked = []; true');
@@ -577,7 +589,7 @@ async function main() {
     await noButton(alice, 'bob', 'confirmed');
     await exact(bob, 'last-sen');
     await has(bob, '#exact-own', 'RM 19.99 is confirmed. The last RM 0.01 stays open until Alice closes it.', 'last sen');
-    await hasNot(bob, '#exact-own', 'Pay exactly', 'last sen');
+    await asksNothing('no request to pay the last sen');
 
     console.log("[9/10] A debt that changes while Cara's QR window is open; a report of another amount...");
     await cara.click('.pay-qr-btn');
@@ -640,12 +652,18 @@ async function main() {
     await dan.ev('(() => { const real = Date.now; Date.now = () => real() + 9 * 60000; updateExactTime(); return true; })()');
     assert(await dan.text('#exact-time') === "Alice's phone may not spot this payment any more, so Alice checks TNG by hand.", 'after the time');
     await has(dan, '#exact-own', "Don't pay again", 'after the time too');
+    // Ivy's debt becomes the very number she was asked for, so the page must not say "don't pay" it.
+    await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'ivy', receiver_id: 'alice', amount_sen: 3, note: null }))");
+    await exact(ivy, 'same');
+    await has(ivy, '#diner-personal-settlement-card', '👉 Pay Alice: RM 19.97', 'the same number');
+    await has(ivy, '#exact-own', "Already sent RM 19.97? Don't pay again. Press I've Sent Payment.", 'the same number');
+    await hasNot(ivy, '#exact-own', "don't pay RM", 'the same number');
     const hal = await person(375);
     await join_(hal, 'hal');
     await exact(hal, 'unavailable');
     await has(hal, '#exact-own', "An exact amount isn't available. Pay RM 13.00 as usual.", 'refused for good');
     await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'cara', receiver_id: 'alice', amount_sen: 1500, note: null, separate_payment: true }))");
-    await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'ivy', receiver_id: 'alice', amount_sen: 2000, note: null }))");
+    await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'ivy', receiver_id: 'alice', amount_sen: 1997, note: null, separate_payment: true }))");
     await alice.ev('__settled()');
     await refresh();
     const before = (await calls()).length;

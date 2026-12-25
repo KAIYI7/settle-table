@@ -421,7 +421,8 @@ phone ("Set exact amount"). One rule, checked in the transaction that stores the
 - the diner has no checkout in this meal yet, and no report to the organizer is waiting.
 
 The identical re-PUT after a checked absence meets the rules about the bill, the suggested
-transfer and the waiting report again. A read after an unknown outcome is always allowed.
+transfer and the waiting report again, and is refused if its amount was confirmed in another
+way since. A read after an unknown outcome is always allowed.
 
 **Allocation.** As in multi mode, the smallest reduction from 0 to 9 sen that is free. Three
 exclusions are wider: the amount of *every* checkout of the meal, whatever its state, because
@@ -453,7 +454,8 @@ page reads the status without a reload. They come from the database, never from 
 **What the diner sees.** The notice about the organizer's phone, "Get my exact amount", and
 then the amount with the time until which the phone can spot the payment (two minutes before
 the checkout ends, because the notification must also arrive in time). "Don't pay again" stays
-next to the amount. The QR window and the report form use the exact amount. If the debt
+next to the amount. If the debt changes to exactly the exact amount, the page asks for it as
+usual. The QR window and the report form use the exact amount. If the debt
 changes, the page says not to pay the old amount and closes an open QR window. The diner is
 never told whether a notification was seen. They can always pay the full amount as usual.
 
@@ -462,7 +464,9 @@ suggested transfer, and one "Refresh notification status" button. The separate d
 not shown. Without a report, "Confirm Received" appears next to the suggested transfer only
 for `PAYMENT_DETECTED` and `AWAITING_VERIFICATION`, only while the debt is unchanged, and
 records the exact amount. An ambiguous match never adds a button, and neither does
-`REVIEW_EXPIRED`: that state does not say whether the match was clean. Once a transfer of the
+`REVIEW_EXPIRED`: that state does not say whether the match was clean. There is no button
+either while the last read found the bridge busy with a diner's request (the page reads again
+after 3 s) or once the review time has passed. Once a transfer of the
 exact amount is confirmed, or the diner owes nothing more, the line and the button are gone
 and the bridge is not asked about that checkout again. Status reads redraw the page only if
 something changed, and the organizer's half-filled record form keeps its text.

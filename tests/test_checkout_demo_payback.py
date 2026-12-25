@@ -326,6 +326,61 @@ class AnswerTests(PaybackFixture):
         self.refused(self.start(), 409, 'exact_amount_not_available')  # another share than the frozen one
         self.assertEqual(len(self.bridge.calls), calls)
 
+    def lose(self, who):
+        """A start that never arrived, checked and absent. Returns the reserved amount."""
+        self.bridge.fail = 'drop'
+        self.start(who)
+        self.bridge.fail = None
+        self.assertEqual(self.own(who)['state'], 'TRY_AGAIN')
+        return self.authority._db.execute('SELECT d.amount_sen-o.offset_sen FROM checkout_demos d '
+            'JOIN checkout_demo_offsets o USING (meal_id,attempt) WHERE d.sender_id=?', (who,)).fetchone()[0]
+
+    def retry_refused(self, who, share):
+        """The debt is the same as at the first try, so only the rule under test can refuse."""
+        self.assertIn((who, 'A', share), {(t.sender_id, t.receiver_id, t.amount_sen)
+                                          for t in self.snap().settlement.suggested_transfers})
+        calls = len(self.bridge.calls)
+        self.refused(self.start(who), 409, 'exact_amount_not_available')
+        self.assertNotIn(who, self.offers(self.read()))
+        self.assertEqual(len(self.bridge.calls), calls)
+
+    def test_a_retry_is_refused_once_its_amount_was_counted_in_another_way(self):
+        earlier = self.record(400, 'D')
+        self.assertEqual(self.lose('D'), 100)
+        self.record(100, 'D', separate_payment=True)
+        self.do(ReverseTransfer, earlier)
+        self.record(300, 'D', separate_payment=True)
+        self.retry_refused('D', 100)
+
+    def test_a_retry_is_refused_once_a_second_person_is_owed(self):
+        self.assertEqual(self.lose('B'), 1999)
+        self.do(ReverseContribution, self.snap().contributions[0].contribution_id)
+        self.do(RecordContribution, 'A', 4500, 'card')
+        self.do(RecordContribution, 'D', 1000, 'card')
+        self.retry_refused('B', 2000)
+
+    def test_a_busy_read_shows_the_stored_status_and_says_so(self):
+        self.own()
+        self.bridge.observe_notification(self.bridge_reference())
+        self.read()
+        self.bridge.ambiguous(self.bridge_reference())
+        self.assertTrue(demo._wire_slot.acquire(blocking=False))
+        try:
+            shown = self.web.get(STATUS, self.bearer('A'))['json']['checkout_demo']
+        finally:
+            demo._wire_slot.release()
+        # The page relies on lastCheck here: this is the old status, not the current one.
+        self.assertEqual((shown['lastCheck'], self.intents(shown)['B']['state']), ('BUSY', 'EVIDENCE_DETECTED'))
+        self.assertEqual(self.intents(self.read())['B']['bridgeStatus'], 'AMBIGUOUS')
+
+    def test_the_wire_slot_is_free_after_a_failure(self):
+        client = CheckoutDemoClient(self.cfg)
+        web = TransportTestClient(self.make_app(client=client))
+        with patch.object(client, 'request', side_effect=RuntimeError('broken')):
+            self.assertGreaterEqual(self.start(web=web)[0], 500)
+        self.assertTrue(demo._wire_slot.acquire(blocking=False))
+        demo._wire_slot.release()
+
     def test_refused_for_good(self):
         self.bridge.observed_count = 0
         gone = {'receiver_id': 'A', 'share_sen': 2000, 'pay_sen': None, 'state': 'UNAVAILABLE', 'expires_at': None}
@@ -557,12 +612,23 @@ class ConfirmingTests(PaybackFixture):
         count, shown = self.gets()
         self.assertEqual((count, shown['B']['skipped']), (0, True))
         self.assertEqual([t.amount_sen for t in self.snap().settlement.suggested_transfers if t.sender_id == 'B'], [1])
-        # The last sen is recorded with the existing form. Then the debt goes above the exact amount again.
+        # The last sen is recorded with the existing form, and taken back.
         extra = self.record(1, separate_payment=True)
         self.assertEqual(self.gets()[0], 0)
         self.do(ReverseTransfer, extra)
         self.assertEqual(self.gets()[0], 0)
         self.refused(self.start(), 409, 'exact_amount_not_available')
+
+    def test_a_counted_exact_amount_stays_counted_when_the_debt_rises_above_it_again(self):
+        earlier = self.record(1200)
+        self.assertEqual(self.own()['pay_sen'], 800)
+        self.bridge.observe_notification(self.bridge_reference())
+        self.assertEqual(self.gets()[1]['B']['state'], 'EVIDENCE_DETECTED')
+        self.do(ConfirmTransfer, self.report(800), separate_payment=True)
+        self.do(ReverseTransfer, earlier)
+        self.assertIn(('B', 1200), {(t.sender_id, t.amount_sen) for t in self.snap().settlement.suggested_transfers})
+        count, shown = self.gets()
+        self.assertEqual((count, shown['B']['skipped']), (0, True))
 
     def test_a_reversed_confirmation_is_watched_again(self):
         self.own()

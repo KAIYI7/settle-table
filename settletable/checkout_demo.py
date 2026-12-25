@@ -703,7 +703,9 @@ def _decide_payback(ctx, sender_id, share_sen, pay_sen=None):
     if row is not None:
         # Single use, as in multi mode: only the identical re-PUT after a checked absence.
         _require(row['state'] == 'NOT_CREATED' and row['not_created_reason'] == 'REFERENCE_NOT_FOUND'
-                 and row['checkout_id'] is None and _target(row) == target, 'exact_amount_not_available')
+                 and row['checkout_id'] is None and _target(row) == target
+                 # Counted since the first try: the same amount again would look confirmed already.
+                 and (sender_id, row['pay_sen']) not in ctx['counted'], 'exact_amount_not_available')
         offset = row['offset_sen']
     else:
         offset = allocate_offset(share_sen, excluded_amounts(ctx, sender_id))
