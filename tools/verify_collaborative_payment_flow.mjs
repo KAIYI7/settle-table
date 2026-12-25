@@ -458,6 +458,27 @@ async function main() {
     assert(await counterForm() === 'none|card|', `a sent report leaves an empty form: ${await counterForm()}`);
     console.log('   ✓ Bob reported RM 60.00; Bob has Cancel action but NO Confirm action');
 
+    // Bob's next report is saved, but the answer never reaches the page: the form must not offer it again.
+    await page.evaluate(async (data) => {
+      document.getElementById('toggle-diner-contrib-panel-btn').click();
+      document.getElementById('diner-payer-amount-input').value = '5.00';
+      const saved = await apiCall(`/api/meals/${data.mealId}/apply`, 'POST', {
+        kind: 'ReportContribution', command_id: `lost-${Date.now()}`, expected_revision: state.snapshot.revision,
+        participant_id: data.bobId, amount_sen: 500, payment_method: 'card',
+      });
+      if (!saved.ok) throw new Error('the report was not saved');
+    }, tokens);
+    await page.waitFor(() => state.snapshot.pending_contributions.length === 2);
+    await redraw();
+    assert(await counterForm() === 'none|card|', `a saved report is not offered again: ${await counterForm()}`);
+    await page.evaluate(() => {
+      window.confirm = () => true;
+      [...document.querySelectorAll('.cancel-pending-contrib-btn')].at(-1).click();
+    });
+    await page.waitFor(() => state.snapshot.pending_contributions.filter(p => p.status === 'pending').length === 1);
+    assert(await page.evaluate(() => state.snapshot.pending_contributions.find(p => p.status === 'pending').amount_sen) === 6000,
+      'only the RM 5.00 report was cancelled');
+
     // Another diner in the same browser: Bob's open form is not theirs.
     await page.evaluate(() => {
       document.getElementById('toggle-diner-contrib-panel-btn').click();

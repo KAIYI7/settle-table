@@ -5982,20 +5982,20 @@ function readMoneyDrafts() {
     // The diner's form is folded: open is worth keeping, closed (also with Cancel) is given up.
     const keep = panel ? panel.style.display !== 'none'
       : fields.some(el => (el.tagName === 'SELECT' ? el.selectedIndex > 0 : el.value));
-    if (keep) drafts.push({ name, values: fields.map(el => el.value), seat: panel?.dataset.seat });
+    if (keep) drafts.push({ name, values: fields.map(el => el.value), key: panel?.dataset.draftKey });
   }
   return drafts;
 }
 
 function restoreMoneyDrafts(drafts) {
-  for (const { name, values, seat } of drafts) {
+  for (const { name, values, key } of drafts) {
     const fields = moneyFields(name);
     if (!fields) continue;
     // Money typed for one person is never moved to another.
     if (fields.some((el, i) => el.tagName === 'SELECT' && ![...el.options].some(o => o.value === values[i]))) continue;
     if (name === 'counter') {
       const panel = document.getElementById(COUNTER_PANEL_ID);
-      if (panel.dataset.seat !== seat) continue;
+      if (panel.dataset.draftKey !== key) continue;
       panel.style.display = 'block';
     }
     fields.forEach((el, i) => { el.value = values[i]; });
@@ -6495,6 +6495,12 @@ function pendingWarnings(snap, reports, keysOf, nameOf) {
   return [...new Set(reports.map(r => countedWarning(snap, keysOf(r), 'Confirm', nameOf(r))))].join('');
 }
 
+/** Another diner in this browser, or a report of this diner that was saved meanwhile (its answer can get lost): the
+    open form is not kept, or the same money could be reported twice. */
+function counterDraftKey(snap, participantId) {
+  return `${participantId}:${(snap.pending_contributions || []).filter(p => p.participant_id === participantId).length}`;
+}
+
 function renderRestaurantFundingCard(snap) {
   const funding = snap.funding;
   if (!funding) return '';
@@ -6806,7 +6812,7 @@ function renderRestaurantFundingCard(snap) {
           <button type="button" id="toggle-diner-contrib-panel-btn" class="btn btn-secondary" style="width: 100%; border: 1px dashed #60a5fa; color: #60a5fa; padding: 8px 12px; font-size: 0.9rem;">
             💳 I Paid the Restaurant Counter
           </button>
-          <div id="diner-contrib-panel" data-seat="${escapeHtml(currentUserId)}" style="display: none; margin-top: 0.75rem; padding: 1rem; border-radius: 8px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.3);">
+          <div id="diner-contrib-panel" data-draft-key="${escapeHtml(counterDraftKey(snap, currentUserId))}" style="display: none; margin-top: 0.75rem; padding: 1rem; border-radius: 8px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.3);">
             <div style="font-weight: 600; font-size: 0.95rem; margin-bottom: 0.5rem; color: #93c5fd;">
               Report Restaurant Payment
             </div>
