@@ -2,9 +2,7 @@
 
 **Status**: Implemented, off by default, not deployed
 **Risk class**: HIGH (sits next to the actions that count money; access to amounts per person)
-**Schema change**: one column, `peer_transfers.written_off_sen` (0 to 9, default 0), and a trigger that keeps it
-unchangeable. Both are added when the app starts, also with the mode off. Exact amounts go into the existing
-`checkout_demos` and `checkout_demo_offsets`.
+**Schema change**: none. Rows go into the existing `checkout_demos` and `checkout_demo_offsets`.
 
 ## Problem
 
@@ -15,13 +13,12 @@ after its checkout exists, so asking after "I've Sent Payment" is too late.
 
 ## What it does
 
-1. Bob owes Alice, the organizer, RM 20.00. Before paying, Bob presses **Get my exact amount**.
+1. Bob owes Alice, the organizer, RM 20.00. Before paying he presses **Get my exact amount**.
 2. SettleTable reserves an amount no one else in the meal has, for example RM 19.99, and asks the bridge
    to watch for it. Bob sees the amount only after the bridge has confirmed it.
-3. Bob pays in Bob's own wallet app and presses **I've Sent Payment**.
+3. Bob pays in his own wallet app and presses **I've Sent Payment**.
 4. Alice sees "TNG notification seen for RM 19.99. Unverified" next to **Confirm Received**, checks the
-   name in TNG, and confirms once, in SettleTable. The question says that the last RM 0.01 closes too, so Bob
-   owes nothing.
+   name in TNG, and confirms once, in SettleTable.
 
 ## Rules
 
@@ -36,21 +33,13 @@ after its checkout exists, so asking after "I've Sent Payment" is too late.
   same number again would look already counted, and its notification would not be shown.
 - A diner gets only their own amount, never a detection status. "Seen" is too easily read as "paid".
 - Access is checked again after the bridge answered, before the amount is given.
-- The last 1 to 9 sen close only when the organizer, who is the person paid, counts exactly the amount this diner
-  was asked for, while the diner owes exactly the share it was made for, and only once. The person pressing is
-  told first. The server checks every condition again in the transaction that counts the payment.
-- The money that arrived and the written-off sen stay two numbers in one row. One reversal takes back both.
-- Off, nothing changes on any page or in any answer: the setting is `SETTLETABLE_CHECKOUT_DEMO_PAYBACK`.
+- Off, nothing changes: the setting is `SETTLETABLE_CHECKOUT_DEMO_PAYBACK`.
 
 ## Why this way
 
 - **The diner starts it.** Only they know when they are about to pay.
-- **Reduce, never add.** Nobody pays more than their share. Alice gives up the 1 to 9 sen, because the
-  reduction only helps Alice's phone tell payments apart.
-- **A column, not a second transfer.** A second row would look like money that arrived, and could be reversed
-  on its own.
-- **The notification status is not a condition for closing the sen.** A diner who paid the exact amount late did
-  what the page asked.
+- **Reduce, never add.** Nobody pays more than their share. The last 1 to 9 sen can stay open; closing them
+  is separate, later work.
 - **Status reads do not redraw the page unless something changed**, because now a diner can cause them while
   the organizer types.
 

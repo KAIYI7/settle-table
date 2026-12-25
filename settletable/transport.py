@@ -143,7 +143,6 @@ STATUS_MAP = {
     'invalid_report_status': 409,
     'report_conflict': 409,
     'possible_double_count': 409,
-    'write_off_not_available': 409,
     'active_peer_transfers_exist': 409,
     'invalid_participant': 400,
     'simulation_conflict': 409,
@@ -1187,9 +1186,6 @@ class SettleTableApp:
             part_id, is_org = authority.authenticate(active_cred, meal_id)
             snapshot = authority.snapshot(active_cred, meal_id)
             out = asdict(snapshot)
-            for t in (*out['transfers'], *(out['settlement']['transfers'] if out['settlement'] else ())):
-                if not t['written_off_sen']:
-                    del t['written_off_sen']  # only shown where sen were written off
             out['ok'] = True
             out['current_participant_id'] = part_id
             out['is_organizer'] = is_org
@@ -1439,8 +1435,7 @@ class SettleTableApp:
                                 legacy_scope = True
             command = self._build_command(body_data, legacy_scope=legacy_scope)
             accepted = authority.apply(active_cred, meal_id, command, replay_only=legacy_scope,
-                                       omitted_scope_ids=tuple(omitted_scope_ids),
-                                       write_off=self.checkout_demo_config is not None and self.checkout_demo_config.payback)
+                                       omitted_scope_ids=tuple(omitted_scope_ids))
             out = {
                 'ok': True,
                 'kind': accepted.kind,
@@ -2407,11 +2402,6 @@ class SettleTableApp:
         separate = data.get('separate_payment', False)
         if type(separate) is not bool:
             raise TransportError('invalid_input', 400)
-        # Absent and null differ: null is not a number of sen. Other commands ignore the field, as any unknown one.
-        write_off = data.get('write_off_sen')
-        if (kind in ('RecordTransfer', 'ConfirmTransfer') and 'write_off_sen' in data
-                and (type(write_off) is not int or not 1 <= write_off <= 9)):
-            raise TransportError('invalid_input', 400)
 
         try:
             if kind == 'ReplaceReceipt':
@@ -2617,7 +2607,6 @@ class SettleTableApp:
                     amount_sen=amount_sen,
                     note=note,
                     separate_payment=separate,
-                    write_off_sen=write_off,
                 )
             elif kind == 'ReverseTransfer':
                 expected_rev = data.get('expected_revision')
@@ -2734,7 +2723,6 @@ class SettleTableApp:
                     expected_revision=expected_rev,
                     report_id=report_id,
                     separate_payment=separate,
-                    write_off_sen=write_off,
                 )
             elif kind == 'DeclineTransfer':
                 expected_rev = data.get('expected_revision')

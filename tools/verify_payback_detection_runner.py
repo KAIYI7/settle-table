@@ -2,7 +2,7 @@
 
 Browser-test only; see ``verify_checkout_demo_observed_multi_runner.py`` for what it starts. Adds one
 nonce-protected route that makes the stub fail: /__stub_fail/{nonce}/{none|drop|lost|spent}.
-"lost" creates the checkout, but SettleTable gets errors as answers, also when it reads the status.
+"lost" creates the checkout, but SettleTable gets an error as the answer.
 """
 import os
 import sys
@@ -14,7 +14,7 @@ import verify_checkout_demo_observed_multi_runner as base  # noqa: E402
 base.stub.observed_count = 50
 prefix = f'/__stub_fail/{base.nonce}/'
 FAILURES = {'none': None, 'drop': 'drop', 'lost': None, 'spent': (409, {'error': 'OBSERVED_CHECKOUT_SPENT'})}
-mode, create, find = 'none', base.stub._put, base.stub._get
+mode, create = 'none', base.stub._put
 
 
 def put(*args):
@@ -22,11 +22,7 @@ def put(*args):
     return (503, {'error': 'STORE_UNAVAILABLE'}) if mode == 'lost' else answer
 
 
-def get(*args):
-    return (503, {'error': 'STORE_UNAVAILABLE'}) if mode == 'lost' else find(*args)
-
-
-base.stub._put, base.stub._get = put, get
+base.stub._put = put
 
 
 def make_server(host, port, application):

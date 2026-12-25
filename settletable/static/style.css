@@ -4152,11 +4152,3 @@ input[type=number].ocr-edit-item-qty:focus {
 .saved-bill li:last-child { border-bottom: 0; }
 .saved-bill-items li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
 .saved-bill-portion { color: var(--text-muted); font-size: 0.9rem; }
-
-/* The last sen of an exact amount, closed together with the payment. */
-.written-off {
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  font-weight: 400;
-  white-space: nowrap;
-}

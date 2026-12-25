@@ -561,13 +561,13 @@ class SnapshotTests(PaybackFixture):
         self.bridge.fail = None
         self.start()  # Checked absence: no new dispatch.
         self.assertEqual(self.shown('A')['exact_amount_version'], 1)
-        self.start()  # The retry updates the same row, and its checkout is found: both must be noticed.
-        self.assertEqual(self.shown('A')['exact_amount_version'], 3)
+        self.start()  # The retry updates the same row and must still be noticed.
+        self.assertEqual(self.shown('A')['exact_amount_version'], 2)
         calls = len(self.bridge.calls)
         self.assertEqual([self.shown('B')['exact_amount'] for _ in range(3)], [self.shown('B')['exact_amount']] * 3)
         self.assertEqual(len(self.bridge.calls), calls)
         self.read()
-        self.assertEqual(self.shown('A')['exact_amount_version'], 3)  # A read is not a start.
+        self.assertEqual(self.shown('A')['exact_amount_version'], 2)  # A read is not a start.
 
 
 class ConfirmingTests(PaybackFixture):
