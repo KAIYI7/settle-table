@@ -436,7 +436,7 @@ route answers `503 checkout_demo_disabled` in this mode. The answer holds `avail
 | --- | --- |
 | `seen` | Notifications of this amount the bridge counted |
 | `unclear` | Notifications that changed after they were counted; no longer in `seen` |
-| `confirmed` | Transfers of exactly this amount to the organizer, from anyone, recorded since this round was asked for and not reversed |
+| `confirmed` | Transfers of exactly this amount to the organizer, from anyone, recorded since this round began and not reversed |
 | `to_check` | `seen` minus `confirmed`, at least 0 |
 | `owing` | Who owes this amount now |
 
@@ -444,16 +444,17 @@ route answers `503 checkout_demo_disabled` in this mode. The answer holds `avail
 everyone in the meal. The diner's page uses them for the privacy notice next to the amount.
 
 **One-tap confirm.** "Confirm Received from Bob" shows only while the watch runs, after a read that
-worked, with `to_check` above 0, no waiting report from Bob and no other meal that wanted the same
-amount. It asks for the name in TNG first. The usual form and "Confirm Received" on a report are
+worked, with `to_check` above 0, no waiting report from Bob and no other meal that asked for the same
+amount in the last 7 days. It asks for the name in TNG first. The usual form and "Confirm Received" on a report are
 always there.
 
 **What makes a count wrong.** Too high: somebody else paid the same amount, or TNG removed a
 notification and posted it again. Too low: a payment before the start; TNG changing one
 notification instead of posting a second; the phone or computer offline for hours (the phone app
 stops after ten attempts, until Retry is pressed there). Paying in cash and confirming it uses up one
-counted payment. Two meals with the same amount cannot both be watched: the second is
-refused until the first watch ends, and the first one shows a warning.
+counted payment, and so does confirming a payment of the previous round. A phone clock that is behind
+loses payments made right after the start. Two meals with the same amount cannot both be watched: the second is
+refused until the first watch ends, and both show a warning.
 
 **Not verified.** Two real TNG payments of the same amount have never been tried with it.
 

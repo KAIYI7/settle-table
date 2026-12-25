@@ -190,12 +190,38 @@ class StartTests(WatchFixture):
         self.assertEqual([w['state'] for w in result['watches']], ['ASKED', 'ASKED'])
         self.assertEqual(self.shown()['watched_amounts'], [])
         self.bridge.fail = None
-        self.assertEqual([w['state'] for w in self.read()['watches']], ['ASKED', 'ASKED'])  # the bridge does not know them
+        # The first request never arrived. The second was never sent, so the bridge does not know it either.
+        self.assertEqual([(w['state'], w['reason']) for w in self.read()['watches']], [('REFUSED', 'NOT_STARTED')] * 2)
         self.assertEqual([w['state'] for w in self.start()['watches']], ['WATCHING', 'WATCHING'])
         puts = [path for method, path, *_ in self.bridge.calls if method == 'PUT']
         self.assertEqual(len(puts), 3)
         self.assertEqual(puts[0], puts[1])
         self.assertEqual({w['round'] for w in self.read()['watches']}, {1})
+
+    def test_a_confirmation_between_a_lost_start_and_the_real_one_does_not_hide_a_payment(self):
+        self.bridge.fail = 'drop'
+        self.start()
+        self.later(3600)
+        self.record(2000, 'C')
+        self.later(3600)
+        self.bridge.fail = None
+        self.start()
+        self.bridge.pay(2000)
+        self.assertEqual(self.numbers(), (1, 0, 1, 0))
+
+    def test_access_is_checked_again_after_the_bridge_answered(self):
+        test, inner = self, PaymentWatchClient(self.cfg)
+
+        class Revoking:
+            admission = staticmethod(inner.admission)
+
+            def request(self, *args):
+                answer = inner.request(*args)
+                test.authority._db.execute('UPDATE sessions SET revoked=1')
+                return answer
+        self.refused(self.call('POST', web=self.make_web(client=Revoking())), 401, 'invalid_session')
+        rows = self.authority._db.execute('SELECT state,watch_id FROM payment_watches').fetchall()
+        self.assertEqual(rows, [('ASKED', None)] * 2)
 
     def test_a_refused_amount_is_explained_and_can_be_asked_again(self):
         self.bridge.other_holds.add(2000)
@@ -345,13 +371,14 @@ class OtherMealTests(WatchFixture):
     def test_the_same_amount_in_two_meals_is_refused_there_and_flagged_here(self):
         self.start()
         self.assertFalse(self.read()['by'][2000]['elsewhere'])
-        grants = self.authority.bootstrap('other', (Participant('A', 'Organizer', True), Participant('B', 'Diner B')))
-        self.assertEqual(len(grants.sessions), 2)
-        with self.authority._db:
-            self.authority._db.execute('''INSERT INTO payment_watches (meal_id,amount_sen,round,receiver_id,reference,
-                asked_at,state,reason) VALUES ('other',2000,1,'A','r',?,'REFUSED','SAME_AMOUNT_HELD')''', (self.now + 1,))
-        result = self.read()
-        self.assertEqual({a: w['elsewhere'] for a, w in result['by'].items()}, {2000: True, 2350: False})
+        self.authority.bootstrap('other', (Participant('A', 'Organizer', True), Participant('B', 'Diner B')))
+        # Before or after this one, refused or ended: a payment may belong to the other meal, for a week.
+        for state, age, blurred in (('REFUSED', -1, True), ('REFUSED', DAY, True), ('ENDED', 2 * DAY, True), ('ENDED', 8 * DAY, False)):
+            with self.subTest(state=state, age=age):
+                self.authority._db.execute('DELETE FROM payment_watches WHERE meal_id=?', ('other',))
+                self.authority._db.execute('''INSERT INTO payment_watches (meal_id,amount_sen,round,receiver_id,reference,
+                    asked_at,state) VALUES ('other',2000,1,'A','r',?,?)''', (self.now - age, state))
+                self.assertEqual({a: w['elsewhere'] for a, w in self.read()['by'].items()}, {2000: blurred, 2350: False})
 
 
 class OldDatabaseTests(WatchFixture):
@@ -360,9 +387,9 @@ class OldDatabaseTests(WatchFixture):
         self.authority._db.executescript('''
             ALTER TABLE peer_transfers ADD COLUMN written_off_sen INTEGER NOT NULL DEFAULT 0
                 CHECK(typeof(written_off_sen)='integer' AND written_off_sen BETWEEN 0 AND 9);
-            CREATE TRIGGER peer_transfers_written_off_fixed BEFORE UPDATE ON peer_transfers
+            CREATE TRIGGER prevent_peer_transfers_write_off_tamper BEFORE UPDATE ON peer_transfers
                 WHEN NEW.written_off_sen IS NOT OLD.written_off_sen
-                BEGIN SELECT RAISE(ABORT, 'written_off_sen is fixed'); END;''')
+                BEGIN SELECT RAISE(FAIL, 'immutable transfer columns cannot be modified'); END;''')
         self.authority.close()
         self.authority = Authority(self.path, clock=lambda: self.now)
         self.web = self.make_web()

@@ -208,7 +208,7 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 # unauthenticated redeem/claim/inspect routes never resolve. POST join-requests (create)
 # is excluded at the call site.
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
-    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo|organizer-claims'
+    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo|payment-watch|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
     r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?'
     r'|transfer-screenshots/[^/]+)')

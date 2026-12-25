@@ -371,6 +371,13 @@ async function main() {
 
     console.log('[2/7] Alice starts with the keyboard and keeps a half-filled form; Bob sees the notice, not a count...');
     await alice.ev("document.getElementById('transfer-amount-input').value = '3.21'; document.getElementById('transfer-note-input').value = 'half typed'; true");
+    // The server starts the watches, but its answer gets lost on the way to the page.
+    await alice.ev(`window.__fetch = window.fetch; window.fetch = async (u, o) => {
+      const r = await __fetch(u, o);
+      if (!String(u).includes('payment-watch')) return r;
+      window.fetch = __fetch;
+      throw new TypeError('lost');
+    }; true`);
     await alice.ev("document.getElementById('payment-watch-start-btn').focus(); true");
     await press(alice.page, 'Enter', 13, '\r');
     await says(alice, row(2000), 'No payment of RM 20.00 seen yet (2 expected). Watching until');
@@ -413,10 +420,14 @@ async function main() {
     assert((await alice.ev('__asked.join()')).includes("Did Cara pay you RM 20.00?"), 'the question');
     assert((await alice.ev('__asked.join()')).includes("Press OK only if TNG shows Cara's name on it."), 'the question asks for the name');
     assert((await alice.ev('__snap()')).transfers.length === 0, 'nothing recorded after Cancel');
-    await alice.ev('window.__answer = true; true');
+    await alice.ev(`window.__answer = true; window.__late = [];
+      new MutationObserver(() => {
+        if (state.snapshot.transfers.length && document.getElementById('watch-confirm-bob')) __late.push(1);
+      }).observe(document.body, { childList: true, subtree: true }); true`);
     await alice.click('#watch-confirm-cara');
     // One payment was seen and it is confirmed now: Bob must not look paid.
-    await says(alice, row(2000), '1 of 2 payments of RM 20.00 seen. 1 already confirmed, 0 left to check.');
+    await says(alice, row(2000), '1 of 2 payments of RM 20.00 seen. 1 of this amount already confirmed. If that was cash or an earlier payment, check TNG again.');
+    assert(await alice.ev('__late.length') === 0, 'not even for a moment a button for Bob');
     assert(await confirmable(alice) === 'dan', `no button for Bob: ${await confirmable(alice)}`);
     await silent(alice, row(2000), 'Only Bob', 'no hint at Bob');
     const transfers = (await alice.ev('__snap()')).transfers;

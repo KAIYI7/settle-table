@@ -26,6 +26,7 @@ WATCH_FIELDS = frozenset({'reference', 'watchId', 'amountMinor', 'status', 'seen
 REFUSALS = frozenset({'SAME_AMOUNT_HELD', 'REQUEST_CAPACITY'})
 MAX_AMOUNT_SEN = 1_000_000  # the bridge's own limit
 MAX_ROUNDS = 20
+ELSEWHERE_SECONDS = 7 * 86_400  # how long another meal with the same amount blurs a count
 _wire_slot = threading.Lock()
 _COLUMNS = ('amount_sen', 'round', 'receiver_id', 'reference', 'asked_at', 'state', 'reason', 'watch_id', 'started_at',
             'ends_at', 'seen', 'unclear', 'checked_at')
@@ -105,14 +106,16 @@ def _startable(ctx):
 
 def _projection(authority, ctx, checks=None, last_check=None, retry_after=None):
     """What the organizer sees. ``confirmed``: payments of exactly this amount to the organizer, from
-    anyone, recorded since the watch was asked for and not reversed. The rest of ``seen`` is still to be checked."""
+    anyone, recorded since the watch began and not reversed. The rest of ``seen`` is still to be checked."""
     db, watches = authority._db, []
     for amount, row in sorted(ctx['rows'].items()):
+        # A start without an answer keeps its first time, but the bridge may have begun much later.
+        since = max(row['asked_at'], _epoch(row['started_at']) if row['started_at'] else 0)
         confirmed = db.execute('''SELECT COUNT(*) FROM peer_transfers WHERE meal_id=? AND receiver_id=? AND amount_sen=?
-            AND status='confirmed' AND created_at>=?''', (ctx['meal_id'], ctx['actor'], amount, row['asked_at'])).fetchone()[0]
-        # Another meal wanted the same amount while this watch held it: a payment may belong to that one.
-        elsewhere = db.execute('''SELECT 1 FROM payment_watches WHERE meal_id<>? AND amount_sen=? AND state='REFUSED'
-            AND reason='SAME_AMOUNT_HELD' AND asked_at>=? LIMIT 1''', (ctx['meal_id'], amount, row['asked_at'])).fetchone()
+            AND status='confirmed' AND created_at>=?''', (ctx['meal_id'], ctx['actor'], amount, since)).fetchone()[0]
+        # Another meal lately had the same amount: a payment may belong to that one.
+        elsewhere = db.execute('''SELECT 1 FROM payment_watches WHERE meal_id<>? AND amount_sen=? AND asked_at>=?
+            LIMIT 1''', (ctx['meal_id'], amount, authority._now() - ELSEWHERE_SECONDS)).fetchone()
         seen = row['seen'] or 0
         watches.append({
             'amount_sen': amount, 'round': row['round'], 'state': row['state'], 'reason': row['reason'],
@@ -149,6 +152,9 @@ def _apply(authority, ctx, row, observation):
         _update(authority, ctx, row, state='STOPPED', reason='LOST', checked_at=now)
     elif code in REFUSALS:
         _update(authority, ctx, row, state='REFUSED', reason=code, checked_at=now)
+    elif code == 'REFERENCE_NOT_FOUND':
+        # The start never reached the bridge.
+        _update(authority, ctx, row, state='REFUSED', reason='NOT_STARTED', checked_at=now)
     elif code == 'REFERENCE_CONFLICT':
         _update(authority, ctx, row, state='STOPPED', reason='MISMATCH', checked_at=now)
     return True

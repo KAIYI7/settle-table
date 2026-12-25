@@ -2124,6 +2124,10 @@ document.addEventListener('visibilitychange', () => {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
     resumeCheckoutDemoReads();
+    if (state.paymentWatch) {
+      outdatePaymentWatch();
+      updateMealUI();
+    }
     loadPaymentWatch();
   }
 });
@@ -2235,6 +2239,10 @@ async function fetchSnapshot(force = false) {
       }
       noticePayChanges(prevSnap, snap);
       noticeShotChanges(prevSnap, snap);
+      const watchChanged = Boolean(prevFinalized) && snap.finalized
+        && (checkoutDemoSuggestionKey(prevSnap) !== checkoutDemoSuggestionKey(snap)
+          || JSON.stringify(prevSnap.watched_amounts) !== JSON.stringify(snap.watched_amounts));
+      if (watchChanged) outdatePaymentWatch();
       if (force || hasChanged) {
         updateMealUI();
         if (snap.finalized && !prevFinalized) {
@@ -2248,8 +2256,8 @@ async function fetchSnapshot(force = false) {
       if (prevFinalized && snap.finalized
           && checkoutDemoSuggestionKey(prevSnap) !== checkoutDemoSuggestionKey(snap)) {
         loadCheckoutDemo(snap, false);
-        loadPaymentWatch();
       }
+      if (watchChanged) loadPaymentWatch();
       if (state.allocationConflictPending) {
         state.allocationConflictPending = false;
         showAlert('⚠️ Allocation Conflict: Latest state reloaded. Review the allocations before trying again.', 'conflict');
@@ -5393,7 +5401,12 @@ function resetPaymentWatch() {
 function schedulePaymentWatch(delay = PAYMENT_WATCH_POLL_MS) {
   clearTimeout(state.paymentWatchTimer);
   const open = (state.paymentWatch?.watches || []).some(w => ['ASKED', 'WATCHING'].includes(w.state));
-  state.paymentWatchTimer = open && document.visibilityState !== 'hidden' ? setTimeout(() => loadPaymentWatch(), delay) : null;
+  state.paymentWatchTimer = (open || delay !== PAYMENT_WATCH_POLL_MS) && document.visibilityState !== 'hidden' ? setTimeout(() => loadPaymentWatch(), delay) : null;
+}
+
+/** Before a redraw: money or time moved on, so the shown count may no longer offer a confirm button. */
+function outdatePaymentWatch() {
+  if (state.paymentWatch) state.paymentWatch = { ...state.paymentWatch, watches: state.paymentWatch.watches.map(w => ({ ...w, fresh: false })) };
 }
 
 /** Reads the counts, or with `start` asks the bridge to watch every amount owed now. */
@@ -5410,22 +5423,28 @@ async function loadPaymentWatch(start = false) {
   state.paymentWatchBusy = start ? 'start' : 'read';
   if (start) updateMealUI();
   try {
-    const { payment_watch: next } = await apiCall(`/api/meals/${encodeURIComponent(state.mealId)}/payment-watch`, start ? 'POST' : 'GET', start ? {} : null);
+    const { payment_watch: next } = await apiCall(`/api/meals/${encodeURIComponent(state.mealId)}/payment-watch`, start ? 'POST' : 'GET', start ? {} : null, {}, 30000);
     if (state.paymentWatchEpoch !== epoch) return;
     if (next.last_check === 'BUSY') delay = (next.retry_after || 2) * 1000;
-    // Another read was under way: keep what is shown and ask again.
-    if (next.last_check !== 'BUSY' || !state.paymentWatch) state.paymentWatch = next;
+    state.paymentWatch = next;
+    if (state.paymentWatchAgain) outdatePaymentWatch(); // something changed while this was on its way
     if (start && next.last_check === 'BUSY') showAlert('Another check was running. Press Start again.', 'conflict');
   } catch (err) {
     if (state.paymentWatchEpoch !== epoch) return;
-    if (start && err.code === 'payment_watch_not_available') {
-      showAlert('Balances changed, so nothing was started. Check the amounts and try again.', 'conflict');
-    } else if (start) {
-      showAlert('No answer. Watching may have started: the list below shows it once the connection is back.', 'conflict');
+    if (err.status === 401 || err.status === 403) {
+      resetPaymentWatch(); // no more reads, and no old counts, without access
+      updateMealUI();
+      return;
     }
-    // Never offer to confirm from a count that could not be read.
-    const old = state.paymentWatch || { available: true, startable: [], watches: [] };
-    state.paymentWatch = { ...old, last_check: 'UNAVAILABLE', watches: old.watches.map(w => ({ ...w, fresh: false })) };
+    if (start && err.code === 'payment_watch_not_available') {
+      showAlert('Nothing was started: these amounts are already watched, or the balances changed.', 'conflict');
+      state.paymentWatchAgain = true;
+    } else if (start) {
+      showAlert('No answer. Watching may have started: the list shows it once the connection is back.', 'conflict');
+    }
+    state.paymentWatch = { ...(state.paymentWatch || { available: true, startable: [], watches: [] }), last_check: 'UNAVAILABLE' };
+    outdatePaymentWatch();
+    delay = 5000; // also without a known watch: the lost answer may have started one
   } finally {
     if (state.paymentWatchEpoch === epoch) {
       state.paymentWatchBusy = false;
@@ -5456,6 +5475,7 @@ function paymentWatchLines(w, nameOf, reporters) {
   const expected = w.owing.length + w.confirmed;
   if (w.state === 'ASKED') return [`The bridge has not answered yet, so ${rm} may not be watched. Press Start to ask again.`];
   if (w.state === 'REFUSED') {
+    if (w.reason === 'NOT_STARTED') return [`The request did not reach the bridge, so ${rm} is not watched. Press Start to ask again.`];
     return [w.reason === 'SAME_AMOUNT_HELD'
       ? `${rm} is already watched for another meal, for up to 24 hours. It is not counted here. Check TNG for this amount.`
       : `The bridge can't take more amounts, so ${rm} is not watched. Check TNG for this amount.`];
@@ -5463,7 +5483,9 @@ function paymentWatchLines(w, nameOf, reporters) {
   if (!w.seen) lines.push(`No payment of ${rm} seen${w.state === 'WATCHING' ? ' yet' : ''}${w.owing.length ? ` (${expected} expected)` : ''}.`);
   else if (w.seen > expected) lines.push(`${w.seen} payments of ${rm} seen, but only ${expected} expected. One may be from someone else, or counted twice.`);
   else lines.push(`${w.seen} of ${expected} payments of ${rm} seen.`);
-  if (w.seen && w.confirmed) lines.push(`${w.confirmed} already confirmed, ${w.to_check} left to check.`);
+  if (w.seen && w.confirmed) {
+    lines.push(`${w.confirmed} of this amount already confirmed.${w.owing.length && !w.to_check ? ' If that was cash or an earlier payment, check TNG again.' : ''}`);
+  }
   if (w.to_check && w.owing.length) {
     // A name only when nobody else can have been counted here.
     lines.push(w.owing.length === 1 && !w.confirmed
