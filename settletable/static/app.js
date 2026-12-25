@@ -4824,9 +4824,67 @@ function simulationHint(result, participant, snap) {
   return `This simulated payment ${result === 'DECLINED' ? 'was declined' : 'failed'} and can't be tried again, ${next}.`;
 }
 
-function renderSimulationControl(participant, snap) {
-  if (!snap.payment_simulation_enabled || (!snap.is_organizer && participant.id !== snap.current_participant_id)
-      || snap.inactive_participant_ids?.includes(participant.id)) return '';
+/** The whole share of each person who has one in the finalized calculation: participant id to sen. */
+function finalShares(snap) {
+  const shares = new Map();
+  const consumption = snap.calculation?.consumption;
+  for (const entry of Array.isArray(consumption) ? consumption : []) {
+    if (entry && entry.participant_id !== undefined && entry.sen !== undefined) {
+      shares.set(entry.participant_id, entry.sen);
+    }
+  }
+  return shares;
+}
+
+/** Whose simulated payment this reader may see: a diner only their own, the organizer every active person's. */
+function simulationPeople(snap) {
+  if (!snap.payment_simulation_enabled) return [];
+  const shares = finalShares(snap);
+  return (snap.participants ?? [])
+    .filter(p => shares.has(p.id) && (snap.is_organizer || p.id === snap.current_participant_id)
+      && !snap.inactive_participant_ids?.includes(p.id))
+    .map(participant => ({ participant, sen: shares.get(participant.id) }));
+}
+
+/**
+ * Approved simulated payments, on a line of their own next to the real funding status. Display only:
+ * nothing may add this sum to the funding, the progress bar or a balance.
+ */
+function renderSimulatedLine(snap) {
+  const people = simulationPeople(snap).filter(({ sen }) => sen > 0);
+  const approved = people.filter(({ participant }) => state.paymentSimulations.get(participant.id)?.state === 'AUTHORIZED');
+  if (!approved.length) return '';
+  const sum = formatSen(approved.reduce((total, { sen }) => total + sen, 0));
+  const what = snap.is_organizer
+    ? `${sum} approved in KaiPay at the last check (${approved.length} of ${people.length} ${people.length === 1 ? 'person' : 'people'})`
+    : `your ${sum} was approved in KaiPay`;
+  return `<p id="simulated-funding-line" class="simulated-line">Simulated: ${what}. Not real money, so it isn't counted here.</p>`;
+}
+
+// Once the bill is funded nothing is left to pay, so only a row that says something is worth showing.
+const SIMULATION_STATES_WHEN_FUNDED = ['AUTHORIZED', 'DECLINED', 'FAILED', 'CONFLICT', 'UNEXPECTED_STATUS', 'PENDING',
+  'REQUEST_UNKNOWN', 'UNAVAILABLE'];
+
+/** The KaiPay demo of the restaurant card. It is no way to pay the bill, and the page says so. */
+function renderSimulationSection(snap) {
+  const billOpen = snap.funding.unfunded_sen > 0;
+  const people = simulationPeople(snap).filter(({ participant }) => billOpen
+    || SIMULATION_STATES_WHEN_FUNDED.includes(state.paymentSimulations.get(participant.id)?.state));
+  if (!people.length) return '';
+  return `
+      <section id="kaipay-demo-section" class="simulation-section" aria-labelledby="kaipay-demo-heading">
+        <h4 id="kaipay-demo-heading">Demo: pay the restaurant with KaiPay</h4>
+        <p class="simulation-notice">Simulation only. No money moves and the bill stays as it is. The demo always uses the whole share.</p>
+        <ul class="simulation-people">
+          ${people.map(({ participant, sen }) => `<li>
+            <div class="simulation-person"><strong>${escapeHtml(participant.name)}</strong> <span class="simulation-share">${formatSen(sen)}</span></div>
+            ${renderSimulationControl(participant, snap, billOpen)}
+          </li>`).join('')}
+        </ul>
+      </section>`;
+}
+
+function renderSimulationControl(participant, snap, billOpen) {
   const value = state.paymentSimulations.get(participant.id);
   const busy = state.paymentBusy.has(participant.id);
   const checkout = Boolean(snap.payment_checkout_enabled);
@@ -4841,8 +4899,8 @@ function renderSimulationControl(participant, snap) {
   const fromCallback = value?.source === 'callback' && ['AUTHORIZED', 'DECLINED', 'FAILED'].includes(value.state);
   const terminal = ['NO_PAYMENT_NEEDED', 'AUTHORIZED', 'DECLINED', 'FAILED', 'CONFLICT', 'UNEXPECTED_STATUS'].includes(value?.state);
   // Offered only once the status was read, so never next to a payment that is already there.
-  const canPay = checkout && value && !terminal && !value.paymentId;
-  const canInitiate = !checkout && snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
+  const canPay = billOpen && checkout && value && !terminal && !value.paymentId;
+  const canInitiate = billOpen && !checkout && snap.is_organizer && !terminal && (!value?.exists || value?.state === 'NOT_SENT' || value?.refreshed);
   const status = busy ? (state.paymentLeavingId === participant.id ? 'Opening KaiPay…' : 'Checking simulation…')
     : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '');
   // Approved, declined and failed differ by icon and words, not only by colour.
@@ -4855,7 +4913,7 @@ function renderSimulationControl(participant, snap) {
     </div>` : `<span class="simulation-status" role="status">${status}</span>`}
     ${value?.observedAt ? `<span class="simulation-observed">Last observed ${escapeHtml(new Date(value.observedAt * 1000).toLocaleTimeString())}</span>` : ''}
     <div class="simulation-actions">
-      ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>Pay with KaiPay</button>` : ''}
+      ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>Pay with KaiPay (demo)</button>` : ''}
       ${canInitiate ? `<button type="button" class="btn btn-secondary" data-simulation-action="initiate" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>${value?.exists && value.state !== 'NOT_SENT' ? 'Retry same simulation' : 'Simulate authorization'}</button>` : ''}
       <button type="button" class="btn btn-secondary" data-simulation-action="refresh" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>Refresh status</button>
     </div>
@@ -5707,12 +5765,7 @@ function renderFinalizedCalculation(snap) {
     `;
   }
 
-  const consumptionMap = new Map();
-  for (const entry of calc.consumption) {
-    if (entry && entry.participant_id !== undefined && entry.sen !== undefined) {
-      consumptionMap.set(entry.participant_id, entry.sen);
-    }
-  }
+  const consumptionMap = finalShares(snap);
 
   let grandTotalSen = snap.receipt?.total_sen;
   if (grandTotalSen === null || grandTotalSen === undefined) {
@@ -5731,7 +5784,7 @@ function renderFinalizedCalculation(snap) {
     const totalSen = consumptionMap.get(p.id);
     return `
       <tr>
-        <td><strong>${escapeHtml(p.name)}</strong> ${p.organizer ? '(Organizer)' : ''}${renderSimulationControl(p, snap)}</td>
+        <td><strong>${escapeHtml(p.name)}</strong> ${p.organizer ? '(Organizer)' : ''}</td>
         <td class="amount" style="color: #6ee7b7; font-weight: 700;">${formatSen(totalSen)}</td>
       </tr>
     `;
@@ -5781,7 +5834,6 @@ function renderFinalizedCalculation(snap) {
     <div id="apportionment-section" class="card">
       <div id="apportionment-heading" class="card-title workflow-section-heading" style="color: var(--accent-emerald);" tabindex="-1">Final Apportionment Summary</div>
       <p class="card-desc">Final share per participant.</p>
-      ${snap.payment_simulation_enabled ? '<p class="simulation-notice">Simulation only — no money moved; reimbursement unchanged.</p>' : ''}
 
       <div style="overflow-x: auto; -webkit-overflow-scrolling: touch;">
         <table class="breakdown-table">
@@ -6191,7 +6243,7 @@ function renderRestaurantFundingCard(snap) {
       <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
         <span style="color: #60a5fa;">💳 Restaurant Payers & Bill Funding</span>
         ${badgeHtml}
-      </div>
+      </div>${renderSimulatedLine(snap)}
       <p class="card-desc">
         Record how much each person paid at the counter to reconcile who covered the bill.
       </p>
@@ -6249,7 +6301,7 @@ function renderRestaurantFundingCard(snap) {
       </div>
 
       <!-- Pending Contributions Section -->
-      ${pendingContribHtml}
+      ${pendingContribHtml}${renderSimulationSection(snap)}
 
       <!-- Diner I Paid Counter Toggle & Form -->
       ${(!snap.is_organizer && status !== 'fully_funded' && currentUserId) ? `
