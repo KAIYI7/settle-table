@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-25 — Production deploy of PR #96 and PR #99 to #103
+
+**Decision: DEPLOYED / HEALTHY.** The owner asked for this deploy once the half-typed amount bug was fixed. Payback mode and the KaiPay simulation are off on the public site; the visible changes there are the kept payment forms.
+
+| Check | Result |
+| --- | --- |
+| Version | Image `a6a04a30f0c9` from `4402c14`, whose files equal the PR head `60e538d`; hosted CI passed on that head, and 1,238 Python tests passed locally. Previous image `3555cf83d525` kept as `settletable:pre-payback-20261225` |
+| Review | PR #103: independent review, one medium finding (a saved counter report could be sent twice after a lost answer), fixed with a test and approved at a second look |
+| Backup | Database and photos in `C:/Users/user/SettleTableBackups/pre-payback-20261225`, taken with the app running and writes locked |
+| Rehearsal | The new image started on a copy of the backup without a network and added the column `peer_transfers.written_off_sen` |
+| Data | Integrity check ok; meals, participants, accounts, reimbursements and photos have the same number of rows before and after |
+| Live site | Healthy after 9 s; 13 of 13 smoke checks; `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` and `style.css` match the commit; the same features are on as before |
+| Not checked | The kept forms on the live site itself, a real phone, and browsers other than Chrome |
+
 ## 2026-12-24 — Browser test reliability (PR #97 and PR #98)
 
 **Decision: PASS / MERGED / NOTHING TO DEPLOY.** The owner approved both merges on 2026-12-24. Only `tools/` and `tests/` change. Risk class **MEDIUM**. [PR #97](https://github.com/KAIYI7/settle-table/pull/97) gives seven browser scripts free ports, a time limit for Chrome and a better failure report. [PR #98](https://github.com/KAIYI7/settle-table/pull/98) makes the scripts check a snapshot only after a new read is on the page, frees the ports of three more scripts, and lets the local test server answer each connection in its own thread.
