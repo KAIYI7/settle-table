@@ -196,6 +196,15 @@ class SeparatePaymentTests(WriteOffFixture):
         self.ok(self.confirm(report, separate_payment=True, write_off_sen=1))
         self.assertEqual(self.balances()['B'], 0)
 
+    def test_another_reduction_that_would_settle_a_changed_debt(self):
+        """The amount is right and the sum is the whole debt, but only 1 sen was taken off."""
+        earlier = self.record(1200)
+        self.assertEqual(self.own()['pay_sen'], 799)
+        self.do(ReverseTransfer, earlier)
+        self.record(1199)
+        self.assertEqual(self.balances()['B'], -801)
+        self.unchanged(lambda: self.direct(799, separate_payment=True, write_off_sen=2))
+
     def test_an_exact_amount_that_already_counts(self):
         """The debt and the suggestion equal the share again, but this amount was confirmed before."""
         earlier = self.record(1200)
@@ -260,6 +269,18 @@ class ConditionTests(WriteOffFixture):
         self.unchanged(lambda: self.direct(1990, separate_payment=True, write_off_sen=5))
         self.do(ReverseTransfer, earlier)
         self.ok(self.confirm(report, write_off_sen=1))
+
+    def test_another_amount_that_would_settle_a_changed_debt(self):
+        """The reduction is right and the sum is the whole debt, but nobody was asked for this amount."""
+        self.own()
+        self.record(5)
+        self.unchanged(lambda: self.direct(1994, separate_payment=True, write_off_sen=1))
+
+    def test_a_checkout_for_another_receiver(self):
+        """No request can store such a checkout, so the row is changed by hand."""
+        self.own()
+        self.authority._db.execute("UPDATE checkout_demos SET receiver_id='D'")
+        self.unchanged(lambda: self.direct(1999, write_off_sen=1))
 
     def test_a_debt_that_is_now_owed_to_someone_else(self):
         """The debt still equals the share, but it is not suggested to the organizer any more."""

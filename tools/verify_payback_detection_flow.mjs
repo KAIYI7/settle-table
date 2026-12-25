@@ -594,6 +594,17 @@ async function main() {
     await asksNothing('no request to pay while waiting');
     await alice.wait(`document.querySelector('.exact-report-row ${line('bob')}')`); // the line moves under the report
     await says(alice, 'bob', earlier('RM 19.99'));
+    // The page says that the last sen closes only if every condition it can see holds.
+    const closes = (change, amount = 1999) => alice.ev(`(() => { const s = structuredClone(state.snapshot), kept = state.checkoutDemo;
+      const d = structuredClone(kept), i = d.intents.find((x) => x.senderId === 'bob'), debt = s.settlement.outstanding_net_balances.find((b) => b.participant_id === 'bob');
+      const asked = s.settlement.suggested_transfers.find((t) => t.sender_id === 'bob'); let to = 'alice';
+      ${change}; state.checkoutDemo = d; const sen = exactWriteOff(s, 'bob', to, ${amount}); state.checkoutDemo = kept; return sen; })()`);
+    assert(await closes('') === 1, 'all conditions hold');
+    for (const [change, amount] of [['', 1998], ['', 2000], ["to = 'cara'"], ['s.payback_enabled = false'], ['s.is_organizer = false'], ['i.checkoutId = null'],
+      ["i.receiverId = 'cara'"], ['debt.outstanding_net_balance_sen = -2001'], ['asked.amount_sen = 1500'], ['s.settlement.suggested_transfers = []'],
+      ["s.transfers.push({ sender_id: 'bob', receiver_id: 'alice', amount_sen: 1999, status: 'confirmed' })"], ['d.intents = []']]) {
+      assert(await closes(change, amount) === 0, `nothing closes: ${change || amount}`);
+    }
     await alice.ev('window.__asked = []; true');
     await alice.click('.confirm-pending-transfer-btn');
     await alice.wait("state.snapshot.transfers.some((t) => t.sender_id === 'bob' && t.amount_sen === 1999)");
