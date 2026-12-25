@@ -22,6 +22,15 @@
 }
 
 .simulation-notice { color: var(--text-main); margin: 12px 0; font-size: 0.9rem; }
+.simulation-section { margin-top: 1.25rem; padding: 0.85rem; border: 1px dashed var(--text-muted); border-radius: 8px; }
+.simulation-section h3 { margin: 0; font-size: 0.95rem; }
+.simulation-section .simulation-notice { margin: 6px 0 0; padding: 0; }
+.simulation-people { list-style: none; margin: 0; padding: 0; }
+.simulation-people > li { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.simulation-person { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; max-width: 30rem; }
+.simulation-person strong { min-width: 0; overflow-wrap: anywhere; }
+.simulation-share { font-variant-numeric: tabular-nums; }
+.simulated-line { margin: 0 0 12px; padding: 6px 10px; border: 1px dashed var(--text-muted); border-radius: var(--radius-sm); color: var(--text-main); font-size: 0.85rem; overflow-wrap: anywhere; }
 .allocation-simulation { margin-top: 10px; max-width: 30rem; font-size: 0.85rem; font-weight: 400; }
 .simulation-status, .simulation-observed { display: block; overflow-wrap: anywhere; }
 .simulation-observed { color: var(--text-muted); font-size: 0.8rem; margin-top: 3px; }

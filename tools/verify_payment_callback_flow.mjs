@@ -311,7 +311,7 @@ async function main() {
     const b = browserHelpers(chrome.page);
     await chrome.page.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
 
-    console.log('[1/5] A finalized bill of RM 40 for Alice and Bob...');
+    console.log('[1/6] A finalized bill of RM 40 for Alice and Bob...');
     await b.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await b.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: 'Bob', organizer: false }] })`);
@@ -345,12 +345,12 @@ async function main() {
       return [...kaipay.payments].find(([reference]) => !known.has(reference))[1];
     };
 
-    console.log("[2/5] Bob's simulation is accepted, and the poll stays pending...");
+    console.log("[2/6] Bob's simulation is accepted, and the poll stays pending...");
     await open();
     const before = await bill();
     const payment = await initiate('bob');
 
-    console.log('[3/5] The page is closed; KaiPay reports the result...');
+    console.log('[3/6] The page is closed; KaiPay reports the result...');
     await chrome.page.navigate('about:blank');
     await sendCallback(O, payment, 'payment.authorized', 'AUTHORIZED');
     await open();
@@ -358,7 +358,9 @@ async function main() {
     assert(await b.text(`${control('bob')} [role="status"] .simulation-hint`) === 'Simulation only: no money moved and the bill is unchanged.',
       'the approved result says that no money moved');
     assert(await b.ev(`!document.querySelector('${control('bob')} [data-simulation-action="initiate"]')`), 'nothing left to request');
-    assert((await b.text('.simulation-notice')).includes('Simulation only'), 'the notice stays');
+    assert((await b.text('#restaurant-funding-card #kaipay-demo-section .simulation-notice')).includes('Simulation only'), 'the notice stays');
+    assert(await b.text('#simulated-funding-line') ===
+      "Simulated: RM 20.00 approved in KaiPay at the last check (1 of 2 people). Not real money, so it isn't counted here.", 'the simulated line');
     for (const width of [320, 375]) {
       await chrome.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });
       assert(await b.ev('document.documentElement.scrollWidth - window.innerWidth') <= 0, `no sideways scrolling at ${width}px`);
@@ -366,17 +368,47 @@ async function main() {
     await b.ev(`document.querySelector('${control('bob')}').scrollIntoView({ block: 'center' }); true`);
     await screenshot(chrome.page, 'callback-approved-375');
 
-    console.log('[4/5] A callback for another amount asks for a review...');
+    console.log('[4/6] A callback for another amount asks for a review...');
     await sendCallback(O, await initiate('alice'), 'payment.declined', 'DECLINED', 1);
     await refresh('alice');
     await shows('alice', 'Request conflict — operator review needed');
 
-    console.log('[5/5] KaiPay stops: the result stays, and the bill never changed...');
+    console.log('[5/6] KaiPay stops: the result stays, and the bill never changed...');
     await kaipay.stop();
     kaipay = null;
     await open();
     await shows('bob', 'Simulated authorization approved, confirmed by callback');
     assert(await bill() === before, 'funding, settlement and revision are unchanged');
+
+    console.log('[6/6] The bill is paid and the meal is opened in a background tab, without "Pay with KaiPay"...');
+    await apply("() => ({ kind: 'RecordContribution', participant_id: 'alice', amount_sen: 4000, payment_method: 'cash' })");
+    await chrome.page.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__shown = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { get: () => window.__shown });
+      window.__statusReads = 0; // counted when they start: with KaiPay gone, an answer takes a while
+      const ask = window.fetch; window.fetch = (url, ...rest) => {
+        if (String(url).endsWith('/payment-simulation')) window.__statusReads++;
+        return ask(url, ...rest);
+      };` });
+    const turn = (to) => b.ev(`window.__shown = '${to}'; document.dispatchEvent(new Event('visibilitychange')); true`);
+    const statusReads = () => b.ev('window.__statusReads');
+    const settle = () => new Promise((r) => setTimeout(r, 1000));
+    await b.load(`${O}/#/meal/${MEAL}`, "document.getElementById('restaurant-funding-card')");
+    await settle();
+    assert(await b.ev('settletable.state.snapshot.payment_simulation_enabled === true && !settletable.state.snapshot.payment_checkout_enabled'),
+      'only the simulation is on');
+    assert(await b.ev("settletable.state.snapshot.funding.unfunded_sen") === 0, 'the bill is paid');
+    assert(await statusReads() === 0 && !await b.ev("document.querySelector('#kaipay-demo-section, #simulated-funding-line')"),
+      'nothing was read in the background, so nothing is shown');
+    await turn('visible');
+    await shows('bob', 'Simulated authorization approved, confirmed by callback');
+    await shows('alice', 'Request conflict — operator review needed');
+    assert((await b.text('#simulated-funding-line'))?.includes('RM 20.00 approved'), 'the simulated line is there without a reload');
+    assert(await b.ev("!document.querySelector('[data-simulation-action=\"initiate\"]')"), 'nothing to request on a paid bill');
+    assert(await statusReads() === 2, `one read for each person, not ${await statusReads()}`);
+    await turn('hidden');
+    await turn('visible');
+    await settle();
+    assert(await statusReads() === 2, `showing the tab again reads nothing more, but there are ${await statusReads()} reads`);
 
     console.log('PASS: payment callback E2E');
   } finally {
