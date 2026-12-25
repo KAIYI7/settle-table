@@ -264,7 +264,7 @@ async function tabTo(who, selector) {
 }
 
 const MEAL = 'payback-e2e-3c1d';
-const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000 };
+const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000, jay: 4000 };
 const PEOPLE = Object.keys(SHARES);
 const NAME = (id) => id[0].toUpperCase() + id.slice(1);
 const NOTICE = "The organizer's phone reads its own TNG payment notifications to help find your payment. TNG shows the organizer your name and amount. From the notification, SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
@@ -604,6 +604,25 @@ async function main() {
     console.log('[10/10] Late and coming back: still "Don\'t pay again"; finished amounts are not read...');
     await alice.click('.decline-pending-transfer-btn');
     await alice.wait("!document.querySelector('.exact-report-row')");
+    // Jay's exact amount is counted, and then the debt is the very same number again.
+    const pay = (sender, amount) => alice.ev(`__apply('RecordTransfer', () => ({ sender_id: '${sender}', receiver_id: 'alice', amount_sen: ${amount}, note: null, separate_payment: true }))`);
+    const jayOwes = (sen) => alice.wait(`state.snapshot.settlement.suggested_transfers.find((t) => t.sender_id === 'jay')?.amount_sen === ${sen}`);
+    await pay('jay', 1700);
+    await jayOwes(2300);
+    await set('jay');
+    await says(alice, 'jay', 'No TNG notification matched for RM 23.00 yet.');
+    await control('notification', { reference: await reference('jay') });
+    await refresh();
+    await says(alice, 'jay', seen('RM 23.00'));
+    await alice.click('#confirm-exact-jay');
+    await jayOwes(undefined);
+    await alice.ev(`__apply('ReverseTransfer', (s) => ({ transfer_id: s.transfers.find((t) => t.sender_id === 'jay' && t.amount_sen === 1700).transfer_id, reason: null }))`);
+    await jayOwes(1700);
+    // Nobody is asked for RM 23.00 twice, so the page is told that the debt is that number again.
+    assert(await alice.ev(`(() => { const st = { sender_id: 'jay', receiver_id: 'alice', amount_sen: 2300 };
+      return exactIntent('jay').state === 'EVIDENCE_DETECTED' && renderExactSuggestion(state.snapshot, st, 'Jay') === ''; })()`), 'a counted exact amount gives no line and no button again');
+    await pay('jay', 1700);
+    await jayOwes(undefined);
     const dan = await person(375);
     await join_(dan, 'dan');
     await exact(dan, 'ready');
