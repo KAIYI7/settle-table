@@ -358,7 +358,9 @@ async function main() {
     assert(await b.text(`${control('bob')} [role="status"] .simulation-hint`) === 'Simulation only: no money moved and the bill is unchanged.',
       'the approved result says that no money moved');
     assert(await b.ev(`!document.querySelector('${control('bob')} [data-simulation-action="initiate"]')`), 'nothing left to request');
-    assert((await b.text('.simulation-notice')).includes('Simulation only'), 'the notice stays');
+    assert((await b.text('#restaurant-funding-card #kaipay-demo-section .simulation-notice')).includes('Simulation only'), 'the notice stays');
+    assert(await b.text('#simulated-funding-line') ===
+      "Simulated: RM 20.00 approved in KaiPay at the last check (1 of 2 people). Not real money, so it isn't counted here.", 'the simulated line');
     for (const width of [320, 375]) {
       await chrome.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });
       assert(await b.ev('document.documentElement.scrollWidth - window.innerWidth') <= 0, `no sideways scrolling at ${width}px`);

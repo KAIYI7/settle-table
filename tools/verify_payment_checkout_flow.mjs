@@ -242,7 +242,7 @@ async function screenshot(page, name) {
 }
 
 const MEAL = 'checkout-e2e-7f8a9b';
-const PEOPLE = ['alice', 'bob', 'cara', 'dan', 'eve', 'fay', 'gil'];
+const PEOPLE = ['alice', 'bob', 'cara', 'dan', 'eve', 'fay', 'gil', 'hana'];
 
 const PAYER_PAGE = `<!doctype html><title>KaiPay</title><h1>Pay (simulation)</h1><p id="state">…</p>
 <button id="pay" hidden>Pay</button> <a id="back" hidden>Back to SettleTable</a>
@@ -414,7 +414,7 @@ async function main() {
       await p.load(`${O}/#/meal/${MEAL}`, "document.querySelector('.allocation-simulation')");
     };
 
-    console.log('[1/9] A finalized bill of RM 56 for seven people...');
+    console.log('[1/11] A finalized bill of RM 64 for eight people...');
     const alice = await person();
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: ${JSON.stringify(PEOPLE)}
@@ -428,7 +428,7 @@ async function main() {
     };
     await apply(`(f) => ({ kind: 'ReplaceReceipt', expected_financial_revision: f.fin, receipt: {
       items: ${JSON.stringify(PEOPLE)}.map((id) => ({ id, label: 'Set for ' + id, quantity: [1, 1], line_sen: 800 })),
-      adjustments: [], subtotal_sen: 5600, total_sen: 5600, included_tax_sen: 0 } })`);
+      adjustments: [], subtotal_sen: 6400, total_sen: 6400, included_tax_sen: 0 } })`);
     for (const who of PEOPLE) {
       await apply(`(f) => ({ kind: 'AssignParticipantQuantity', participant_id: '${who}', item_id: '${who}', quantity: 1,
         expected_item_revision: f.item['${who}'], expected_financial_revision: f.fin })`);
@@ -437,6 +437,20 @@ async function main() {
     await apply("(f) => ({ kind: 'Finalize', expected_financial_revision: f.fin })");
     const bill = () => alice.ev(`__get('/api/meals/${MEAL}/snapshot').then((r) => JSON.stringify([r.body.funding, r.body.settlement, r.body.financial_revision, r.body.calculation]))`);
     const before = await bill();
+    // The demo has one place, and what is real is read without it.
+    const SECTION = '#restaurant-funding-card #kaipay-demo-section';
+    const PAY_WORDS = 'Pay with KaiPay (demo)';
+    const line = (p) => p.text('#simulated-funding-line');
+    const people = (p) => p.ev(`[...document.querySelectorAll('${SECTION} [data-simulation-participant]')].map((e) => e.dataset.simulationParticipant).join()`);
+    const oneplace = async (p) => {
+      assert(await p.ev(`document.querySelectorAll('[data-simulation-participant]').length === document.querySelectorAll('${SECTION} [data-simulation-participant]').length`),
+        'the control is in the restaurant card and nowhere else');
+      assert(!/simulat|kaipay/i.test(await p.text('#apportionment-section')), 'the apportionment table keeps names and shares only');
+    };
+    const real = (p) => p.ev(`(() => { const card = document.getElementById('restaurant-funding-card').cloneNode(true);
+      card.querySelectorAll('#kaipay-demo-section, #simulated-funding-line').forEach((e) => e.remove());
+      return JSON.stringify([card.innerHTML.replace(/\\s+/g, ' '), document.getElementById('peer-settlement-card').innerHTML,
+        document.getElementById('apportionment-section').innerHTML]); })()`);
     const join_ = async (id, width) => {
       const inv = await alice.ev(`__post('/api/meals/${MEAL}/invitations', { participant_id: '${id}', invite_ttl: 3600 })`);
       const p = await person(width);
@@ -448,12 +462,18 @@ async function main() {
       return p;
     };
 
-    console.log('[2/9] Bob pays with the keyboard only, at 320 px...');
+    console.log('[2/11] Bob pays with the keyboard only, at 320 px...');
     const bob = await join_('bob', 320);
     await ready(bob, 'bob');
     assert(await bob.ev("document.querySelectorAll('.allocation-simulation').length") === 1, 'a diner sees only their own share');
     assert(!/Simulate authorization|Retry same|Not requested|not paid/i.test(await bob.text('#app')), 'the old wording is gone');
-    assert((await bob.text('.simulation-notice')) === 'Simulation only — no money moved; reimbursement unchanged.', 'the notice stays');
+    await oneplace(bob);
+    assert((await bob.text(`${SECTION} h4`)) === 'Demo: pay the restaurant with KaiPay', 'the heading says demo');
+    assert((await bob.text('.simulation-notice')) === 'Simulation only. No money moves and the bill stays as it is. The demo always uses the whole share.', 'the notice stays');
+    assert((await bob.text(`${SECTION} .simulation-person`)).replace(/\s+/g, ' ') === 'bob RM 8.00', 'the name and the whole share');
+    assert((await bob.text(pay('bob'))) === PAY_WORDS, 'the button says demo');
+    assert((await line(bob)) === null, 'nothing is approved yet');
+    const bobReal = await real(bob);
     for (const width of [320, 375, 1280]) {
       await bob.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: width < 1000 });
       const sizes = await bob.ev(`[document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.simulation-actions .btn')].map((b) => b.getBoundingClientRect().height)]`);
@@ -475,9 +495,11 @@ async function main() {
     await looks(bob, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
     assert(await stored(bob) === null, 'the return is used up');
     assert(!await bob.ev(`document.querySelector('${pay('bob')}')`), 'nothing left to pay');
+    assert((await line(bob)) === "Simulated: your RM 8.00 was approved in KaiPay. Not real money, so it isn't counted here.", `the line: ${await line(bob)}`);
+    assert(await real(bob) === bobReal, 'badge, progress, balances and settlement are as before');
     await screenshot(bob.page, 'checkout-approved-320');
 
-    console.log('[3/9] Cara: the button stays locked until the page is gone, and comes back unpaid...');
+    console.log('[3/11] Cara: the button stays locked until the page is gone, and comes back unpaid...');
     const cara = await join_('cara');
     await ready(cara, 'cara');
     // Chrome answers no debugger command while the next page is on its way, so the page checks itself:
@@ -533,7 +555,7 @@ async function main() {
     await ready(cara, 'cara');
     assert(await cara.ev(`document.activeElement === document.querySelector('${pay('cara')}')`), 'the keyboard is back on the button');
 
-    console.log('[4/9] Dan goes back with the browser, then forward, and is declined...');
+    console.log('[4/11] Dan goes back with the browser, then forward, and is declined...');
     const dan = await join_('dan');
     await ready(dan, 'dan');
     await dan.click(pay('dan'));
@@ -554,11 +576,16 @@ async function main() {
     await looks(dan, 'dan', 'declined', '✕', 'Simulated authorization declined', noRetry('was declined', ASK));
     assert(!await dan.ev(`document.querySelector('${pay('dan')}')`), 'a final result is not offered again');
 
-    console.log('[5/9] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
+    console.log('[5/11] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
     await open(alice);
     for (const id of ['alice', 'cara', 'eve', 'fay']) await ready(alice, id);
     await shows(alice, 'bob', 'Simulated authorization approved');
     await shows(alice, 'dan', 'Simulated authorization declined');
+    await oneplace(alice);
+    assert(await people(alice) === PEOPLE.join(), 'the organizer sees everybody');
+    const ONE = "Simulated: RM 8.00 approved in KaiPay at the last check (1 of 8 people). Not real money, so it isn't counted here.";
+    assert((await line(alice)) === ONE, `the line: ${await line(alice)}`);
+    const aliceReal = await real(alice);
     await looks(alice, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
     await looks(alice, 'dan', 'declined', '✕', 'Simulated authorization declined',
       noRetry('was declined', 'so agree with dan on how to settle this share'));
@@ -588,7 +615,7 @@ async function main() {
     await open(alice);
     await shows(alice, 'eve', 'Simulated authorization approved');
 
-    console.log('[6/9] A stranger with a real reference gets the start page and no access...');
+    console.log('[6/11] A stranger with a real reference gets the start page and no access...');
     const stranger = await person();
     await startPage(stranger, `?reference=${bobReference}`);
     await stranger.ev(`sessionStorage.setItem('settletable_checkout_return', JSON.stringify({ mealId: '${MEAL}', reference: '${bobReference}' })); true`);
@@ -600,7 +627,7 @@ async function main() {
     await stranger.ev("sessionStorage.setItem('settletable_checkout_return', '{'); true");
     await startPage(stranger, '?reference=x');
 
-    console.log('[7/9] KaiPay is switched off, or does not answer...');
+    console.log('[7/11] KaiPay is switched off, or does not answer...');
     await open(alice);
     await ready(alice, 'alice');
     kaipay.refuse = 404;
@@ -685,21 +712,33 @@ async function main() {
         const rgba = (c) => { const v = c.match(/[\\d.]+/g).map(Number); return [...v.slice(0, 3), v[3] ?? 1]; };
         const light = (c) => c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
           .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const card = rgba(getComputedStyle(document.getElementById('apportionment-section')).backgroundColor);
-        const table = document.querySelector('.breakdown-table').parentElement;
-        const ratios = [...document.querySelectorAll('.simulation-result')].flatMap((box) => {
-          const tint = rgba(getComputedStyle(box).backgroundColor);
-          const back = light([0, 1, 2].map((i) => tint[i] * tint[3] + card[i] * (1 - tint[3])));
-          return [...box.children].map((e) => { const front = light(rgba(getComputedStyle(e).color).slice(0, 3));
-            return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05); });
-        });
-        return [document.documentElement.scrollWidth - innerWidth, table.scrollWidth - table.clientWidth, ratios.length, Math.min(...ratios)]; })()`);
-      assert(seen[0] <= 0 && seen[1] <= 0 && seen[2] >= 12 && seen[3] >= 4.5, `results at ${width}px: ${seen}`);
+        // What is really behind a text: every tinted box on the way up, down to the page.
+        const behind = (e) => { const tints = [];
+          for (; e; e = e.parentElement) { const c = rgba(getComputedStyle(e).backgroundColor); tints.unshift(c); if (c[3] === 1) break; }
+          return tints.reduce((under, c) => under.map((v, i) => c[i] * c[3] + v * (1 - c[3])), [255, 255, 255]); };
+        const section = document.querySelector('${SECTION}');
+        const line = document.getElementById('simulated-funding-line');
+        const results = section.querySelectorAll('.simulation-result > *').length;
+        const texts = [line, ...section.querySelectorAll('h4, .simulation-notice, .simulation-person > *, .simulation-result > *, .simulation-status, .simulation-observed')];
+        const ratios = texts.map((e) => { const front = light(rgba(getComputedStyle(e).color).slice(0, 3)); const back = light(behind(e));
+          return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05); });
+        // A long name without spaces must not push anything out of its box either.
+        const { state, updateMealUI } = settletable; const kept = state.snapshot;
+        const wide = () => Math.max(...[line, section, ...section.querySelectorAll('li, .simulation-result, .simulation-actions')]
+          .map((e) => e.isConnected ? e.scrollWidth - e.clientWidth : 0));
+        const over = [document.documentElement.scrollWidth - innerWidth, wide()];
+        state.snapshot = { ...kept, participants: kept.participants.map((x) => ({ ...x, name: 'W'.repeat(60) })) };
+        updateMealUI();
+        const long = document.querySelector('${SECTION}');
+        over.push(document.documentElement.scrollWidth - innerWidth, long.scrollWidth - long.clientWidth);
+        state.snapshot = kept; updateMealUI();
+        return [Math.max(...over), results, ratios.length, Math.min(...ratios)]; })()`);
+      assert(seen[0] <= 0 && seen[1] >= 12 && seen[2] >= 30 && seen[3] >= 4.5, `results at ${width}px: ${seen}`);
       await alice.ev(`document.querySelector('${control('dan')}').scrollIntoView({ block: 'center' }); true`);
       await screenshot(alice.page, `checkout-results-organizer-${width}`);
     }
 
-    console.log('[8/9] Gil opens the meal in the background, and later stops the browser on its way...');
+    console.log('[8/11] Gil opens the meal in the background, and later stops the browser on its way...');
     const gil = await join_('gil');
     await gil.page.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__shown = 'hidden';
       Object.defineProperty(document, 'visibilityState', { get: () => window.__shown });
@@ -722,11 +761,88 @@ async function main() {
     kaipay.gate = { page: null, status: null };
     stopped.open();
 
-    console.log('[9/9] The bill never changed, and no link is left anywhere...');
+    console.log('[9/11] The restaurant is paid in part, then in full, while Hana is at KaiPay...');
+    const hana = await join_('hana', 320);
+    await ready(hana, 'hana');
+    await hana.click(pay('hana'));
+    await atKaiPay(hana);
+    await open(alice);
+    await shows(alice, 'gil', NOT_YET);
+    await shows(alice, 'hana', NOT_YET);
+    const TWO = ONE.replace('RM 8.00', 'RM 16.00').replace('1 of 8', '2 of 8');
+    assert((await line(alice)) === TWO, `the line: ${await line(alice)}`);
+    assert(await real(alice) === aliceReal, 'no result changed the badge, the progress, a balance or the settlement');
     assert(await bill() === before, 'funding, settlement, shares and revision are unchanged');
+    const paid = (who, sen) => apply(`() => ({ kind: 'RecordContribution', participant_id: '${who}', amount_sen: ${sen}, payment_method: 'cash' })`);
+    // A row for each person, and what it offers.
+    const offers = (p) => p.ev(`[...document.querySelectorAll('${SECTION} [data-simulation-participant]')].map((e) => e.dataset.simulationParticipant + ':'
+      + [...e.querySelectorAll('[data-simulation-action]')].map((b) => b.dataset.simulationAction).join('+')).join(' ')`);
+    const OPEN = 'alice:refresh bob:refresh cara:pay+refresh dan:refresh eve:refresh fay:refresh gil:pay+refresh hana:pay+refresh';
+    const offered = async (p, expected) => {
+      const now = "JSON.stringify([settletable.state.paymentBusy.size, settletable.state.paymentSimulations.size])";
+      await p.wait(`${now} === '[0,8]'`);
+      assert(await offers(p) === expected, `${await offers(p)} instead of ${expected}`);
+    };
+    await offered(alice, OPEN);
+    await paid('alice', 3000);
+    await open(alice);
+    await offered(alice, OPEN);
+    assert((await line(alice)) === TWO, 'the line says the same');
+    assert((await alice.text('#funding-status-badge')).includes('RM 34.00 remaining'), 'only real money counts');
+
+    await paid('bob', 3400);
+    await open(alice);
+    const DONE = 'alice:refresh bob:refresh dan:refresh eve:refresh fay:refresh';
+    await offered(alice, DONE);
+    assert((await alice.text('#funding-status-badge')).includes('Fully Funded') && (await line(alice)) === TWO, 'the line stays after the bill is paid');
+    const fundedReal = await real(alice);
+    // Cara has no result, so the whole demo is gone. The open page learns it from its own refresh.
+    await cara.wait(`!document.querySelector('#kaipay-demo-section')`);
+    assert((await line(cara)) === null && await cara.ev("document.getElementById('restaurant-funding-card') !== null"), 'no section and no line');
+
+    await hana.click('#pay');
+    await atKaiPay(hana, 'AUTHORIZED');
+    await hana.click('#back');
+    await inMeal(hana);
+    await shows(hana, 'hana', 'Simulated authorization approved');
+    assert(await offers(hana) === 'hana:refresh', `back on a paid bill: ${await offers(hana)}`);
+    assert((await line(hana)) === "Simulated: your RM 8.00 was approved in KaiPay. Not real money, so it isn't counted here.", 'the line of a diner');
+    assert(await hana.ev('document.documentElement.scrollWidth - innerWidth') <= 0, 'no sideways scrolling at 320 px');
+    await hana.ev("document.getElementById('restaurant-funding-card').scrollIntoView(); true");
+    await screenshot(hana.page, 'checkout-funded-320');
+
+    // Gil's payment is on its way: worth a row and a refresh, and nothing to pay.
+    const gilReference = await alice.ev(`__get('/api/meals/${MEAL}/participants/gil/payment-simulation').then((r) => r.body.payment_simulation.clientReference)`);
+    const gilPayment = { clientReference: gilReference, paymentId: randomUUID(), amountCents: 800, currency: 'MYR',
+      status: 'PROCESSING', version: 2, simulation: true, updatedAt: '2026-12-24T00:00:00Z' };
+    kaipay.payments.set(gilReference, gilPayment);
+    await open(alice);
+    await shows(alice, 'gil', 'Pending simulated authorization');
+    await offered(alice, `${DONE} gil:refresh hana:refresh`);
+    kaipay.payments.set(gilReference, { ...gilPayment, status: 'DECLINED', version: 3 });
+    await tabTo(alice, `${control('gil')} [data-simulation-action="refresh"]`);
+    await press(alice.page, 'Enter', 13, '\r');
+    await shows(alice, 'gil', 'Simulated authorization declined');
+    assert((await line(alice)) === ONE.replace('RM 8.00', 'RM 24.00').replace('1 of 8', '3 of 8'), `the line: ${await line(alice)}`);
+    assert(await real(alice) === fundedReal, 'no result changed the badge, the progress, a balance or the settlement');
+    await alice.ev("document.getElementById('restaurant-funding-card').scrollIntoView(); true");
+    await screenshot(alice.page, 'checkout-funded-organizer');
+
+    console.log('[10/11] A restaurant payment is reversed: the buttons come back...');
+    const first = await alice.ev(`__get('/api/meals/${MEAL}/snapshot').then((r) => r.body.contributions.find((c) => c.amount_sen === 3400).contribution_id)`);
+    await apply(`() => ({ kind: 'ReverseContribution', contribution_id: '${first}', reason: 'wrong amount' })`);
+    await open(alice);
+    await offered(alice, 'alice:refresh bob:refresh cara:pay+refresh dan:refresh eve:refresh fay:refresh gil:refresh hana:refresh');
+    await ready(cara, 'cara');
+    assert((await cara.text(pay('cara'))) === PAY_WORDS, 'Cara can try the demo again');
+    const second = await alice.ev(`__get('/api/meals/${MEAL}/snapshot').then((r) => r.body.contributions.find((c) => c.status === 'active').contribution_id)`);
+    await apply(`() => ({ kind: 'ReverseContribution', contribution_id: '${second}', reason: 'wrong amount' })`);
+
+    console.log('[11/11] No simulated result changed the bill, and no link is left anywhere...');
+    assert(await bill() === before, 'without the restaurant payments, everything is as it was');
     const kept = [server.output, ...persons.map((p) => p.page.console.join()),
       ...(await fs.promises.readdir(dir)).filter((name) => name.startsWith('checkout.sqlite')).map((name) => fs.readFileSync(join(dir, name), 'latin1'))].join('\n');
-    assert(kaipay.tokens.length === 5 && kept.includes(bobReference), `the check looks in the right place (${kaipay.tokens.length} links)`);
+    assert(kaipay.tokens.length === 6 && kept.includes(bobReference), `the check looks in the right place (${kaipay.tokens.length} links)`);
     for (const link of kaipay.tokens) assert(!kept.includes(link), 'a link is in the database, a log or a console');
 
     console.log('PASS: Pay with KaiPay E2E');
