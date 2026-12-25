@@ -402,19 +402,38 @@ async function main() {
     assert(bobUiState.hasDinerToggle, 'Bob should see "I Paid the Restaurant Counter" toggle');
     console.log('   ✓ Bob has role-appropriate UI: Organizer form hidden, Diner report button present');
 
+    // A redraw keeps what Bob typed, and where the cursor is; closing the form gives it up.
+    const counterForm = () => page.evaluate(() => [document.getElementById('diner-contrib-panel').style.display,
+      document.getElementById('diner-payer-method-select').value, document.getElementById('diner-payer-amount-input').value].join('|'));
+    const redraw = () => page.evaluate(async () => {
+      const card = document.getElementById('restaurant-funding-card');
+      await __settled();
+      updateMealUI();
+      return card !== document.getElementById('restaurant-funding-card');
+    });
+    await page.evaluate(() => {
+      document.getElementById('toggle-diner-contrib-panel-btn').click();
+      document.getElementById('diner-payer-method-select').value = 'cash';
+      const amount = document.getElementById('diner-payer-amount-input');
+      amount.value = '60.0';
+      amount.focus();
+      amount.setSelectionRange(2, 2);
+    });
+    assert(await redraw(), 'the page was drawn again');
+    assert(await counterForm() === 'block|cash|60.0', `Bob's half-typed report stays: ${await counterForm()}`);
+    assert(await page.evaluate(() => document.activeElement.id === 'diner-payer-amount-input' && document.activeElement.selectionStart === 2),
+      'the cursor stays where it was');
+    await page.evaluate(() => document.getElementById('cancel-diner-contrib-panel-btn').click());
+    await redraw();
+    assert(await counterForm() === 'none|card|', `a closed report starts empty: ${await counterForm()}`);
+
     // Bob opens panel and reports RM 60.00 cash payment at counter
-    await page.evaluate(async (data) => {
-      const snap = state.snapshot;
-      await apiCall(`/api/meals/${data.mealId}/apply`, 'POST', {
-        kind: 'ReportContribution',
-        command_id: `rpay-${Date.now()}`,
-        expected_revision: snap.revision,
-        participant_id: data.bobId,
-        amount_sen: 6000,
-        payment_method: 'cash',
-      });
-      await fetchSnapshot(true);
-    }, tokens);
+    await page.evaluate(() => {
+      document.getElementById('toggle-diner-contrib-panel-btn').click();
+      document.getElementById('diner-payer-method-select').value = 'cash';
+      document.getElementById('diner-payer-amount-input').value = '60.00';
+      document.getElementById('submit-diner-contrib-btn').click();
+    });
 
     await page.waitFor(() => (state.snapshot.pending_contributions || []).length > 0);
 
@@ -435,7 +454,18 @@ async function main() {
     assert(pendingCheckBob.status === 'pending', 'Expected status pending');
     assert(pendingCheckBob.hasCancelBtn, 'Bob should see Cancel button for his report');
     assert(!pendingCheckBob.hasConfirmBtn, 'Bob CANNOT confirm his own counter payment');
+    await redraw();
+    assert(await counterForm() === 'none|card|', `a sent report leaves an empty form: ${await counterForm()}`);
     console.log('   ✓ Bob reported RM 60.00; Bob has Cancel action but NO Confirm action');
+
+    // Another diner in the same browser: Bob's open form is not theirs.
+    await page.evaluate(() => {
+      document.getElementById('toggle-diner-contrib-panel-btn').click();
+      document.getElementById('diner-payer-amount-input').value = '12.34';
+      state.snapshot.current_participant_id = state.currentUserId = 'someone-else';
+      updateMealUI();
+    });
+    assert(await counterForm() === 'none|card|', `money typed by one diner is not kept for another: ${await counterForm()}`);
 
     // STEP 6: Alice (Organizer) confirms Bob's payment and funds remaining RM 40.00
     console.log('[6/8] Alice (organizer) confirms Bob payment and finishes bill funding...');
@@ -444,6 +474,15 @@ async function main() {
       state.token = null;
       await __settled();
     });
+
+    // Alice is typing Charlie's payment when Bob's gets confirmed, which redraws the page.
+    const restaurantForm = () => page.evaluate(() => ['participant-select', 'method-select', 'amount-input']
+      .map(id => document.getElementById(`payer-${id}`).value).join('|'));
+    await page.evaluate((data) => {
+      document.getElementById('payer-participant-select').value = data.charlieId;
+      document.getElementById('payer-method-select').value = 'ewallet';
+      document.getElementById('payer-amount-input').value = '40.00';
+    }, tokens);
 
     // Alice confirms Bob's reported payment
     await page.evaluate(() => {
@@ -463,14 +502,27 @@ async function main() {
            `Expected attribution "Reported by Bob, confirmed by Alice", got: ${auditAttribution}`);
     console.log('   ✓ Audit ledger attribution verified: "Reported by Bob, confirmed by Alice"');
 
-    // Alice records remaining RM 40.00 from Charlie to complete restaurant bill
-    await page.evaluate((data) => {
-      const select = document.getElementById('payer-participant-select');
-      select.value = data.charlieId;
-      document.getElementById('payer-amount-input').value = '40.00';
+    assert(await restaurantForm() === `${tokens.charlieId}|ewallet|40.00`, `Alice's half-typed payment stays: ${await restaurantForm()}`);
+    // Money typed for someone who can no longer be chosen is dropped, not given to the next person.
+    await page.evaluate((id) => {
+      const option = document.querySelector(`#payer-participant-select option[value="${id}"]`);
+      option.value = 'gone';
+      updateMealUI();
+    }, tokens.charlieId);
+    assert(await restaurantForm() === '|card|', `nobody else gets the amount: ${await restaurantForm()}`);
+
+    // Alice records RM 10.00 and then the remaining RM 30.00 from Charlie to complete restaurant bill
+    const record = (amount) => page.evaluate((id, value) => {
+      document.getElementById('payer-participant-select').value = id;
+      document.getElementById('payer-amount-input').value = value;
       document.getElementById('payer-method-select').value = 'card';
       document.getElementById('record-contribution-btn').click();
-    }, tokens);
+    }, tokens.charlieId, amount);
+    await record('10.00');
+    await page.waitFor(() => state.snapshot.funding.total_contributed_sen === 7000);
+    await redraw();
+    assert(await restaurantForm() === '|card|', `a recorded payment leaves an empty form: ${await restaurantForm()}`);
+    await record('30.00');
 
     await page.waitFor(() => state.snapshot.funding.status === 'fully_funded');
     console.log('   ✓ Bill 100% funded! Total: RM 100.00 (Bob covered 60, Charlie covered 40)');
@@ -480,6 +532,15 @@ async function main() {
     // Bob consumed 30, contributed 60 -> Net +30.00 (recovers 30)
     // Charlie consumed 40, contributed 40 -> Net 0.00 (balanced)
     // Suggested transfer: Alice pays Bob RM 30.00
+
+    // The organizer's reimbursement form keeps its text too, also without the payback settings.
+    const typed = () => page.evaluate(() => `${document.getElementById('transfer-amount-input').value}|${document.getElementById('transfer-note-input').value}`);
+    await page.evaluate(() => {
+      document.getElementById('transfer-amount-input').value = '3.21';
+      document.getElementById('transfer-note-input').value = 'half typed';
+    });
+    await redraw();
+    assert(await typed() === '3.21|half typed', `the reimbursement form stays: ${await typed()}`);
 
     // STEP 7: Alice owes Bob RM 30.00. Alice reports sent payment to Bob.
     console.log('[7/8] Testing Peer Reimbursement: Alice reports sent payment to Bob...');
