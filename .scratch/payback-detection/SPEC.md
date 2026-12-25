@@ -29,7 +29,8 @@ after its checkout exists, so asking after "I've Sent Payment" is too late.
   transfer from this diner, no earlier checkout of this diner and no waiting report. One rule serves the
   diner's start, the organizer's **Set exact amount** and its offers.
 - No amount is given out twice in a meal, also not after it expired: someone may still pay it late. The full
-  share of every other diner who owes is left out too.
+  share of every other diner who owes is left out too, and so are this diner's own confirmed amounts: the
+  same number again would look already counted, and its notification would not be shown.
 - A diner gets only their own amount, never a detection status. "Seen" is too easily read as "paid".
 - Access is checked again after the bridge answered, before the amount is given.
 - Off, nothing changes: the setting is `SETTLETABLE_CHECKOUT_DEMO_PAYBACK`.

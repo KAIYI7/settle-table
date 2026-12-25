@@ -633,9 +633,11 @@ def excluded_amounts(ctx, sender_id):
 
     Payback mode excludes more: every amount this meal ever gave out, because an expired one may
     still be paid late, and the share of a diner confirmed only on the bridge, who still owes.
+    It also excludes what this diner already has confirmed: the same number again would look counted.
     """
     if ctx.get('payback'):
         return ({r['pay_sen'] for r in ctx['rows']}
+                | {amount for sender, amount in ctx['counted'] if sender == sender_id}
                 | {amount for sender, receiver, amount in ctx['suggestions']
                    if receiver == ctx['actor'] and sender != sender_id})
     held = {r['pay_sen'] for r in ctx['rows'] if holds_amount(r, ctx['now'])}

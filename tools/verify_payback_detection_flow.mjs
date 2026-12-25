@@ -264,7 +264,7 @@ async function tabTo(who, selector) {
 }
 
 const MEAL = 'payback-e2e-3c1d';
-const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000, jay: 4000 };
+const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000, jay: 4000, kay: 1600 };
 const PEOPLE = Object.keys(SHARES);
 const NAME = (id) => id[0].toUpperCase() + id.slice(1);
 const NOTICE = "The organizer's phone reads its own TNG payment notifications to help find your payment. TNG shows the organizer your name and amount. From the notification, SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
@@ -623,6 +623,16 @@ async function main() {
       return exactIntent('jay').state === 'EVIDENCE_DETECTED' && renderExactSuggestion(state.snapshot, st, 'Jay') === ''; })()`), 'a counted exact amount gives no line and no button again');
     await pay('jay', 1700);
     await jayOwes(undefined);
+    // Half of Kay's debt is confirmed, so the other half is asked for with another amount.
+    await pay('kay', 800);
+    await alice.wait("state.snapshot.settlement.suggested_transfers.find((t) => t.sender_id === 'kay')?.amount_sen === 800");
+    await set('kay');
+    await says(alice, 'kay', 'No TNG notification matched for RM 7.99 yet.');
+    await control('notification', { reference: await reference('kay') });
+    await refresh();
+    await says(alice, 'kay', seen('RM 7.99'));
+    assert(await alice.ev("!!document.getElementById('confirm-exact-kay')"), 'the second half can be confirmed too');
+    await pay('kay', 800);
     const dan = await person(375);
     await join_(dan, 'dan');
     await exact(dan, 'ready');

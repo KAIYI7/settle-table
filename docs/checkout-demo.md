@@ -423,10 +423,11 @@ phone ("Set exact amount"). One rule, checked in the transaction that stores the
 The identical re-PUT after a checked absence meets the rules about the bill, the suggested
 transfer and the waiting report again. A read after an unknown outcome is always allowed.
 
-**Allocation.** As in multi mode, the smallest reduction from 0 to 9 sen that is free. Two
+**Allocation.** As in multi mode, the smallest reduction from 0 to 9 sen that is free. Three
 exclusions are wider: the amount of *every* checkout of the meal, whatever its state, because
-a diner may still pay an expired amount late; and the full share of *every* other diner who
-owes, also one confirmed only on the bridge's page.
+a diner may still pay an expired amount late; the full share of *every* other diner who owes,
+also one confirmed only on the bridge's page; and every amount this diner already has as a
+confirmed transfer to the organizer, because the same number again would look counted.
 
 **Diner's route.** `POST /api/meals/{meal}/checkout-demo/own` with an empty body or `{}`. The
 server picks sender, receiver and amount. The organizer gets 403. The answer is

@@ -419,6 +419,44 @@ class AllocationTests(PaybackFixture):
         self.assertEqual(sorted(answers.values()), [1998, 1999])
 
 
+class OwnConfirmedAmountTests(PaybackFixture):
+    """The same number again would look like a payment that is already counted."""
+    shares = {'B': 4000, 'C': 1700}
+
+    def test_an_already_confirmed_amount_is_not_asked_for_again(self):
+        self.record(2000)
+        self.assertEqual(self.offers(self.read())['B'][2], 1999)
+        body = {'sender_id': 'B', 'amount_sen': 2000, 'pay_sen': 2000}
+        self.assertEqual(self.web.post(STATUS, body, self.bearer('A'))['json']['error'], 'checkout_demo_amount_changed')
+        self.assertEqual(self.own()['pay_sen'], 1999)
+        self.bridge.observe_notification(self.bridge_reference())
+        shown = self.intents(self.read())['B']
+        self.assertEqual((shown['skipped'], shown['state']), (False, 'EVIDENCE_DETECTED'))
+
+    def test_only_this_diners_transfers_that_count_now(self):
+        self.do(DeclineTransfer, self.report(1500))
+        self.do(ReverseTransfer, self.record(1500))
+        self.record(1500, 'C')
+        self.record(2500)  # B owes 1500, C owes 200
+        self.assertEqual(self.own()['pay_sen'], 1500)
+
+    def test_a_reversed_amount_is_free_again(self):
+        first = self.record(2000)
+        self.record(1000, separate_payment=True)
+        self.do(ReverseTransfer, first)
+        self.record(1000, separate_payment=True)  # owes 2000 again; only the two 1000s count
+        self.assertEqual(self.own()['pay_sen'], 2000)
+
+    def test_without_a_free_amount_the_diner_pays_as_usual(self):
+        for amount in range(364, 354, -1):  # 3595 in all, so B owes 405
+            self.record(amount, separate_payment=True)
+        self.record(41, separate_payment=True)  # owes 364, and 364 to 355 are all counted
+        self.refused(self.start(), 409, 'checkout_demo_no_free_amount')
+        self.assertNotIn('B', self.offers(self.read()))
+        self.do(ConfirmTransfer, self.report(364), separate_payment=True)
+        self.assertNotIn('B', {t.sender_id for t in self.snap().settlement.suggested_transfers})
+
+
 class TenEqualSharesTests(PaybackFixture):
     shares = {p: 1000 for p in 'BCDEFGHIJK'}
 
