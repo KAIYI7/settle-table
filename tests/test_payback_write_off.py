@@ -179,6 +179,9 @@ class SettledTests(WriteOffFixture):
         answers = [self.web.post(APPLY, body, self.bearer('A')) for _ in range(2)]
         self.assertEqual([a['status'] for a in answers], [200, 200])
         self.assertEqual(answers[0]['json'], answers[1]['json'])
+        # Also after the mode was switched off: the payment is recorded, so the answer must not deny it.
+        later = TransportTestClient(self.make_app(self.off)).post(APPLY, body, self.bearer('A'))
+        self.assertEqual((later['status'], later['json']), (200, answers[0]['json']))
         self.assertEqual(len(self.rows()), 1)
         changed = self.web.post(APPLY, {**body, 'write_off_sen': 2}, self.bearer('A'))
         self.assertEqual((changed['status'], changed['json']['error']), (409, 'command_conflict'))

@@ -491,6 +491,9 @@ is 409 `write_off_not_available` and nothing changes:
   checkout was made for;
 - no transfer of this exact amount from this diner is confirmed.
 
+Someone who may not count the payment at all gets 403, as without the field, and a value that is
+not 1 to 9 gets 400.
+
 The page sends the field from all three places where an exact amount can be counted: a report,
 a clear match and the record form. The notification status is not a condition, so a diner who
 paid the exact amount late is settled too. Without the field, or for any other amount, nothing
@@ -498,7 +501,8 @@ is ever written off.
 
 The column is added to every database when the app starts, also with this mode off; there it
 stays 0. An app version from before the column can still open such a database, but it shows the
-written-off sen as open again.
+written-off sen as open again. Do not record those sen there: after the next update they would
+count twice. If it happened, reverse that extra payment.
 
 **Limits.**
 
@@ -521,6 +525,10 @@ written-off sen as open again.
 
 ```bash
 python -m unittest discover -s tests -p "test_checkout_demo*.py" -v
+```
+
+```bash
+python -m unittest discover -s tests -p "test_payback_write_off.py" -v
 ```
 
 ```bash

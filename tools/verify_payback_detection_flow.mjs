@@ -739,6 +739,23 @@ async function main() {
     await alice.wait("document.querySelector('.alert-message')?.textContent.includes('Something changed, so nothing was recorded. Check the amount and confirm again.')");
     assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([closing('RM 24.98', 'Moe', 2)]) && await written('moe') === '[]', 'refused and unchanged');
     await alice.wait("!document.getElementById('record-transfer-btn').disabled && !state.checkoutDemoBusy && !exactIntent('moe')");
+    await alice.wait("document.activeElement?.id === 'transfer-amount-input'");
+    // The same for Moe's report: focus stays on its button, and the next press counts the money alone.
+    const moe = await person(375);
+    await join_(moe, 'moe');
+    await moe.ev("__apply('ReportTransfer', () => ({ sender_id: 'moe', receiver_id: 'alice', amount_sen: 2498, note: null }))");
+    await alice.wait("document.querySelector('.confirm-pending-transfer-btn')");
+    await alice.ev('__settled()');
+    await alice.wait('!state.checkoutDemoBusy');
+    await alice.ev(`state.checkoutDemo = { ...state.checkoutDemo, intents: [...state.checkoutDemo.intents,
+      { ...exactIntent('lea'), senderId: 'moe', amountSen: 2500, paySen: 2498 }] }; window.__asked = []; document.activeElement.blur(); document.querySelector('.alert-message')?.remove();
+      document.querySelector('.confirm-pending-transfer-btn').focus(); true`);
+    await press(alice.page, 'Enter', 13, '\r');
+    await alice.wait("document.querySelector('.alert-message')?.textContent.includes('Something changed, so nothing was recorded.')");
+    await alice.wait("!exactIntent('moe') && document.activeElement?.matches('.confirm-pending-transfer-btn')");
+    assert(await written('moe') === '[]', 'the report is not confirmed either');
+    await alice.click('.decline-pending-transfer-btn');
+    await alice.wait("!document.querySelector('.confirm-pending-transfer-btn')");
     await fill('moe', '25.00');
     await owes('moe', 0);
     assert(await written('moe') === '[[2500,null]]', 'the next try works');

@@ -5275,7 +5275,7 @@ function loadCheckoutDemo(snap, schedule = true) {
     state.checkoutDemoRereadPending = {schedule: schedule || Boolean(state.checkoutDemoRereadPending?.schedule)};
     return;
   }
-  requestCheckoutDemo(null, schedule);
+  return requestCheckoutDemo(null, schedule);
 }
 
 async function requestCheckoutDemo(target = null, schedule = true) {
@@ -5784,12 +5784,16 @@ function writeOffField(sen) {
   return sen ? { write_off_sen: sen } : {};
 }
 
-// The server saw something this page did not know: read both again before the next try.
-async function writeOffRefused(err) {
+// The server saw something this page did not know: read both again before the next try. The redraw
+// drops the keyboard focus, so it goes to `next`, unless the person has moved on.
+async function writeOffRefused(err, next = '') {
   if (err.code !== 'write_off_not_available') return false;
   showAlert('Something changed, so nothing was recorded. Check the amount and confirm again.', 'conflict');
   await fetchSnapshot(true);
-  if (state.snapshot) loadCheckoutDemo(state.snapshot);
+  if (state.snapshot) await loadCheckoutDemo(state.snapshot);
+  if (next && (!document.activeElement || document.activeElement === document.body)) {
+    document.querySelector(next)?.focus({ preventScroll: true });
+  }
   return true;
 }
 
@@ -10611,7 +10615,7 @@ function bindEvents(snap) {
           recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
         }
       } catch (err) {
-        if (!await writeOffRefused(err)) showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
+        if (!await writeOffRefused(err, '#transfer-amount-input')) showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
         recordTransferBtn.disabled = false;
         recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
       }
@@ -10690,7 +10694,7 @@ function bindEvents(snap) {
           btn.disabled = false;
         }
       } catch (err) {
-        if (!await writeOffRefused(err)) showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
+        if (!await writeOffRefused(err, `.confirm-pending-transfer-btn[data-id="${CSS.escape(reportId)}"]`)) showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
         btn.disabled = false;
       }
     });
