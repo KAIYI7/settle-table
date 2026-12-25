@@ -296,6 +296,7 @@ class AccountOnlyRouteSweepTests(AccountRouteCase):
             ('GET', '/api/meals/m1/receipt/photo', None),
             ('GET', '/api/meals/m1/export/notion', None),
             ('GET', '/api/meals/m1/checkout-demo', None),
+            ('GET', '/api/meals/m1/payment-watch', None),
             ('GET', '/api/meals/m1/participants/D1/payment-simulation', None),
             ('POST', '/api/meals/m1/apply', {'kind': 'ReviewReceipt'}),
         )

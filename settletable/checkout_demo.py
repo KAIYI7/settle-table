@@ -22,10 +22,8 @@ observed checkout, at the diner's share minus a sen offset of 0 to 9 that keeps 
 held amount in the meal distinct. Every branch it adds is guarded by ``config.multi``;
 when the variable is absent the behaviour is exactly the single observed mode's.
 
-Payback mode (``SETTLETABLE_CHECKOUT_DEMO_PAYBACK=true``, which requires multi mode) lets a
-diner start the checkout for their own debt, so that the exact amount exists before they pay.
-It still never writes a contribution, report or transfer. Every branch it adds is guarded by
-``config.payback``; when the variable is absent the behaviour is exactly multi mode's.
+Payback mode (``SETTLETABLE_CHECKOUT_DEMO_PAYBACK=true``, observed but not multi) replaces the
+checkouts by counts per amount: see ``payment_watch``. It shares only this configuration and client.
 """
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -75,7 +73,7 @@ MODE_MISMATCH = 'EVIDENCE_MODE_MISMATCH'
 # Multi-diner observed mode only.
 MULTI_FLAG = PREFIX + 'OBSERVED_MULTI'
 MAX_OFFSET_SEN = 9
-# Payback mode only: the diner may start the checkout for their own debt.
+# Payback mode only: payments are counted per amount (payment_watch.py) and there are no checkouts.
 PAYBACK_FLAG = PREFIX + 'PAYBACK'
 # One attempt per diner bounds the rows; this is only a technical sanity bound, not a policy.
 MULTI_MAX_ATTEMPTS = 1_000_000
@@ -131,7 +129,7 @@ class CheckoutDemoConfig:
             canonical_uuid(self.namespace)
             if type(self.observed) is not bool or type(self.multi) is not bool or (self.multi and not self.observed):
                 raise ValueError()
-            if type(self.payback) is not bool or (self.payback and not self.multi):
+            if type(self.payback) is not bool or (self.payback and (self.multi or not self.observed)):
                 raise ValueError()
             if type(self.credential) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', self.credential):
                 raise ValueError()
@@ -164,9 +162,9 @@ class CheckoutDemoConfig:
         multi = env.get(MULTI_FLAG)
         if multi is not None and (multi != 'true' or observed is None):
             raise ValueError(CONFIG_ERROR)
-        # Payback mode: exactly "true", and only together with multi-diner mode.
+        # Payback mode: exactly "true", with the observed flag and without multi-diner mode.
         payback = env.get(PAYBACK_FLAG)
-        if payback is not None and (payback != 'true' or multi is None):
+        if payback is not None and (payback != 'true' or observed is None or multi is not None):
             raise ValueError(CONFIG_ERROR)
         enabled = env.get(PREFIX + 'ENABLED', '0')
         if enabled == '0':
@@ -201,10 +199,9 @@ class CheckoutDemoConfig:
             if str(env.get('SETTLETABLE_KAIPAY_NAMESPACE', '')).lower() == str(namespace).lower():
                 raise ValueError()
             if multi is not None:
-                return cls(namespace, base_url, credential, ca_file, observed=True, multi=True,
-                           payback=payback is not None)
+                return cls(namespace, base_url, credential, ca_file, observed=True, multi=True)
             if observed is not None:
-                return cls(namespace, base_url, credential, ca_file, observed=True)
+                return cls(namespace, base_url, credential, ca_file, observed=True, payback=payback is not None)
             return cls(namespace, base_url, credential, ca_file)
         except (KeyError, ValueError, TypeError, OSError, RecursionError):
             raise ValueError(CONFIG_ERROR) from None
@@ -290,6 +287,17 @@ def validate_checkout(data, observed=False):
 
 class CheckoutDemoClient:
     """Direct HTTP(S) to the pinned bridge; no environment proxies, redirects or cookies."""
+    path = CHECKOUT_PATH
+
+    def _success(self, payload):
+        return {'checkout': validate_checkout(payload, self.config.observed)}
+
+    def _refusals(self, method):
+        """The error codes of a 404 (GET) or 409 (PUT) that are answers, not failures."""
+        if method == 'GET':
+            return frozenset({'REFERENCE_NOT_FOUND'})
+        return frozenset({'SAME_AMOUNT_HELD', 'REFERENCE_CONFLICT'}) | (OBSERVED_REFUSALS if self.config.observed else frozenset())
+
     def __init__(self, config):
         self.config = config
         self.url = urlsplit(config.base_url)
@@ -335,7 +343,7 @@ class CheckoutDemoClient:
         raise TimeoutError()
 
     def request(self, method, reference, amount):
-        """At most one request. Returns {'checkout'}, {'error'} or {'transport'}."""
+        """At most one request. Returns the success body, {'error'} or {'transport'}."""
         if method not in ('GET', 'PUT'):
             raise ValueError('invalid_method')
         canonical_uuid(reference)
@@ -375,7 +383,7 @@ class CheckoutDemoClient:
                        'Accept': 'application/json', 'Connection': 'close'}
             if body is not None:
                 headers['Content-Type'] = 'application/json'
-            connection.request(method, CHECKOUT_PATH + reference, body=body, headers=headers)
+            connection.request(method, self.path + reference, body=body, headers=headers)
             sock.settimeout(max(0.001, deadline - time.monotonic()))
             response = connection.getresponse()
             raw = bytearray()
@@ -395,15 +403,11 @@ class CheckoutDemoClient:
             status = response.status
             json_body = response.getheader('Content-Type', '').split(';')[0].strip().lower() == 'application/json'
             if status in (200, 201) and json_body and (status == 200 or method == 'PUT'):
-                return {'checkout': validate_checkout(_strict_json(raw), self.config.observed)}
+                return self._success(_strict_json(raw))
             if json_body and status in (404, 409):
                 payload = _strict_json(raw)
                 code = payload.get('error') if type(payload) is dict and set(payload) == {'error'} else None
-                if status == 404 and method == 'GET' and code == 'REFERENCE_NOT_FOUND':
-                    return {'error': code}
-                if status == 409 and method == 'PUT' and code in ('SAME_AMOUNT_HELD', 'REFERENCE_CONFLICT'):
-                    return {'error': code}
-                if status == 409 and method == 'PUT' and self.config.observed and code in OBSERVED_REFUSALS:
+                if status == (404 if method == 'GET' else 409) and code in self._refusals(method):
                     return {'error': code}
             retry = response.getheader('Retry-After', '')
             retry = max(1, min(120, int(retry))) if re.fullmatch(r'[0-9]{1,3}', retry) else None
@@ -457,6 +461,11 @@ def _finalize_basis(authority, meal_id, state):
     return found[0]
 
 
+def current_suggestions(authority, meal_id, state):
+    return tuple((s.sender_id, s.receiver_id, s.amount_sen)
+                 for s in current_settlement(authority, meal_id, state).suggested_transfers)
+
+
 def current_settlement(authority, meal_id, state):
     """Recompute the settlement exactly as the meal snapshot does (read only)."""
     db = authority._db
@@ -478,20 +487,11 @@ def current_settlement(authority, meal_id, state):
         PeerTransferRecord(
             transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3], amount_sen=r[4], note=r[5],
             created_at=r[6], created_by=r[7], status=r[8], reversed_at=r[9], reversed_by=r[10],
-            reversal_command_id=r[11], reversal_reason=r[12], written_off_sen=r[13])
+            reversal_command_id=r[11], reversal_reason=r[12])
         for r in db.execute('''SELECT transfer_id,command_id,sender_id,receiver_id,amount_sen,note,created_at,
-            created_by,status,reversed_at,reversed_by,reversal_command_id,reversal_reason,written_off_sen
+            created_by,status,reversed_at,reversed_by,reversal_command_id,reversal_reason
             FROM peer_transfers WHERE meal_id=? ORDER BY created_at ASC, transfer_id ASC''', (meal_id,)))
-    return compute_settlement(base_net_balances=net_balances, transfers=transfers,
-                              unfunded_sen=funding.unfunded_sen)
-
-
-def _suggestions(settlement):
-    return tuple((s.sender_id, s.receiver_id, s.amount_sen) for s in settlement.suggested_transfers)
-
-
-def current_suggestions(authority, meal_id, state):
-    return _suggestions(current_settlement(authority, meal_id, state))
+    return compute_settlement(base_net_balances=net_balances, transfers=transfers, unfunded_sen=funding.unfunded_sen)
 
 
 def _display(row, observed=False):
@@ -506,28 +506,15 @@ def _target(row):
     return (row['sender_id'], row['receiver_id'], row['amount_sen'])
 
 
-def _context(authority, credential, meal_id, config, own=False):
-    """Authorize the organizer and validate every frozen intent against its basis.
-
-    ``own`` (payback mode) authorizes a diner for their own debt instead. ``actor`` is always the
-    receiver, the organizer; ``caller`` is the person whose session this is.
-    """
+def _context(authority, credential, meal_id, config):
+    """Authorize the organizer and validate every frozen intent against its basis."""
     _id(meal_id)
-    caller, organizer = authority._authenticate(_verifier(credential), meal_id)
-    if own:
-        _require(config.payback and not organizer, 'forbidden')
-        organizers = authority._db.execute(
-            'SELECT id FROM participants WHERE meal_id=? AND organizer=1 AND active=1', (meal_id,)).fetchall()
-        _require(len(organizers) == 1, 'exact_amount_not_available')
-        actor = organizers[0][0]
-    else:
-        _require(bool(organizer), 'forbidden')
-        actor = caller
+    actor, organizer = authority._authenticate(_verifier(credential), meal_id)
+    _require(bool(organizer), 'forbidden')
     state = json.loads(authority._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
     _require(state['calculation'] is not None, 'meal_not_finalized')
     final_actor, final_command = _finalize_basis(authority, meal_id, state)
-    settlement = current_settlement(authority, meal_id, state)
-    suggestions = _suggestions(settlement)
+    suggestions = current_suggestions(authority, meal_id, state)
     offsets = dict(authority._db.execute(
         'SELECT attempt,offset_sen FROM checkout_demo_offsets WHERE meal_id=?', (meal_id,)).fetchall())
     limit = MULTI_MAX_ATTEMPTS if config.multi else MAX_ATTEMPTS
@@ -554,22 +541,10 @@ def _context(authority, credential, meal_id, config, own=False):
         rows.append(row)
     # An offset row without its intent, or any offset row outside multi mode, fails closed.
     _require(set(offsets) <= {r['attempt'] for r in rows} and (config.multi or not offsets), 'checkout_demo_conflict')
-    ctx = {'meal_id': meal_id, 'actor': actor, 'caller': caller, 'finalize': (final_actor, final_command),
+    ctx = {'meal_id': meal_id, 'actor': actor, 'finalize': (final_actor, final_command),
            'suggestions': suggestions, 'rows': rows, 'observed': config.observed}
     if config.multi:
         ctx.update(multi=True, now=authority._now())
-    if config.payback:
-        creditors = {b.participant_id for b in settlement.outstanding_net_balances if b.outstanding_net_balance_sen > 0}
-        ctx.update(
-            payback=True,
-            # Only then does one confirmed payment leave every other diner's debt as it is.
-            only_organizer_owed=settlement.unfunded_blocker_sen == 0 and creditors == {actor},
-            reporting={r[0] for r in authority._db.execute(
-                "SELECT sender_id FROM pending_transfers WHERE meal_id=? AND receiver_id=? AND status='pending'",
-                (meal_id, actor))},
-            counted=set(authority._db.execute(
-                "SELECT sender_id,amount_sen FROM peer_transfers WHERE meal_id=? AND receiver_id=? AND status='confirmed'",
-                (meal_id, actor))))
     return ctx
 
 
@@ -629,17 +604,7 @@ def holds_amount(row, now):
 
 def excluded_amounts(ctx, sender_id):
     """Multi mode: (a) every amount still held in this meal, and (b) the unadjusted share of
-    every other diner who owes the organizer and has no confirmed checkout.
-
-    Payback mode excludes more: every amount this meal ever gave out, because an expired one may
-    still be paid late, and the share of a diner confirmed only on the bridge, who still owes.
-    It also excludes what this diner already has confirmed: the same number again would look counted.
-    """
-    if ctx.get('payback'):
-        return ({r['pay_sen'] for r in ctx['rows']}
-                | {amount for sender, amount in ctx['counted'] if sender == sender_id}
-                | {amount for sender, receiver, amount in ctx['suggestions']
-                   if receiver == ctx['actor'] and sender != sender_id})
+    every other diner who owes the organizer and has no confirmed checkout."""
     held = {r['pay_sen'] for r in ctx['rows'] if holds_amount(r, ctx['now'])}
     confirmed = {r['sender_id'] for r in ctx['rows'] if _display(r, True) == 'MANUALLY_CONFIRMED'}
     owed = {amount for sender, receiver, amount in ctx['suggestions']
@@ -667,8 +632,6 @@ def _decide_multi(ctx, sender_id, share_sen, pay_sen=None):
     Returns (action, row, offset). ``pay_sen``, when given, is the organizer's consent to the
     exact amount shown; any other allocation is refused rather than silently substituted.
     """
-    if ctx.get('payback'):
-        return _decide_payback(ctx, sender_id, share_sen, pay_sen)
     target = (sender_id, ctx['actor'], share_sen)
     _require(target in ctx['suggestions'], 'checkout_demo_stale')
     mine = [r for r in ctx['rows'] if r['sender_id'] == sender_id]
@@ -690,38 +653,6 @@ def _decide_multi(ctx, sender_id, share_sen, pay_sen=None):
     _require(offset is not None, 'checkout_demo_no_free_amount')
     _require(pay_sen is None or pay_sen == share_sen - offset, 'checkout_demo_amount_changed')
     return 'NEW', None, offset
-
-
-def _decide_payback(ctx, sender_id, share_sen, pay_sen=None):
-    """Payback mode: one rule for the organizer's offers, the organizer's request and the diner's start."""
-    row = next((r for r in ctx['rows'] if r['sender_id'] == sender_id), None)
-    if row is not None and row['state'] == 'REQUEST_UNKNOWN':
-        return 'CHECK', row, row['offset_sen']  # Only reads, so nothing about the bill matters.
-    target = (sender_id, ctx['actor'], share_sen)
-    _require(target in ctx['suggestions'], 'checkout_demo_stale')
-    _require(ctx['only_organizer_owed'] and sender_id not in ctx['reporting'], 'exact_amount_not_available')
-    if row is not None:
-        # Single use, as in multi mode: only the identical re-PUT after a checked absence.
-        _require(row['state'] == 'NOT_CREATED' and row['not_created_reason'] == 'REFERENCE_NOT_FOUND'
-                 and row['checkout_id'] is None and _target(row) == target
-                 # Counted since the first try: the same amount again would look confirmed already.
-                 and (sender_id, row['pay_sen']) not in ctx['counted'], 'exact_amount_not_available')
-        offset = row['offset_sen']
-    else:
-        offset = allocate_offset(share_sen, excluded_amounts(ctx, sender_id))
-        _require(offset is not None, 'checkout_demo_no_free_amount')
-    _require(pay_sen is None or pay_sen == share_sen - offset, 'checkout_demo_amount_changed')
-    return ('NEW' if row is None else 'RETRY'), row, offset
-
-
-def _skipped(ctx, row):
-    """Payback mode: nothing more to learn about this checkout, so the bridge is not asked again.
-
-    Its exact amount is already counted from this diner, or they owe the organizer nothing now.
-    """
-    return bool(ctx.get('payback')) and (
-        (row['sender_id'], row['pay_sen']) in ctx['counted']
-        or not any(sender == row['sender_id'] and receiver == ctx['actor'] for sender, receiver, _ in ctx['suggestions']))
 
 
 def _eligible(ctx):
@@ -774,8 +705,6 @@ def _intent(ctx, row, check):
     }
     if ctx.get('multi'):
         intent.update(offsetSen=row['offset_sen'], paySen=row['pay_sen'])
-    if ctx.get('payback'):
-        intent['skipped'] = _skipped(ctx, row)
     return intent
 
 
@@ -950,8 +879,7 @@ def _multi_status(authority, credential, meal_id, config, client, ctx):
     or once the read budget is spent, no further GET is started in this read, and the
     remaining intents are shown unavailable for this check with their stored state kept.
     """
-    open_rows = [r for r in ctx['rows'] if r['state'] not in LATCHED and _display(r, True) not in TERMINAL
-                 and not _skipped(ctx, r)]
+    open_rows = [r for r in ctx['rows'] if r['state'] not in LATCHED and _display(r, True) not in TERMINAL]
     if not open_rows:
         return _projection(ctx)
     checks, result, retry = {}, None, None
@@ -1044,7 +972,7 @@ def _freeze_multi(authority, ctx, meal_id, config, sender_id, share_sen, pay_sen
     attempt = len(ctx['rows']) + 1
     pay = share_sen - offset
     # Defence in depth: the frozen amount is not held by any other intent of this meal.
-    _require(not any(r['pay_sen'] == pay and (ctx.get('payback') or holds_amount(r, ctx['now'])) for r in ctx['rows']),
+    _require(not any(r['pay_sen'] == pay and holds_amount(r, ctx['now']) for r in ctx['rows']),
              'checkout_demo_conflict')
     final_actor, final_command = ctx['finalize']
     reference = checkout_reference(config.namespace, meal_id, final_actor, final_command,
@@ -1054,96 +982,7 @@ def _freeze_multi(authority, ctx, meal_id, config, sender_id, share_sen, pay_sen
         (meal_id,attempt,finalize_actor_id,finalize_command_id,sender_id,receiver_id,amount_sen,
          reference,initiated_by,created_at,state,dispatch_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)''',
         (meal_id, attempt, final_actor, final_command, sender_id, ctx['actor'], share_sen,
-         reference, ctx['caller'], authority._now(), 'REQUEST_UNKNOWN'))
+         reference, ctx['actor'], authority._now(), 'REQUEST_UNKNOWN'))
     authority._db.execute('INSERT INTO checkout_demo_offsets (meal_id,attempt,offset_sen) VALUES (?,?,?)',
                           (meal_id, attempt, offset))
     return 'PUT', {'attempt': attempt, 'reference': reference, 'pay_sen': pay}
-
-
-# --- Payback mode: the diner's own exact amount ---
-
-def exact_amount(row):
-    """What a diner may know about their own checkout: never whether a notification was seen."""
-    if row['checkout_id'] is not None:
-        # Confirmed by the bridge at some time. Still right to pay after the checkout ended.
-        state = 'READY'
-    elif row['state'] == 'REQUEST_UNKNOWN' or (row['state'] == 'NOT_CREATED'
-                                               and row['not_created_reason'] == 'REFERENCE_NOT_FOUND'):
-        state = 'TRY_AGAIN'
-    else:
-        state = 'UNAVAILABLE'
-    ready = state == 'READY'
-    return {'receiver_id': row['receiver_id'], 'share_sen': row['amount_sen'],
-            'pay_sen': row['pay_sen'] if ready else None, 'state': state,
-            'expires_at': row['expires_at'] if ready else None}
-
-
-def request_own_exact_amount(authority, credential, meal_id, config, client):
-    """A diner's own start: the server picks sender, receiver and amount. At most one PUT or GET."""
-    def not_sent(retry_after):
-        # Nothing is stored or sent. A refusal is still reported.
-        def work():
-            ctx = _context(authority, credential, meal_id, config, own=True)
-            _decide_payback(ctx, ctx['caller'], _own_share(ctx))
-            return next((r for r in ctx['rows'] if r['sender_id'] == ctx['caller']), None)
-        row = _transaction(authority, False, work, 'read')
-        return {'exact_amount': None if row is None else exact_amount(row), 'retry_after': retry_after}
-
-    if not _wire_slot.acquire(blocking=False):
-        return not_sent(2)
-    try:
-        refused = client.admission()
-        if refused is not None:
-            return not_sent(refused.get('retry_after'))
-
-        def work():
-            ctx = _context(authority, credential, meal_id, config, own=True)
-            return (ctx['caller'], *_freeze_multi(authority, ctx, meal_id, config, ctx['caller'], _own_share(ctx), None))
-        diner, method, row = _transaction(authority, True, work, 'intent')
-        # Recheck current access after releasing the write lock.
-        _require(authority.authenticate(credential, meal_id) == (diner, False), 'forbidden')
-        _require(not authority._db.in_transaction, 'storage_error')
-        observation = client.request(method, row['reference'], row['pay_sen'])
-
-        def store():
-            # The session must still hold this seat, or the answer must not carry the amount.
-            ctx = _context(authority, credential, meal_id, config, own=True)
-            _require(ctx['caller'] == diner, 'forbidden')
-            mine = next((r for r in ctx['rows'] if r['attempt'] == row['attempt']), None)
-            _require(mine is not None and mine['reference'] == row['reference'] and mine['sender_id'] == diner,
-                     'checkout_demo_conflict')
-            _apply_observation(authority, ctx, mine, method, observation)
-            return exact_amount(mine)
-        return {'exact_amount': _transaction(authority, True, store, 'observation'),
-                'retry_after': observation.get('retry_after')}
-    finally:
-        _wire_slot.release()
-
-
-def _own_share(ctx):
-    """What this diner is currently told to pay the organizer, or None."""
-    return next((amount for sender, receiver, amount in ctx['suggestions']
-                 if sender == ctx['caller'] and receiver == ctx['actor']), None)
-
-
-def payback_snapshot(authority, credential, meal_id):
-    """The snapshot fields of payback mode: two small local reads, never the bridge."""
-    def body():
-        caller, organizer = authority._authenticate(_verifier(credential), meal_id)
-        fields = {'payback_enabled': True}
-        if organizer:
-            # Changes on a first start, on a retry and when a checkout is found: the page then reads the status again.
-            fields['exact_amount_version'] = authority._db.execute(
-                'SELECT COALESCE(SUM(dispatch_count),0)+COUNT(checkout_id) FROM checkout_demos WHERE meal_id=?',
-                (meal_id,)).fetchone()[0]
-            return fields
-        found = authority._db.execute(
-            '''SELECT d.receiver_id,d.amount_sen,d.amount_sen-o.offset_sen,d.state,d.not_created_reason,d.checkout_id,
-                d.expires_at FROM checkout_demos d JOIN checkout_demo_offsets o USING (meal_id,attempt)
-                WHERE d.meal_id=? AND d.sender_id=?''', (meal_id, caller)).fetchone()
-        if found is not None:
-            fields['exact_amount'] = exact_amount(dict(zip(
-                ('receiver_id', 'amount_sen', 'pay_sen', 'state', 'not_created_reason', 'checkout_id', 'expires_at'),
-                found)))
-        return fields
-    return authority._run_read(body)

@@ -33,8 +33,6 @@ class PeerTransferRecord:
     reported_by_name: str | None = None
     confirmed_by: str | None = None
     confirmed_by_name: str | None = None
-    # Closed by the receiver together with this payment (payback mode). Never part of amount_sen.
-    written_off_sen: int = 0
 
 
 @dataclass(frozen=True)
@@ -99,20 +97,14 @@ def compute_settlement(
     """Compute outstanding net balances and deterministic peer transfer suggestions.
     
     Invariant: sum(b.outstanding_net_balance_sen) == -unfunded_sen
-
-    Written-off sen close the sender's debt and the receiver's credit alike, but the confirmed sums
-    stay the money that arrived.
     """
     confirmed_sent: dict[str, int] = {}
     confirmed_received: dict[str, int] = {}
-    written_off: dict[str, int] = {}  # counts for the sender, against the receiver
 
     for t in transfers:
         if t.status == "confirmed":
             confirmed_sent[t.sender_id] = confirmed_sent.get(t.sender_id, 0) + t.amount_sen
             confirmed_received[t.receiver_id] = confirmed_received.get(t.receiver_id, 0) + t.amount_sen
-            written_off[t.sender_id] = written_off.get(t.sender_id, 0) + t.written_off_sen
-            written_off[t.receiver_id] = written_off.get(t.receiver_id, 0) - t.written_off_sen
 
     outstanding_list: list[ParticipantOutstandingBalance] = []
     for b in base_net_balances:
@@ -122,7 +114,7 @@ def compute_settlement(
         # Outstanding net balance:
         # Base net > 0 means participant fronted money (owed money). Receiving transfers reduces credit.
         # Base net < 0 means participant owes money. Sending transfers reduces debt (brings closer to 0).
-        outstanding = b.net_sen + sent - recv + written_off.get(p_id, 0)
+        outstanding = b.net_sen + sent - recv
         outstanding_list.append(
             ParticipantOutstandingBalance(
                 participant_id=p_id,

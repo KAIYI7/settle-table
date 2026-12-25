@@ -143,7 +143,6 @@ STATUS_MAP = {
     'invalid_report_status': 409,
     'report_conflict': 409,
     'possible_double_count': 409,
-    'write_off_not_available': 409,
     'active_peer_transfers_exist': 409,
     'invalid_participant': 400,
     'simulation_conflict': 409,
@@ -156,7 +155,8 @@ STATUS_MAP = {
     'checkout_demo_already_confirmed': 409,
     'checkout_demo_amount_changed': 409,
     'checkout_demo_no_free_amount': 409,
-    'exact_amount_not_available': 409,
+    'payment_watch_conflict': 409,
+    'payment_watch_not_available': 409,
     'export_in_progress': 409,
     'claimed_item_deletion': 409,
     'retired_source': 409,
@@ -189,6 +189,7 @@ STATUS_MAP = {
     'checkout_retry': 503,
     'checkout_unavailable': 503,
     'checkout_demo_disabled': 503,
+    'payment_watch_disabled': 503,
     'public_creation_disabled': 503,
     'notion_auth_error': 400,
     # 507 Insufficient Storage
@@ -207,7 +208,7 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 # unauthenticated redeem/claim/inspect routes never resolve. POST join-requests (create)
 # is excluded at the call site.
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
-    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo(?:/own)?|organizer-claims'
+    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo|payment-watch|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
     r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?'
     r'|transfer-screenshots/[^/]+)')
@@ -389,7 +390,7 @@ class SettleTableApp:
     def __init__(self, db_path, allowed_hosts=('localhost:8000', '127.0.0.1:8000', 'testserver'),
                  server_origin='http://localhost:8000', clock=None, logger=None, ocr_engine=None,
                  notion_client=None, allow_sync_export=False, simulation_config=None, simulation_client=None,
-                 webhook_config=None, checkout_demo_config=None, checkout_demo_client=None,
+                 webhook_config=None, checkout_demo_config=None, checkout_demo_client=None, payment_watch_client=None,
                  storage_dir=None, session_ttl=None, public_creation_config=None, public_creation_gate=None,
                  account_config=accounts.FROM_ENV, google_client=None, password_hasher=None, account_limiter=None,
                  mailer=None, payment_checkout_origin=None):
@@ -422,6 +423,12 @@ class SettleTableApp:
         from settletable.checkout_demo import CheckoutDemoConfig, CheckoutDemoClient
         self.checkout_demo_config = (checkout_demo_config if checkout_demo_config is not None
                                      else CheckoutDemoConfig.from_env())
+        # Payback mode counts payments per amount instead of offering checkouts, so those are off.
+        self.payment_watch_config = self.payment_watch_client = None
+        if self.checkout_demo_config is not None and self.checkout_demo_config.payback:
+            from settletable.payment_watch import PaymentWatchClient
+            self.payment_watch_config, self.checkout_demo_config = self.checkout_demo_config, None
+            self.payment_watch_client = payment_watch_client or PaymentWatchClient(self.payment_watch_config)
         self.checkout_demo_client = ((checkout_demo_client or CheckoutDemoClient(self.checkout_demo_config))
                                      if self.checkout_demo_config else None)
         self.allow_sync_export = (
@@ -1187,9 +1194,6 @@ class SettleTableApp:
             part_id, is_org = authority.authenticate(active_cred, meal_id)
             snapshot = authority.snapshot(active_cred, meal_id)
             out = asdict(snapshot)
-            for t in (*out['transfers'], *(out['settlement']['transfers'] if out['settlement'] else ())):
-                if not t['written_off_sen']:
-                    del t['written_off_sen']  # only shown where sen were written off
             out['ok'] = True
             out['current_participant_id'] = part_id
             out['is_organizer'] = is_org
@@ -1208,9 +1212,9 @@ class SettleTableApp:
                 if self.checkout_demo_config.multi:
                     # Multi-diner observed mode, organizer only: one card per diner before the first read.
                     out['checkout_demo_multi'] = True
-            if self.checkout_demo_config is not None and self.checkout_demo_config.payback:
-                from settletable.checkout_demo import payback_snapshot
-                out.update(payback_snapshot(authority, active_cred, meal_id))
+            if self.payment_watch_config is not None:
+                from settletable.payment_watch import watch_snapshot
+                out.update(watch_snapshot(authority, active_cred, meal_id))
             return 200, self._default_headers(), serialize_json(out)
 
         # Allocation simulation has its own organizer/self permission boundary.
@@ -1298,27 +1302,22 @@ class SettleTableApp:
                 uncertain = uncertain or any(i['state'] == 'REQUEST_UNKNOWN' for i in result['intents'])
             return 202 if uncertain else 200, self._default_headers(), serialize_json({'ok': True, 'checkout_demo': result})
 
-        # Payback mode: a diner asks for the exact amount of their own debt to the organizer.
-        m_own = re.fullmatch(r'/api/meals/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/checkout-demo/own', path)
-        if m_own and method == 'POST':
+        # Payback mode: count TNG payments per amount. Organizer only; a count never confirms anything.
+        m_watch = re.fullmatch(r'/api/meals/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/payment-watch', path)
+        if m_watch and method in ('POST', 'GET'):
             if not active_cred:
                 raise TransportError('invalid_session', 401)
-            _, is_org = authority.authenticate(active_cred, m_own.group(1))
-            if self.checkout_demo_config is None or not self.checkout_demo_config.payback:
-                raise TransportError('checkout_demo_disabled', 503)
-            if is_org:
+            _, is_org = authority.authenticate(active_cred, m_watch.group(1))
+            if self.payment_watch_config is None:
+                raise TransportError('payment_watch_disabled', 503)
+            if not is_org:
                 raise TransportError('forbidden', 403)
-            if body_data != {}:
-                raise TransportError('invalid_input', 400)
-            from settletable.checkout_demo import request_own_exact_amount
-            result = request_own_exact_amount(
-                authority, active_cred, m_own.group(1), self.checkout_demo_config, self.checkout_demo_client)
-            exact = result['exact_amount']
-            out = {'ok': True, 'exact_amount': exact}
-            if exact is None or result['retry_after'] is not None:
-                out['retry_after'] = result['retry_after']
-            done = exact is not None and exact['state'] in ('READY', 'UNAVAILABLE')
-            return 200 if done else 202, self._default_headers(), serialize_json(out)
+            if method == 'POST' and body_data not in (None, {}):
+                raise TransportError('invalid_input', 400)  # the server picks the amounts
+            from settletable import payment_watch
+            run = payment_watch.start_watching if method == 'POST' else payment_watch.watch_status
+            return 200, self._default_headers(), serialize_json({'ok': True, 'payment_watch': run(
+                authority, active_cred, m_watch.group(1), self.payment_watch_config, self.payment_watch_client)})
 
         # Rotate Session POST /api/meals/{meal_id}/session/rotate
         m = re.fullmatch(r'/api/meals/([A-Za-z0-9_-]+)/session/rotate', path)
@@ -1439,8 +1438,7 @@ class SettleTableApp:
                                 legacy_scope = True
             command = self._build_command(body_data, legacy_scope=legacy_scope)
             accepted = authority.apply(active_cred, meal_id, command, replay_only=legacy_scope,
-                                       omitted_scope_ids=tuple(omitted_scope_ids),
-                                       write_off=self.checkout_demo_config is not None and self.checkout_demo_config.payback)
+                                       omitted_scope_ids=tuple(omitted_scope_ids))
             out = {
                 'ok': True,
                 'kind': accepted.kind,
@@ -2407,11 +2405,6 @@ class SettleTableApp:
         separate = data.get('separate_payment', False)
         if type(separate) is not bool:
             raise TransportError('invalid_input', 400)
-        # Absent and null differ: null is not a number of sen. Other commands ignore the field, as any unknown one.
-        write_off = data.get('write_off_sen')
-        if (kind in ('RecordTransfer', 'ConfirmTransfer') and 'write_off_sen' in data
-                and (type(write_off) is not int or not 1 <= write_off <= 9)):
-            raise TransportError('invalid_input', 400)
 
         try:
             if kind == 'ReplaceReceipt':
@@ -2617,7 +2610,6 @@ class SettleTableApp:
                     amount_sen=amount_sen,
                     note=note,
                     separate_payment=separate,
-                    write_off_sen=write_off,
                 )
             elif kind == 'ReverseTransfer':
                 expected_rev = data.get('expected_revision')
@@ -2734,7 +2726,6 @@ class SettleTableApp:
                     expected_revision=expected_rev,
                     report_id=report_id,
                     separate_payment=separate,
-                    write_off_sen=write_off,
                 )
             elif kind == 'DeclineTransfer':
                 expected_rev = data.get('expected_revision')

@@ -40,9 +40,11 @@ const state = {
   checkoutDemoRereadPending: null,
   checkoutDemoTail: false,
   checkoutDemoTailTimer: null,
-  checkoutDemoQueued: null, // payback mode: a "Set exact amount" pressed during a status read
-  exactBusy: null,          // payback mode: the meal and seat whose own start is on its way
-  exactNote: null,          // payback mode: what that start ended with, when nothing was stored
+  paymentWatch: null, // payback mode: the counts of TNG payments
+  paymentWatchBusy: false,
+  paymentWatchAgain: false,
+  paymentWatchTimer: null,
+  paymentWatchEpoch: 0,
   allocationTargetId: null,
   expandedHybridItemIds: new Set(),
   activeMobileSheetItemId: null,
@@ -2114,6 +2116,7 @@ document.addEventListener('visibilitychange', () => {
     stopPolling();
     clearSimulationTimers();
     clearCheckoutDemoTimers();
+    clearTimeout(state.paymentWatchTimer);
   } else if (state.mealId && !state.pollTimer && !state.credentialConflict) {
     startPolling();
     fetchSnapshot(); // someone may be back to pay: do not show old details for another 3 seconds
@@ -2121,6 +2124,11 @@ document.addEventListener('visibilitychange', () => {
       if (['PENDING', 'REQUEST_UNKNOWN'].includes(value.state)) scheduleSimulationReads(id);
     }
     resumeCheckoutDemoReads();
+    if (state.paymentWatch) {
+      outdatePaymentWatch();
+      updateMealUI();
+    }
+    loadPaymentWatch();
   }
 });
 
@@ -2218,8 +2226,7 @@ async function fetchSnapshot(force = false) {
         || prevInvJson !== currInvJson
         || JSON.stringify(prevSnap?.payment_details || []) !== JSON.stringify(snap.payment_details || [])
         || JSON.stringify(prevSnap?.transfer_screenshots || []) !== JSON.stringify(snap.transfer_screenshots || [])
-        || snap.payback_enabled !== prevSnap?.payback_enabled
-        || JSON.stringify(prevSnap?.exact_amount) !== JSON.stringify(snap.exact_amount)
+        || JSON.stringify(prevSnap?.watched_amounts || []) !== JSON.stringify(snap.watched_amounts || [])
         || state.payNotice === 'ended'
         || snap.account_seat !== prevSnap?.account_seat;
 
@@ -2231,23 +2238,26 @@ async function fetchSnapshot(force = false) {
         state.payForm = null;
       }
       noticePayChanges(prevSnap, snap);
-      noticeExactChange(snap);
       noticeShotChanges(prevSnap, snap);
+      const watchChanged = Boolean(prevFinalized) && snap.finalized
+        && (checkoutDemoSuggestionKey(prevSnap) !== checkoutDemoSuggestionKey(snap)
+          || JSON.stringify(prevSnap.watched_amounts) !== JSON.stringify(snap.watched_amounts));
+      if (watchChanged) outdatePaymentWatch();
       if (force || hasChanged) {
         updateMealUI();
         if (snap.finalized && !prevFinalized) {
           loadSimulationReads(snap);
           loadCheckoutDemo(snap);
+          loadPaymentWatch();
         }
       }
       // After finalize, contributions and confirmed transfers change the suggested transfers
       // (the demo's eligible targets and stale flag) with no finalize transition: re-read once.
-      // Payback mode: a diner can start a checkout, which only the version shows here.
-      const started = snap.exact_amount_version !== prevSnap?.exact_amount_version;
       if (prevFinalized && snap.finalized
-          && (started || checkoutDemoSuggestionKey(prevSnap) !== checkoutDemoSuggestionKey(snap))) {
-        loadCheckoutDemo(snap, started);
+          && checkoutDemoSuggestionKey(prevSnap) !== checkoutDemoSuggestionKey(snap)) {
+        loadCheckoutDemo(snap, false);
       }
+      if (watchChanged) loadPaymentWatch();
       if (state.allocationConflictPending) {
         state.allocationConflictPending = false;
         showAlert('⚠️ Allocation Conflict: Latest state reloaded. Review the allocations before trying again.', 'conflict');
@@ -2282,7 +2292,6 @@ async function fetchSnapshot(force = false) {
 
 function pollSnapshot() {
   markStalePayDetails();
-  updateExactTime();
   return fetchSnapshot(false);
 }
 
@@ -2303,6 +2312,7 @@ async function handleLeaveRoom() {
   stopPolling();
   resetSimulationView();
   resetCheckoutDemoView();
+  resetPaymentWatch();
   if (state.localPhotoUrl && state.localPhotoUrl.startsWith('blob:')) {
     URL.revokeObjectURL(state.localPhotoUrl);
   }
@@ -3236,6 +3246,7 @@ function renderJoinWaitingState(mealId, requestId, claimToken, displayName) {
 async function loadMeal(mealId) {
   resetSimulationView();
   resetCheckoutDemoView();
+  resetPaymentWatch();
   if (state.localPhotoUrl && state.localPhotoUrl.startsWith('blob:')) {
     URL.revokeObjectURL(state.localPhotoUrl);
   }
@@ -3290,6 +3301,7 @@ async function loadMeal(mealId) {
       updateMealUI();
       loadSimulationReads(snap);
       loadCheckoutDemo(snap);
+      loadPaymentWatch();
       startPolling();
 
       // If in-progress export, resume active polling for organizer
@@ -5100,7 +5112,6 @@ const CHECKOUT_DEMO_POLL_SECONDS = [2, 5, 10, 30, 60, 90, 120];
 // (reviewExpiresAt). Both come from the status response; the client never invents a deadline.
 const CHECKOUT_DEMO_OBSERVED_WINDOW_MS = 15000;
 const CHECKOUT_DEMO_OBSERVED_REVIEW_MS = 30000;
-const CHECKOUT_DEMO_BUSY_MS = 3000; // payback mode: after a read that found the bridge busy
 const CHECKOUT_DEMO_LABELS = {
   REQUEST_UNKNOWN: 'Request outcome unknown — refresh status before requesting again',
   AWAITING_EVIDENCE: 'Awaiting synthetic evidence',
@@ -5176,8 +5187,8 @@ const CHECKOUT_DEMO_MULTI_NOTICE = "The organizer's phone reads its own TNG paym
 const CHECKOUT_DEMO_MULTI_AMOUNT_LINE = 'A notification shows an amount and time only; it does not show that this diner paid.';
 const CHECKOUT_DEMO_MULTI_NO_FREE = 'No distinct amount within 9 sen of this share is free right now. It is offered again when a held amount frees up.';
 
-function checkoutDemoSpokenHint(paySen, purpose = 'to update the bill') {
-  return `My phone reads my TNG payment alerts ${purpose}. It keeps the amount and time, not your name. I still check TNG myself before marking you paid. Please pay exactly ${formatSen(paySen)}.`;
+function checkoutDemoSpokenHint(paySen) {
+  return `My phone reads my TNG payment alerts to update the bill. It keeps the amount and time, not your name. I still check TNG myself before marking you paid. Please pay exactly ${formatSen(paySen)}.`;
 }
 
 function checkoutDemoMultiLabel(intent) {
@@ -5203,21 +5214,9 @@ function checkoutDemoIsMulti(snap) {
   return snap?.checkout_demo_multi === true || state.checkoutDemo?.multi === true;
 }
 
-// Payback mode: exact amounts live in the settlement card, and diners can start their own.
-function paybackOn(snap) {
-  return snap?.payback_enabled === true;
-}
-
-// What a status read can change on the page. Leaves out what changes with every read.
-function checkoutDemoViewKey(demo) {
-  if (!demo) return '';
-  return JSON.stringify([(demo.intents || []).map(({ observedAt, revision, reviewExpiresAt, ...shown }) => shown),
-    demo.eligible, demo.noFreeAmount, demo.readFailed === true, demo.lastCheck === 'BUSY']);
-}
-
 // The intents the read schedule follows: every open intent in multi-diner mode, else the latest.
 function checkoutDemoOpenIntents(result) {
-  const open = intent => Boolean(intent) && !intent.terminal && !intent.latched && !intent.skipped;
+  const open = intent => Boolean(intent) && !intent.terminal && !intent.latched;
   if (result?.multi === true) return (Array.isArray(result.intents) ? result.intents : []).filter(open);
   return open(result?.intent) ? [result.intent] : [];
 }
@@ -5292,14 +5291,13 @@ function resetCheckoutDemoView() {
   state.checkoutDemo = null;
   state.checkoutDemoBusy = false;
   state.checkoutDemoRereadPending = null;
-  state.checkoutDemoQueued = null;
 }
 
 function scheduleCheckoutDemoReads() {
   clearCheckoutDemoTimers();
   const epoch = state.checkoutDemoEpoch;
   const last = CHECKOUT_DEMO_POLL_SECONDS[CHECKOUT_DEMO_POLL_SECONDS.length - 1];
-  CHECKOUT_DEMO_POLL_SECONDS.forEach(seconds => addCheckoutDemoTimer(() => {
+  state.checkoutDemoTimers = CHECKOUT_DEMO_POLL_SECONDS.map(seconds => setTimeout(() => {
     if (state.checkoutDemoEpoch === epoch && document.visibilityState !== 'hidden') {
       // Observed mode: the last fixed read hands over to the deadline-bounded reads.
       if (seconds === last && state.checkoutDemo?.observed === true) state.checkoutDemoTail = true;
@@ -5308,22 +5306,9 @@ function scheduleCheckoutDemoReads() {
   }, seconds * 1000));
 }
 
-// The list holds only timers that have not fired, so an empty one means that nothing is planned.
-function addCheckoutDemoTimer(run, delay) {
-  const id = setTimeout(() => {
-    state.checkoutDemoTimers = state.checkoutDemoTimers.filter(t => t !== id);
-    run();
-  }, delay);
-  state.checkoutDemoTimers.push(id);
-}
-
 function checkoutDemoSuggestionKey(snap) {
-  const suggested = (snap?.settlement?.suggested_transfers || []).map(t => [t.sender_id, t.receiver_id, t.amount_sen]);
-  if (!paybackOn(snap)) return JSON.stringify(suggested);
-  // Payback mode: waiting reports and who else is owed also decide who can get an exact amount.
-  return JSON.stringify([suggested, snap.settlement?.unfunded_blocker_sen,
-    (snap.settlement?.outstanding_net_balances || []).filter(b => b.outstanding_net_balance_sen > 0).map(b => b.participant_id),
-    (snap.pending_transfers || []).filter(t => t.status === 'pending').map(t => t.report_id)]);
+  return JSON.stringify((snap?.settlement?.suggested_transfers || [])
+    .map(t => [t.sender_id, t.receiver_id, t.amount_sen]));
 }
 
 function loadCheckoutDemo(snap, schedule = true) {
@@ -5334,25 +5319,17 @@ function loadCheckoutDemo(snap, schedule = true) {
     state.checkoutDemoRereadPending = {schedule: schedule || Boolean(state.checkoutDemoRereadPending?.schedule)};
     return;
   }
-  return requestCheckoutDemo(null, schedule);
+  requestCheckoutDemo(null, schedule);
 }
 
 async function requestCheckoutDemo(target = null, schedule = true) {
-  // Payback mode: a status read redraws only when its result changed, because diners cause these
-  // reads and a redraw interrupts whoever is typing.
-  const quiet = paybackOn(state.snapshot);
-  if (quiet && target && state.mealId && state.checkoutDemoBusy) {
-    state.checkoutDemoQueued = target;
-    return;
-  }
   if (!state.mealId || state.checkoutDemoBusy || document.visibilityState === 'hidden') return;
   const meal = state.mealId;
   const epoch = state.checkoutDemoEpoch;
   const seq = ++state.checkoutDemoSeq;
   let refreshAfter = false;
-  const shownBefore = quiet ? checkoutDemoViewKey(state.checkoutDemo) : '';
   state.checkoutDemoBusy = true;
-  if (!quiet) updateMealUI();
+  updateMealUI();
   try {
     // Multi-diner mode also sends the exact amount to pay that the card showed (a consent check).
     const body = !target ? null : (target.paySen !== undefined
@@ -5365,28 +5342,16 @@ async function requestCheckoutDemo(target = null, schedule = true) {
     if (prior && next.intent && prior.attempt === next.intent.attempt && prior.revision != null
         && next.intent.revision != null && next.intent.revision < prior.revision) return;
     state.checkoutDemo = next;
-    const set = quiet && target ? (next.intents || []).find(i => i.senderId === target.senderId) : null;
-    if (quiet && target && (!set || (!set.checkoutId && ['BUSY', 'UNAVAILABLE'].includes(next.lastCheck)))) {
-      showAlert('No exact amount was set, because the bridge is busy or not answering. Try again in a moment.', 'conflict');
-    }
     if (!checkoutDemoNeedsPolling(next)) clearCheckoutDemoTimers();
-    // Payback mode: a checkout can open again, for example when a counted payment is reversed.
-    else if (schedule || target || (quiet && !state.checkoutDemoTimers.length && !state.checkoutDemoTail)) scheduleCheckoutDemoReads();
-    // Nothing was read, because a diner's request was on its way: ask again soon.
-    if (quiet && next.lastCheck === 'BUSY' && checkoutDemoNeedsPolling(next)) {
-      addCheckoutDemoTimer(() => {
-        if (state.checkoutDemoEpoch === epoch && document.visibilityState !== 'hidden') requestCheckoutDemo(null, false);
-      }, CHECKOUT_DEMO_BUSY_MS);
-    }
+    else if (schedule || target) scheduleCheckoutDemoReads();
   } catch (err) {
     if (state.mealId !== meal || state.checkoutDemoEpoch !== epoch) return;
     if (err.status === 401 || err.status === 403) {
       resetCheckoutDemoView();
-      if (quiet) updateMealUI(); // no old status stays on the page
       showAlert('Demo checkout access expired or was revoked. Reload your meal session.', 'error');
     } else if (['checkout_demo_stale', 'checkout_demo_active', 'checkout_demo_already_confirmed',
-                'checkout_demo_amount_changed', 'checkout_demo_no_free_amount', 'exact_amount_not_available'].includes(err.code)) {
-      showAlert(quiet ? EXACT_REFUSED[err.code] || EXACT_REFUSED.exact_amount_not_available : {
+                'checkout_demo_amount_changed', 'checkout_demo_no_free_amount'].includes(err.code)) {
+      showAlert({
         checkout_demo_stale: 'Balances changed. Review the current suggestion before requesting a demo checkout.',
         checkout_demo_active: state.checkoutDemo?.multi === true
           ? "This diner's checkout is still open."
@@ -5399,24 +5364,15 @@ async function requestCheckoutDemo(target = null, schedule = true) {
     } else {
       // A failed request may still have reached the server: never assume it did not.
       state.checkoutDemo = {...(state.checkoutDemo || {intent: null}), eligible: [],
-        lastCheck: target ? 'REQUEST_UNKNOWN' : 'UNAVAILABLE', ...(quiet ? {readFailed: true} : {})};
+        lastCheck: target ? 'REQUEST_UNKNOWN' : 'UNAVAILABLE'};
       if (target) scheduleCheckoutDemoReads();
     }
   } finally {
     if (state.mealId === meal && state.checkoutDemoEpoch === epoch) {
       state.checkoutDemoBusy = false;
-      if (!quiet || target || checkoutDemoViewKey(state.checkoutDemo) !== shownBefore) updateMealUI();
-      if (quiet) showExactReadBusy(false);
-      if (quiet && target) focusExactStatus(target.senderId);
+      updateMealUI();
       // A read that settles while the observed schedule runs sets the next one (or stops it).
       if (state.checkoutDemoTail) scheduleCheckoutDemoTailRead();
-      const queued = state.checkoutDemoQueued;
-      state.checkoutDemoQueued = null;
-      if (queued && document.visibilityState !== 'hidden') {
-        requestCheckoutDemo(queued); // a re-read that is still pending follows it
-        return;
-      }
-      if (queued) updateMealUI(); // not sent while the page is hidden: the button works again
       const reread = state.checkoutDemoRereadPending;
       // While hidden a queued re-read is kept for the visibilitychange handler.
       if ((refreshAfter || reread) && document.visibilityState !== 'hidden') {
@@ -5427,8 +5383,213 @@ async function requestCheckoutDemo(target = null, schedule = true) {
   }
 }
 
+// --- Payback mode: counting TNG payments per amount (docs/checkout-demo.md) ---
+// Equal payments can't be told apart, so this is a count, never "Bob paid". Only the organizer's button counts money.
+const PAYMENT_WATCH_POLL_MS = 15000;
+const PAYBACK_NOTICE = "The organizer's phone counts TNG payments of this amount to help find yours. TNG shows the organizer your name and amount. SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
+const PAYBACK_READ_OUT = 'My phone will count TNG payments of the amounts you owe me, for 24 hours. SettleTable keeps the amount and the time, not your name. I still check TNG before I mark you paid.';
+
+function resetPaymentWatch() {
+  clearTimeout(state.paymentWatchTimer);
+  state.paymentWatchTimer = null;
+  state.paymentWatch = null;
+  state.paymentWatchBusy = false;
+  state.paymentWatchAgain = false;
+  state.paymentWatchEpoch++;
+}
+
+function schedulePaymentWatch(delay = PAYMENT_WATCH_POLL_MS, always = false) {
+  clearTimeout(state.paymentWatchTimer);
+  const open = (state.paymentWatch?.watches || []).some(w => ['ASKED', 'WATCHING'].includes(w.state));
+  state.paymentWatchTimer = (open || always) && document.visibilityState !== 'hidden' ? setTimeout(() => loadPaymentWatch(), delay) : null;
+}
+
+/** Before a redraw: money or time moved on, so the shown count may no longer offer a confirm button. */
+function outdatePaymentWatch() {
+  if (state.paymentWatch) state.paymentWatch = { ...state.paymentWatch, watches: state.paymentWatch.watches.map(w => ({ ...w, fresh: false })) };
+}
+
+/** Reads the counts, or with `start` asks the bridge to watch every amount owed now. */
+async function loadPaymentWatch(start = false) {
+  const snap = state.snapshot;
+  if (!snap?.payback_enabled || !snap.finalized || !snap.is_organizer || document.visibilityState === 'hidden') return;
+  if (state.paymentWatchBusy) {
+    state.paymentWatchAgain = true; // the read in flight may be from before this change
+    return;
+  }
+  const epoch = state.paymentWatchEpoch;
+  const shown = JSON.stringify(state.paymentWatch, (key, value) => (key === 'checked_at' ? undefined : value));
+  let delay;
+  let failed = false;
+  state.paymentWatchBusy = start ? 'start' : 'read';
+  if (start) updateMealUI();
+  try {
+    const { payment_watch: next } = await apiCall(`/api/meals/${encodeURIComponent(state.mealId)}/payment-watch`, start ? 'POST' : 'GET', start ? {} : null, {}, 30000);
+    if (state.paymentWatchEpoch !== epoch) return;
+    if (next.last_check === 'BUSY') delay = (next.retry_after || 2) * 1000;
+    state.paymentWatch = next;
+    if (state.paymentWatchAgain) outdatePaymentWatch(); // something changed while this was on its way
+    if (start && next.last_check === 'BUSY') showAlert('Another check was running. Press Start again.', 'conflict');
+  } catch (err) {
+    if (state.paymentWatchEpoch !== epoch) return;
+    if (err.status === 401 || err.status === 403) {
+      resetPaymentWatch(); // no more reads, and no old counts, without access
+      state.paymentWatch = { available: true, startable: [], watches: [], last_check: 'DENIED' };
+      updateMealUI();
+      return;
+    }
+    if (start && err.code === 'payment_watch_not_available') {
+      showAlert('Nothing was started: these amounts are already watched, or the balances changed.', 'conflict');
+      state.paymentWatchAgain = true;
+    } else if (start) {
+      showAlert('No answer. Watching may have started: the list shows it once the connection is back.', 'conflict');
+    }
+    state.paymentWatch = { ...(state.paymentWatch || { available: true, startable: [], watches: [] }), last_check: 'UNAVAILABLE' };
+    outdatePaymentWatch();
+    failed = true; // read again also without a known watch: the lost answer may have started one
+    if (start) delay = 5000;
+  } finally {
+    if (state.paymentWatchEpoch === epoch) {
+      state.paymentWatchBusy = false;
+      const now = JSON.stringify(state.paymentWatch, (key, value) => (key === 'checked_at' ? undefined : value));
+      if (start || now !== shown) updateMealUI();
+      const again = state.paymentWatchAgain;
+      state.paymentWatchAgain = false;
+      if (again) loadPaymentWatch();
+      else schedulePaymentWatch(delay, failed || delay !== undefined);
+    }
+  }
+}
+
+function watchTime(value) {
+  const at = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
+  // An end is a day ahead, so it needs its weekday; a check is minutes old.
+  return at.toLocaleString([], { ...(typeof value === 'number' ? {} : { weekday: 'short' }), hour: '2-digit', minute: '2-digit' });
+}
+
+function namesList(names) {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** The sentences for one amount. Pure, so the wording has one place. */
+function paymentWatchLines(w, nameOf, reporters) {
+  const rm = formatSen(w.amount_sen);
+  const lines = [];
+  const expected = w.owing.length + w.confirmed;
+  if (w.state === 'ASKED') return [`The bridge has not answered yet, so ${rm} may not be watched. Press Start to ask again.`];
+  if (w.state === 'REFUSED') {
+    if (w.reason === 'NOT_STARTED') return [`The request did not reach the bridge, so ${rm} is not watched. Press Start to ask again.`];
+    return [w.reason === 'SAME_AMOUNT_HELD'
+      ? `${rm} is already watched for another meal, for up to 24 hours. It is not counted here. Check TNG for this amount.`
+      : `The bridge can't take more amounts, so ${rm} is not watched. Check TNG for this amount.`];
+  }
+  if (!w.seen) lines.push(`No payment of ${rm} seen${w.state === 'WATCHING' ? ' yet' : ''}${w.owing.length ? ` (${expected} expected)` : ''}.`);
+  else if (w.seen > expected) lines.push(`${w.seen} payments of ${rm} seen, but only ${expected} expected. One may be from someone else, or counted twice.`);
+  else lines.push(`${w.seen} of ${expected} payments of ${rm} seen.`);
+  if (w.seen && w.confirmed) {
+    lines.push(`${w.confirmed} of this amount already confirmed.${w.owing.length && !w.to_check ? ' If that was cash or an earlier payment, check TNG again.' : ''}`);
+  }
+  if (w.to_check && w.owing.length) {
+    // A name only when nobody else can have been counted here.
+    lines.push(w.owing.length === 1 && !w.confirmed && !w.elsewhere
+      ? `Only ${nameOf(w.owing[0])} owes this amount. Unverified: check the name in TNG.`
+      : 'Unverified: check the names in TNG.');
+  }
+  if (w.unclear) lines.push(`${w.unclear} more notification${w.unclear > 1 ? 's' : ''} changed after arriving, so the count may be too low.`);
+  if (w.owing.length && reporters.length) lines.push(`${namesList(reporters.map(nameOf))} reported paying.`);
+  if (w.elsewhere) lines.push('Another meal has the same amount. A payment seen here may belong to that one.');
+  if (w.state === 'WATCHING') lines.push(`Watching until ${watchTime(w.ends_at)}.`);
+  if (w.state === 'ENDED') lines.push('Watching ended. Check TNG for later payments. Starting again counts from zero.');
+  if (w.state === 'STOPPED') lines.push('Counting stopped, because the bridge no longer has this count. Check TNG. Starting again counts from zero.');
+  return lines;
+}
+
+function renderPaymentWatch(snap) {
+  if (!snap.payback_enabled || !snap.is_organizer || !snap.finalized) return '';
+  const result = state.paymentWatch;
+  const owed = (snap.settlement?.suggested_transfers || []).filter(t => t.receiver_id === state.currentUserId);
+  if (!result ? !owed.length : !owed.length && !result.watches.length) return '';
+  const people = snap.settlement?.outstanding_net_balances || [];
+  const nameOf = id => people.find(b => b.participant_id === id)?.name || id;
+  const waiting = id => samePayments(snap, { sender_id: id, receiver_id: state.currentUserId }).waiting;
+  const starting = state.paymentWatchBusy === 'start';
+  let body = '<p class="payment-watch-note">Checking…</p>';
+  if (result) {
+    const rows = result.watches.map(w => {
+      const reporters = w.owing.filter(id => waiting(id).some(p => p.amount_sen === w.amount_sen));
+      // One tap records money, so only with a count just read, a payment left to check and nothing that blurs it.
+      const direct = w.state === 'WATCHING' && w.fresh && w.to_check > 0 && !w.elsewhere ? w.owing.filter(id => !waiting(id).length) : [];
+      return `
+        <li class="payment-watch-row" data-watch-amount="${w.amount_sen}">
+          ${paymentWatchLines(w, nameOf, reporters).map((line, i) => `<p class="${i ? 'payment-watch-note' : 'payment-watch-count'}">${escapeHtml(line)}</p>`).join('')}
+          ${direct.length ? `<div class="checkout-demo-actions">${direct.map(id => `
+            <button type="button" class="btn btn-secondary btn-sm checkout-demo-btn watch-confirm-btn" id="watch-confirm-${escapeHtml(id)}"
+                    data-sender="${escapeHtml(id)}" data-amount-sen="${w.amount_sen}">Confirm Received from ${escapeHtml(nameOf(id))}</button>`).join('')}</div>` : ''}
+        </li>`;
+    }).join('');
+    const checked = result.watches.map(w => w.checked_at).filter(Boolean);
+    const start = result.startable;
+    body = `
+      ${result.last_check === 'DENIED' ? '<p class="payment-watch-note">You no longer have access to the counts. Reload the page.</p>' : ''}
+      ${rows ? `<ul class="checkout-demo-options">${rows}</ul>` : ''}
+      ${result.last_check === 'UNAVAILABLE' ? `<p class="checkout-demo-stale" role="status">The count can't be updated now.${checked.length ? ` Last checked ${watchTime(Math.min(...checked))}.` : ''}</p>` : ''}
+      ${result.watches.some(w => w.seen) ? '<p class="payment-watch-note">A count is not proof: someone else may have paid the same amount, and TNG may repeat a notification.</p>' : ''}
+      ${result.watches.some(w => w.state === 'WATCHING') ? '<p class="payment-watch-note">If the phone or this computer was offline for hours, the count may be too low. Press Retry in the phone app.</p>' : ''}
+      ${!result.available && owed.length ? '<p class="payment-watch-note">Counting can start once the restaurant bill is fully paid and you are the only person owed money.</p>' : ''}
+      ${start.length ? `
+        <p class="payment-watch-note">Everyone pays their full share. Start before they pay: earlier payments are not counted. First read this out:</p>
+        <blockquote class="payment-watch-read-out">${escapeHtml(PAYBACK_READ_OUT)}</blockquote>` : ''}
+      <div class="checkout-demo-actions">
+        ${start.length ? `<button type="button" class="btn btn-primary checkout-demo-btn" id="payment-watch-start-btn" ${starting ? 'disabled' : ''}>${starting ? 'Starting…' : `Start watching TNG for ${escapeHtml(namesList(start.map(formatSen)))}`}</button>` : ''}
+        ${result.watches.length ? '<button type="button" class="btn btn-secondary checkout-demo-btn" id="payment-watch-refresh-btn">Check now</button>' : ''}
+      </div>`;
+  }
+  return `
+    <section class="payment-watch" id="payment-watch" aria-labelledby="payment-watch-title">
+      <h3 class="payment-watch-title" id="payment-watch-title">TNG payments your phone has seen</h3>
+      ${body}
+    </section>`;
+}
+
+/** For someone about to pay: that the receiver's phone counts this amount, and until when. Never what it saw. */
+function renderWatchedNotice(snap, transfer) {
+  const watched = (snap.watched_amounts || []).find(w => w.receiver_id === transfer.receiver_id && w.amount_sen === transfer.amount_sen);
+  if (!watched) return '';
+  return `<p class="payment-watch-notice">Pay the full ${formatSen(transfer.amount_sen)}. Watching until ${watchTime(watched.ends_at)}. ${escapeHtml(PAYBACK_NOTICE)}</p>`;
+}
+
+function bindPaymentWatch(snap) {
+  document.getElementById('payment-watch-start-btn')?.addEventListener('click', () => {
+    if (state.paymentWatchBusy === 'read') showAlert('A check is running. Try again in a moment.', 'conflict');
+    else loadPaymentWatch(true);
+  });
+  document.getElementById('payment-watch-refresh-btn')?.addEventListener('click', () => loadPaymentWatch());
+  document.querySelectorAll('.watch-confirm-btn').forEach(btn => btn.addEventListener('click', async () => {
+    const senderId = btn.dataset.sender;
+    const receiverId = state.currentUserId;
+    const amountSen = Number(btn.dataset.amountSen);
+    const name = snap.settlement.outstanding_net_balances.find(b => b.participant_id === senderId)?.name || senderId;
+    const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: receiverId }, amountSen, `${name} to you`);
+    if (separate === null) return;
+    if (!confirm(`Did ${name} pay you ${formatSen(amountSen)}?\n\nOpen TNG and find this payment first. The count does not say who paid.\n\nPress OK only if TNG shows ${name}'s name on it.`)) return;
+    btn.disabled = true;
+    try {
+      await apiCall(`/api/meals/${state.mealId}/apply`, 'POST', {
+        kind: 'RecordTransfer', command_id: `xfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        expected_revision: snap.revision, separate_payment: separate, sender_id: senderId, receiver_id: receiverId,
+        amount_sen: amountSen, note: null,
+      });
+      showAlert(`Recorded ${formatSen(amountSen)} from ${name} ✓`, 'success');
+    } catch (err) {
+      showAlert(`Not recorded: ${err.message || 'try again'}`, 'error');
+      btn.disabled = false;
+    }
+    await fetchSnapshot(true);
+  }));
+}
+
 function renderCheckoutDemoCard(snap) {
-  if (!snap.checkout_demo_enabled || !snap.is_organizer || !snap.finalized || paybackOn(snap)) return '';
+  if (!snap.checkout_demo_enabled || !snap.is_organizer || !snap.finalized) return '';
   if (checkoutDemoIsMulti(snap)) return renderCheckoutDemoMultiCards(snap);
   const demo = state.checkoutDemo;
   const busy = state.checkoutDemoBusy;
@@ -5589,377 +5750,6 @@ function renderCheckoutDemoMultiCards(snap) {
     </div>${dinerCards}`;
 }
 
-// --- Payback mode: exact amounts and TNG detection in the settlement card (docs/checkout-demo.md) ---
-const EXACT_NOTICE = "The organizer's phone reads its own TNG payment notifications to help find your payment. TNG shows the organizer your name and amount. From the notification, SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
-const EXACT_REFUSED = {
-  checkout_demo_stale: 'What people owe changed, so no exact amount was set.',
-  checkout_demo_amount_changed: 'The exact amount changed, so none was set. Press Set exact amount again.',
-  checkout_demo_no_free_amount: 'No exact amount is free for this diner. They can pay the full amount as usual.',
-  exact_amount_not_available: "An exact amount can't be set for this diner now. They can pay as usual.",
-};
-// The notification must also arrive before the checkout ends.
-const EXACT_ARRIVAL_MS = 120000;
-
-function exactOrganizer(snap) {
-  return (snap.participants || []).find(p => p.organizer) || null;
-}
-
-// A refusal is shown only until something changes that could lift it.
-function exactNoteKey(snap) {
-  return JSON.stringify([exactSeatKey(snap), checkoutDemoSuggestionKey(snap)]);
-}
-
-function exactSeatKey(snap) {
-  return JSON.stringify([snap.meal_id, snap.current_participant_id]);
-}
-
-// What this diner's exact amount means right now, or null when there is nothing to say.
-function myExactAmount(snap) {
-  if (!paybackOn(snap) || !snap.finalized || snap.is_organizer || state.payNotice === 'ended') return null;
-  const me = snap.current_participant_id;
-  const organizer = exactOrganizer(snap);
-  const owed = (snap.settlement?.suggested_transfers || []).find(t => t.sender_id === me && t.receiver_id === organizer?.id);
-  if (!owed) return null;
-  const own = snap.exact_amount;
-  const ready = own?.state === 'READY';
-  const exact = { receiverId: organizer.id, name: organizer.name, owedSen: owed.amount_sen,
-    shareSen: own?.share_sen, paySen: ready ? own.pay_sen : null, expiresAt: ready ? own.expires_at : null };
-  const { counted, waiting } = samePayments(snap, { sender_id: me, receiver_id: organizer.id });
-  if (waiting.length) return { ...exact, kind: 'waiting' };
-  if (ready && counted.some(t => t.amount_sen === own.pay_sen)) {
-    return { ...exact, kind: owed.amount_sen === own.share_sen - own.pay_sen ? 'last-sen' : 'counted' };
-  }
-  // 'same': the debt changed to exactly that number, so it is right to pay after all.
-  if (ready) return { ...exact, kind: own.share_sen === owed.amount_sen ? 'ready' : own.pay_sen === owed.amount_sen ? 'same' : 'changed' };
-  // Asking again needs the same debt, so after a change only the usual way is left.
-  if (own) return { ...exact, kind: own.state === 'TRY_AGAIN' && own.share_sen === owed.amount_sen ? 'try-again' : 'unavailable' };
-  if (state.exactNote?.key === exactNoteKey(snap)) return { ...exact, kind: state.exactNote.kind };
-  const creditors = (snap.settlement.outstanding_net_balances || []).filter(b => b.outstanding_net_balance_sen > 0);
-  const offered = snap.settlement.unfunded_blocker_sen === 0 && creditors.length === 1 && creditors[0].participant_id === organizer.id;
-  return { ...exact, kind: offered ? 'offer' : 'none' };
-}
-
-function exactChangedText(exact) {
-  return `What you owe changed, so don't pay ${formatSen(exact.paySen)}. The card above shows what you owe now. If you already sent ${formatSen(exact.paySen)}, tell ${exact.name}.`;
-}
-
-function exactTimeText(name, deadlineMs) {
-  if (!(Date.now() < deadlineMs)) return `${name}'s phone may not spot this payment any more, so ${name} checks TNG by hand.`;
-  const time = new Date(deadlineMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  return `Pay before ${time} if you can. You can pay later too, but ${name}'s phone may not spot it.`;
-}
-
-// In place, because the time passes without any change in the snapshot.
-function updateExactTime() {
-  const el = document.getElementById('exact-time');
-  if (!el) return;
-  const text = exactTimeText(el.dataset.name, Number(el.dataset.deadline));
-  if (el.textContent !== text) el.textContent = text;
-}
-
-// The diner's own block, between the amount owed and the payment details.
-function renderMyExactAmount(exact, busy) {
-  const name = escapeHtml(exact.name);
-  const pay = formatSen(exact.paySen);
-  const owed = formatSen(exact.owedSen);
-  const line = (text) => `<p class="exact-text">${text}</p>`;
-  const button = (label) => `
-      <button type="button" class="btn btn-primary" id="exact-get-btn" ${busy ? 'disabled' : ''}>${busy ? 'Getting your exact amount…' : label}</button>`;
-  let body = '';
-  if (exact.kind === 'offer') {
-    body = line(`Scanning ${name}'s TNG QR code? Get an exact amount first, so ${name}'s phone can spot your payment. It can be up to 9 sen less.`)
-      + button('Get my exact amount');
-  } else if (exact.kind === 'ready') {
-    const less = exact.shareSen - exact.paySen;
-    const deadline = checkoutDemoInstant(exact.expiresAt) - EXACT_ARRIVAL_MS;
-    body = `<p class="exact-pay">Pay exactly <strong>${pay}</strong> to ${name}</p>`
-      + line(`Already sent it${less ? `, or paid ${owed} instead` : ''}? Don't pay again. Press <strong>I've Sent Payment</strong>.`)
-      + (less ? line(`That is ${less} sen less than ${owed}, to help tell payments apart. When ${name} confirms it, the last ${less} sen is closed too.`) : '')
-      + `<p class="exact-text" id="exact-time" data-name="${name}" data-deadline="${deadline}">${escapeHtml(exactTimeText(exact.name, deadline))}</p>`;
-  } else if (exact.kind === 'same') {
-    body = line(`Already sent ${pay}? Don't pay again. Press <strong>I've Sent Payment</strong>.`);
-  } else if (exact.kind === 'changed') {
-    body = line(escapeHtml(exactChangedText(exact)));
-  } else if (exact.kind === 'last-sen') {
-    body = line(`${pay} is confirmed. The last ${owed} stays open until ${name} closes it.`);
-  } else if (exact.kind === 'try-again') {
-    body = line(`The exact amount isn't ready. If you haven't paid yet, try again, or pay ${owed} as usual.`) + button('Try again');
-  } else if (exact.kind === 'unavailable') {
-    body = line(`An exact amount isn't available. Pay ${owed} as usual.`);
-  }
-  return `
-    <div class="exact-own" id="exact-own" data-exact-state="${exact.kind}" role="group" aria-label="Exact amount" tabindex="-1">
-      ${body}
-      <p class="pay-help" id="exact-notice">${escapeHtml(EXACT_NOTICE)}</p>
-    </div>`;
-}
-
-async function requestExactAmount() {
-  const snap = state.snapshot;
-  const asked = snap && myExactAmount(snap);
-  const key = asked && exactSeatKey(snap);
-  if (!asked || state.exactBusy === key) return;
-  const mealId = snap.meal_id;
-  const seat = snap.current_participant_id;
-  const current = () => state.mealId === mealId && state.currentUserId === seat;
-  let note = null;
-  state.exactBusy = key;
-  state.exactNote = null;
-  updateMealUI();
-  try {
-    const result = await apiCall(`/api/meals/${encodeURIComponent(mealId)}/checkout-demo/own`, 'POST', {}, {}, 30000);
-    if (!result.exact_amount) note = 'try-again';
-    else if (current() && state.snapshot) state.snapshot.exact_amount = result.exact_amount;
-  } catch (err) {
-    if (err.code === 'checkout_demo_stale') showAlert('What you owe just changed. Check the amount and try again.', 'conflict');
-    // A lost answer may still have reached the server, so it is never called refused.
-    else note = err.status >= 400 && err.status < 500 && err.status !== 429 ? 'unavailable' : 'try-again';
-  }
-  if (state.exactBusy === key) state.exactBusy = null;
-  if (!current()) return;
-  if (note) state.exactNote = { key: exactNoteKey(snap), kind: note };
-  if (!await fetchSnapshot(true) && current()) updateMealUI();
-  if (current()) document.getElementById('exact-own')?.focus({ preventScroll: true });
-}
-
-// The exact amount to show with the QR code, or '' when there is none to pay now.
-function exactForQr(snap, ownerId) {
-  const exact = myExactAmount(snap);
-  return ['ready', 'same'].includes(exact?.kind) && exact.receiverId === ownerId ? String(exact.paySen) : '';
-}
-
-function setQrExact(dialog, paySen) {
-  dialog.dataset.exact = paySen;
-  const line = dialog.querySelector('#pay-qr-exact');
-  line.hidden = !paySen;
-  line.textContent = paySen ? `Exactly ${formatSen(Number(paySen))}` : '';
-}
-
-// An open QR window never keeps an amount that should not be paid any more.
-function noticeExactChange(snap) {
-  const dialog = document.getElementById('pay-qr-dialog');
-  if (!paybackOn(snap) || !dialog?.open || dialog.dataset.exact === undefined) return;
-  const now = exactForQr(snap, dialog.dataset.owner);
-  const before = dialog.dataset.exact;
-  if (now === before) return;
-  if (!before) {
-    setQrExact(dialog, now);
-    return;
-  }
-  dialog.close();
-  const exact = myExactAmount(snap);
-  const pay = formatSen(Number(before));
-  showAlert(exact?.kind === 'waiting' ? `Your payment is reported. Don't pay again.`
-    : ['counted', 'last-sen'].includes(exact?.kind) ? `${pay} is confirmed. Don't pay it again.`
-    : `What you owe changed, so don't pay ${pay}. Check the amount before you pay.`, 'conflict');
-}
-
-// "SettleTable asked for ...", while another amount is typed into the report form.
-function exactFormHint(snap, form) {
-  const exact = myExactAmount(snap);
-  if (exact?.kind !== 'ready' || form.receiver !== exact.receiverId) return '';
-  try {
-    if (parseSen(form.amount, false) === exact.paySen) return '';
-  } catch {
-    return '';
-  }
-  return `SettleTable asked for ${formatSen(exact.paySen)}. Enter what you really sent.`;
-}
-
-// --- Payback mode, the organizer's side ---
-function exactIntent(senderId) {
-  return (state.checkoutDemo?.intents || []).find(i => i.senderId === senderId) || null;
-}
-
-// The exact amount is already counted from this diner, so its notification says nothing new.
-function exactCounted(snap, intent) {
-  return samePayments(snap, { sender_id: intent.senderId, receiver_id: intent.receiverId }).counted
-    .some(t => t.amount_sen === intent.paySen);
-}
-
-function exactReadFailed(intent) {
-  return intent.state === 'UNAVAILABLE' || (state.checkoutDemo?.readFailed === true && !intent.terminal);
-}
-
-// One line about the TNG notification. Never says that anyone paid.
-function exactStatusText(snap, intent, name) {
-  // A skipped checkout is not read any more, so its last status says nothing about now.
-  if (!intent || intent.skipped || exactCounted(snap, intent)) return '';
-  const pay = formatSen(intent.paySen);
-  if (!intent.checkoutId) return `No exact amount is set for ${name}.`;
-  if (intent.latched || intent.referenceLost) return 'Automatic checking stopped for this payment. Check TNG as usual.';
-  if (exactReadFailed(intent)) return "The notification status can't be read now. Check TNG as usual.";
-  switch (intent.bridgeStatus) {
-    case 'AWAITING_PAYMENT':
-      return `No TNG notification matched for ${pay} yet.`;
-    case 'PAYMENT_DETECTED':
-    case 'AWAITING_VERIFICATION':
-      return `TNG notification seen for ${pay}. Unverified: it shows an amount and a time, not who paid. Check the sender's name in TNG.`;
-    case 'AMBIGUOUS':
-      return `More than one TNG notification, or a changed one, for ${pay}. SettleTable can't tell which is right. Check TNG.`;
-    case 'MANUALLY_CONFIRMED':
-      return `Confirmed on the bridge's page only. The bill has not changed. Check TNG, then confirm ${name}'s report or record the payment here.`;
-    case 'REVIEW_EXPIRED':
-      if (intent.evidence !== 'NONE') return `A TNG notification for ${pay} was seen earlier. Unverified, and it may not be the only one. Check TNG.`;
-      // Falls through: without evidence it ended like an expired one.
-    case 'EXPIRED':
-      return `No single TNG notification was matched in time. That doesn't mean ${name} didn't pay. Check TNG.`;
-    default:
-      return 'Automatic checking stopped for this payment. Check TNG as usual.';
-  }
-}
-
-// Only a clean, current match offers to record the payment without a report. Never an ambiguous
-// or an expired one: an ambiguous match can end as expired too. A status that was not read just now,
-// or whose review time has passed, may already be one of those.
-function exactCanRecord(snap, intent, st) {
-  return Boolean(intent?.checkoutId) && !intent.latched && !intent.referenceLost && !exactReadFailed(intent)
-    && !intent.skipped && state.checkoutDemo.lastCheck !== 'BUSY'
-    && !(checkoutDemoInstant(intent.reviewExpiresAt) <= Date.now())
-    && intent.state === 'EVIDENCE_DETECTED' && ['PAYMENT_DETECTED', 'AWAITING_VERIFICATION'].includes(intent.bridgeStatus)
-    && intent.amountSen === st.amount_sen && !exactCounted(snap, intent);
-}
-
-function exactQuestion(amountSen, name, writeOffSen = 0) {
-  const amount = formatSen(amountSen);
-  return `Confirm you received ${amount} from ${name}? Open TNG first and check that ${name} sent it and that the amount is ${amount}. A notification alone doesn't show who paid.`
-    + (writeOffSen ? ` SettleTable then also closes the last ${formatSen(writeOffSen)}, so ${name} owes nothing.` : '');
-}
-
-// The 1 to 9 sen that close together with this payment, or 0. Only for the exact amount this diner was
-// asked for, while they owe exactly the share it was made for. The notification status does not matter:
-// a late payment is settled too. The server checks all of it again.
-function exactWriteOff(snap, senderId, receiverId, amountSen) {
-  if (!paybackOn(snap) || !snap.is_organizer || receiverId !== snap.current_participant_id) return 0;
-  const intent = exactIntent(senderId);
-  if (!intent?.checkoutId || intent.receiverId !== receiverId || intent.paySen !== amountSen || exactCounted(snap, intent)) return 0;
-  const owed = -(snap.settlement.outstanding_net_balances.find(b => b.participant_id === senderId)?.outstanding_net_balance_sen || 0);
-  const suggested = snap.settlement.suggested_transfers.find(t => t.sender_id === senderId && t.receiver_id === receiverId)?.amount_sen;
-  return owed === intent.amountSen && suggested === intent.amountSen ? intent.amountSen - intent.paySen : 0;
-}
-
-// Left out when there is nothing to close, as in every request without an exact amount.
-function writeOffField(sen) {
-  return sen ? { write_off_sen: sen } : {};
-}
-
-// The server saw something this page did not know: read both again before the next try. The redraw
-// drops the keyboard focus, so it goes to `next`, unless the person has moved on.
-async function writeOffRefused(err, next = '') {
-  if (err.code !== 'write_off_not_available') return false;
-  showAlert('Something changed, so nothing was recorded. Check the amount and confirm again.', 'conflict');
-  await fetchSnapshot(true);
-  if (state.snapshot) await loadCheckoutDemo(state.snapshot);
-  if (next && (!document.activeElement || document.activeElement === document.body)) {
-    document.querySelector(next)?.focus({ preventScroll: true });
-  }
-  return true;
-}
-
-// "RM 0.01 written off", next to the money that arrived.
-function writtenOffNote(sen) {
-  return sen ? `<div class="written-off">${formatSen(sen)} written off</div>` : '';
-}
-
-// Under a waiting report to the organizer.
-function renderExactReportLine(snap, report) {
-  if (!paybackOn(snap) || !snap.is_organizer || report.receiver_id !== snap.current_participant_id) return '';
-  const intent = exactIntent(report.sender_id);
-  const text = exactStatusText(snap, intent, report.sender_name);
-  if (!text) return '';
-  const other = intent.checkoutId && report.amount_sen !== intent.paySen
-    ? ` ${report.sender_name} reported ${formatSen(report.amount_sen)}, but was asked for ${formatSen(intent.paySen)}. Check the amount in TNG.` : '';
-  return `
-        <tr class="exact-report-row">
-          <td colspan="5"><div class="exact-line" data-exact-sender="${escapeHtml(report.sender_id)}" tabindex="-1">${escapeHtml(text + other)}</div></td>
-        </tr>`;
-}
-
-// Under a suggested transfer to the organizer, unless a report is waiting: then it is under the report.
-function renderExactSuggestion(snap, st, name) {
-  if (!paybackOn(snap) || !snap.is_organizer || st.receiver_id !== snap.current_participant_id) return '';
-  if (samePayments(snap, { sender_id: st.sender_id, receiver_id: st.receiver_id }).waiting.length) return '';
-  const intent = exactIntent(st.sender_id);
-  const offer = (state.checkoutDemo?.eligible || []).find(e => e.senderId === st.sender_id && e.amountSen === st.amount_sen);
-  const text = exactStatusText(snap, intent, name);
-  const sender = escapeHtml(st.sender_id);
-  const readOut = text && intent.state === 'AWAITING_EVIDENCE' && intent.checkoutId && !intent.stale && !exactReadFailed(intent)
-    && Date.now() < checkoutDemoInstant(intent.expiresAt)
-    ? `<p class="checkout-demo-hint" data-checkout-demo-hint><span class="checkout-demo-hint-label">Read out:</span> “${escapeHtml(checkoutDemoSpokenHint(intent.paySen, 'to help find your payment'))}”</p>` : '';
-  const buttons = (exactCanRecord(snap, intent, st)
-    ? `<button type="button" class="btn btn-primary confirm-exact-btn" id="confirm-exact-${sender}" data-sender="${sender}" aria-label="Confirm Received: ${formatSen(intent.paySen)} from ${escapeHtml(name)}">✓ Confirm Received</button>` : '')
-    + (offer ? `<button type="button" class="btn btn-secondary set-exact-btn" id="set-exact-${sender}" data-checkout-demo-action="request" data-sender-id="${sender}"
-              data-amount-sen="${Number(offer.amountSen)}" data-pay-sen="${Number(offer.paySen)}" aria-label="Set exact amount for ${escapeHtml(name)}">Set exact amount</button>` : '');
-  if (!text && !buttons) return '';
-  return `
-          <div class="exact-suggestion">
-            ${text ? `<div class="exact-line" data-exact-sender="${sender}" tabindex="-1">${escapeHtml(text)}</div>` : ''}
-            ${readOut}
-            ${buttons ? `<div class="pay-to-actions">${buttons}</div>` : ''}
-          </div>`;
-}
-
-function renderExactRefresh(snap) {
-  if (!paybackOn(snap) || !snap.is_organizer) return '';
-  const demo = state.checkoutDemo;
-  return `
-        <div class="exact-refresh">
-          ${demo?.readFailed && !demo.intents?.length ? "<p class=\"exact-line\">The notification status can't be read now. Check TNG as usual.</p>" : ''}
-          <button type="button" class="btn btn-secondary" id="checkout-demo-refresh-btn" data-checkout-demo-action="refresh">Refresh notification status</button>
-        </div>`;
-}
-
-// In place: a read must not redraw the page only to show that it runs.
-function showExactReadBusy(busy) {
-  const button = document.getElementById('checkout-demo-refresh-btn');
-  if (button) button.textContent = busy ? 'Checking…' : 'Refresh notification status';
-}
-
-// The pressed button is gone after a redraw: a keyboard user goes on at the status it led to.
-function focusExactStatus(senderId) {
-  if (document.activeElement && document.activeElement !== document.body) return;
-  (document.querySelector(`[data-exact-sender="${CSS.escape(senderId)}"]`)
-    || document.getElementById('checkout-demo-refresh-btn'))?.focus({ preventScroll: true });
-}
-
-async function recordExactAmount(snap, senderId, button) {
-  const intent = exactIntent(senderId);
-  const st = (snap.settlement?.suggested_transfers || [])
-    .find(t => t.sender_id === senderId && t.receiver_id === snap.current_participant_id);
-  // The status may have changed since the button was drawn.
-  if (!st || !exactCanRecord(snap, intent, st)) {
-    updateMealUI();
-    return;
-  }
-  const name = snap.participants?.find(p => p.id === senderId)?.name || senderId;
-  const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: st.receiver_id }, intent.paySen, `${name} to you`);
-  const writeOff = exactWriteOff(snap, senderId, st.receiver_id, intent.paySen);
-  if (separate === null || !confirm(exactQuestion(intent.paySen, name, writeOff))) return;
-  button.disabled = true;
-  try {
-    await apiCall(`/api/meals/${encodeURIComponent(snap.meal_id)}/apply`, 'POST', {
-      kind: 'RecordTransfer',
-      command_id: `xfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      expected_revision: snap.revision,
-      separate_payment: separate,
-      sender_id: senderId,
-      receiver_id: st.receiver_id,
-      amount_sen: intent.paySen,
-      note: null,
-      ...writeOffField(writeOff),
-    });
-    showAlert(`Recorded ${formatSen(intent.paySen)} from ${name} ✓`, 'success');
-  } catch (err) {
-    if (!await writeOffRefused(err)) {
-      showAlert(err.code === 'revision_conflict' ? 'Something in the meal just changed. Check it and confirm again.'
-        : `Could not record it: ${err.code || err.message}`, 'error');
-    }
-    button.disabled = false;
-  }
-  await fetchSnapshot(true);
-  focusExactStatus(senderId);
-}
-
 // Half-filled payment forms, kept through a redraw: any change in the meal redraws the whole page.
 const MONEY_FORMS = {
   transfer: ['transfer-sender-select', 'transfer-receiver-select', 'transfer-amount-input', 'transfer-note-input'],
@@ -6009,13 +5799,6 @@ function clearMoneyDraft(name) {
     else el.value = '';
   }
   if (name === 'counter') document.getElementById(COUNTER_PANEL_ID)?.style.setProperty('display', 'none');
-}
-
-function bindExactAmountEvents(snap) {
-  document.getElementById('exact-get-btn')?.addEventListener('click', requestExactAmount);
-  document.querySelectorAll('.confirm-exact-btn').forEach(button => {
-    button.addEventListener('click', () => recordExactAmount(snap, button.dataset.sender, button));
-  });
 }
 
 function validateNotionSharingUrl(rawUrl) {
@@ -7111,7 +6894,7 @@ function openPayQr(snap, details, triggerId) {
   dialog.setAttribute('aria-labelledby', 'pay-qr-title');
   dialog.innerHTML = `
     <h2 id="pay-qr-title">${mine ? 'Your QR code' : `Pay <bdi>${escapeHtml(name)}</bdi>`}</h2>
-    ${paybackOn(snap) ? '<p class="pay-qr-exact" id="pay-qr-exact" hidden></p>' : ''}<img class="pay-qr-full" src="${escapeHtml(src)}" alt="${mine ? 'Your payment QR code' : `Payment QR code from ${escapeHtml(name)}`}" />
+    <img class="pay-qr-full" src="${escapeHtml(src)}" alt="${mine ? 'Your payment QR code' : `Payment QR code from ${escapeHtml(name)}`}" />
     <p class="pay-form-error" role="alert"></p>
     ${mine ? '' : renderPayStale()}
     <p class="pay-help">${mine ? 'This is what people told to pay you see.' : 'Scan it from another phone, or save it and open it in your banking app. Check the name the app shows before you send.'}</p>
@@ -7120,7 +6903,6 @@ function openPayQr(snap, details, triggerId) {
       <button type="button" class="btn btn-primary" id="pay-qr-close-btn">Close</button>
     </div>
   `;
-  if (paybackOn(snap)) setQrExact(dialog, exactForQr(snap, details.participant_id));
   dialog.querySelector('img').addEventListener('error', (e) => {
     e.currentTarget.hidden = true;
     dialog.querySelector('.pay-form-error').textContent = "The QR code couldn't be loaded. Close this and try again.";
@@ -7187,7 +6969,6 @@ function hidePayDetails() {
   state.payForm = null;
   if (state.snapshot) state.snapshot.payment_details = [];
   document.getElementById('my-payment-details')?.remove();
-  document.getElementById('exact-own')?.remove();
   document.querySelectorAll('.pay-to').forEach(el => {
     const note = document.createElement('p');
     note.className = 'pay-to pay-to-empty';
@@ -7478,7 +7259,7 @@ function renderTransferForm(snap, creditors) {
           <label for="diner-xfer-note-input" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 2px;">Reference / Note (Optional):</label>
           <input type="text" id="diner-xfer-note-input" class="form-input" placeholder="e.g. DuitNow reference or cash handed" value="${escapeHtml(form.note)}" style="width: 100%; font-size: 0.85rem;" ${off} />
         </div>
-        ${known ? countedWarning(snap, { sender_id: form.seat, receiver_id: form.receiver }, 'Report') : ''}${paybackOn(snap) ? `<p class="exact-text" id="xfer-exact-hint" role="status">${escapeHtml(exactFormHint(snap, form))}</p>` : ''}
+        ${known ? countedWarning(snap, { sender_id: form.seat, receiver_id: form.receiver }, 'Report') : ''}
         ${renderShotField(form, receiverName)}
         <p class="pay-form-error" id="xfer-form-error" role="alert">${escapeHtml(form.error)}</p>
         <div style="display: flex; gap: 8px; margin-top: 10px;">
@@ -7749,11 +7530,7 @@ function bindTransferFormEvents(snap) {
   const redraw = () => { if (current()) updateMealUI(); };
   for (const [id, key] of [['diner-xfer-amount-input', 'amount'], ['diner-xfer-note-input', 'note']]) {
     const input = document.getElementById(id);
-    input.addEventListener('input', () => {
-      form[key] = input.value;
-      const hint = document.getElementById('xfer-exact-hint');
-      if (hint) hint.textContent = exactFormHint(state.snapshot, form);
-    });
+    input.addEventListener('input', () => { form[key] = input.value; });
   }
   const select = document.getElementById('diner-xfer-receiver-select');
   select.addEventListener('change', () => {
@@ -7840,17 +7617,14 @@ function bindTransferFormEvents(snap) {
 // "I've Sent Payment", or what is already waiting. Another payment can still be reported with Report Reimbursement.
 function renderSentPayment(snap, st, receiverName) {
   const { waiting } = samePayments(snap, { sender_id: st.sender_id, receiver_id: st.receiver_id });
-  const own = myExactAmount(snap);
-  const exact = own?.receiverId === st.receiver_id ? own : null;
   if (waiting.length) {
-    return `<span class="sent-payment-waiting">⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.${exact ? " Don't pay again." : ''}</span>`;
+    return `<span class="sent-payment-waiting">⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.</span>`;
   }
-  if (exact?.kind === 'last-sen') return ''; // nothing to pay: the organizer closes it
   return `
     <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
             data-receiver="${escapeHtml(st.receiver_id)}"
             data-receiver-name="${escapeHtml(receiverName)}"
-            data-amount="${((exact?.kind === 'ready' ? exact.paySen : st.amount_sen) / 100).toFixed(2)}"
+            data-amount="${(st.amount_sen / 100).toFixed(2)}"
             style="font-size: 0.75rem; padding: 3px 10px; margin-left: auto;">
       💸 I've Sent Payment
     </button>`;
@@ -7881,9 +7655,7 @@ function renderPeerSettlementCard(snap) {
     statusBadgeHtml = `<span class="badge" id="settlement-status-badge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; font-weight: 600;">Reimbursements Pending</span>`;
   }
 
-  // Outstanding net balances table rows. Written-off sen are shown under both people's amounts, so the numbers add up.
-  const writtenOff = (key, id) => writtenOffNote(transfers
-    .filter(t => t.status === 'confirmed' && t[key] === id).reduce((sum, t) => sum + (t.written_off_sen || 0), 0));
+  // Outstanding net balances table rows
   const balanceRows = outstandingList.map(b => {
     const isCreditor = b.outstanding_net_balance_sen > 0;
     const isDebtor = b.outstanding_net_balance_sen < 0;
@@ -7902,8 +7674,8 @@ function renderPeerSettlementCard(snap) {
       <tr>
         <td><strong>${escapeHtml(b.name)}</strong>${inactiveNote}</td>
         <td class="amount">${formatSen(b.base_net_balance_sen)}</td>
-        <td class="amount" style="color: #60a5fa;">${formatSen(b.confirmed_sent_sen)}${writtenOff('sender_id', b.participant_id)}</td>
-        <td class="amount" style="color: #a78bfa;">${formatSen(b.confirmed_received_sen)}${writtenOff('receiver_id', b.participant_id)}</td>
+        <td class="amount" style="color: #60a5fa;">${formatSen(b.confirmed_sent_sen)}</td>
+        <td class="amount" style="color: #a78bfa;">${formatSen(b.confirmed_received_sen)}</td>
         <td class="amount" style="color: ${outColor}; font-weight: 700;">${outFormatted}</td>
         <td style="text-align: right;">${statusBadge}</td>
       </tr>
@@ -7958,7 +7730,7 @@ function renderPeerSettlementCard(snap) {
             <span style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-left: 6px;">${formatSen(st.amount_sen)}</span>
           </div>
           ${actionBtns}
-          ${snap.is_organizer && st.sender_id === currentUserId ? renderPayTo(snap, st.receiver_id, rName) : ''}${renderExactSuggestion(snap, st, sName)}
+          ${snap.is_organizer && st.sender_id === currentUserId ? renderPayTo(snap, st.receiver_id, rName) : ''}
         </div>
       `;
     }).join('');
@@ -8043,7 +7815,7 @@ function renderPeerSettlementCard(snap) {
           <td style="font-size: 0.82rem; color: var(--text-muted);">${t.note ? escapeHtml(t.note) : '—'}</td>
           <td style="font-size: 0.78rem; color: var(--text-dim);">${timeStr}</td>
           <td style="text-align: right;">${actionHtml}</td>
-        </tr>${renderExactReportLine(snap, t)}
+        </tr>
       `;
     }).join('');
 
@@ -8057,7 +7829,7 @@ function renderPeerSettlementCard(snap) {
         </div>
         ${pendingWarnings(snap, pendingTransfers.filter(t => t.receiver_id === currentUserId),
           t => ({ sender_id: t.sender_id, receiver_id: t.receiver_id }), t => t.sender_name)}
-        <div ${paybackOn(snap) ? 'class="exact-reports" ' : ''}style="overflow-x: auto;">
+        <div style="overflow-x: auto;">
           <table class="breakdown-table" style="font-size: 0.85rem;">
             <thead>
               <tr>
@@ -8145,7 +7917,7 @@ function renderPeerSettlementCard(snap) {
             <strong>${escapeHtml(sName)}</strong> → <strong>${escapeHtml(rName)}</strong>
             ${attributionHtml}
           </td>
-          <td class="amount" style="font-weight: 600;">${formatSen(t.amount_sen)}${writtenOffNote(t.written_off_sen)}</td>
+          <td class="amount" style="font-weight: 600;">${formatSen(t.amount_sen)}</td>
           <td style="font-size: 0.82rem; color: var(--text-muted);">${t.note ? escapeHtml(t.note) : '—'}</td>
           <td style="font-size: 0.78rem; color: var(--text-dim);">${timeStr}</td>
           <td style="text-align: right; text-decoration: none;">${actionHtml}</td>
@@ -8242,17 +8014,14 @@ function renderPeerSettlementCard(snap) {
         const transferLines = myTransfers.map(st => {
           const recObj = outstandingList.find(b => b.participant_id === st.receiver_id);
           const rName = recObj ? recObj.name : st.receiver_id;
-          const own = myExactAmount(snap);
-          const exact = own?.receiverId === st.receiver_id ? own : null;
-          // Payback mode: only one amount on the card is a request to pay, and none while a report waits.
-          const asksHere = !exact || !['ready', 'waiting', 'last-sen'].includes(exact.kind);
           return `
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.08); flex-wrap: wrap; gap: 6px;">
               <div>
-                ${asksHere ? '👉 Pay' : 'You owe'} <strong>${escapeHtml(rName)}</strong>: <span style="color: #6ee7b7; font-size: 1.05rem; font-weight: 700;">${formatSen(st.amount_sen)}</span>
+                👉 Pay <strong>${escapeHtml(rName)}</strong>: <span style="color: #6ee7b7; font-size: 1.05rem; font-weight: 700;">${formatSen(st.amount_sen)}</span>
               </div>
               ${renderSentPayment(snap, st, rName)}
-              ${exact ? renderMyExactAmount(exact, state.exactBusy === exactSeatKey(snap)) : ''}${['waiting', 'last-sen'].includes(exact?.kind) ? '' : renderPayTo(snap, st.receiver_id, rName)}
+              ${renderPayTo(snap, st.receiver_id, rName)}
+              ${renderWatchedNotice(snap, st)}
             </div>
           `;
         }).join('');
@@ -8310,7 +8079,7 @@ function renderPeerSettlementCard(snap) {
   }
 
   return `
-    <div class="card${paybackOn(snap) ? ' exact-mode' : ''}" id="peer-settlement-card" style="margin-top: 1.5rem;">
+    <div class="card" id="peer-settlement-card" style="margin-top: 1.5rem;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;">
         <div>
           <div style="font-weight: 700; font-size: 1.15rem; color: var(--text-main);">
@@ -8335,6 +8104,8 @@ function renderPeerSettlementCard(snap) {
       <!-- Pending Reimbursements Section -->
       ${pendingTransfersHtml}
 
+      ${renderPaymentWatch(snap)}
+
       ${unfundedWarningHtml}
 
       <!-- Suggested Transfers -->
@@ -8342,7 +8113,7 @@ function renderPeerSettlementCard(snap) {
         <div style="font-weight: 600; font-size: 0.95rem; margin-bottom: 0.5rem; color: var(--text-main);">
           Suggested Peer Transfers
         </div>
-        ${suggestionsHtml}${renderExactRefresh(snap)}
+        ${suggestionsHtml}
         ${organizerReportFormHtml}
       </div>
 
@@ -8407,7 +8178,6 @@ function bindEvents(snap) {
   });
 
   bindPaymentDetailsEvents(snap);
-  bindExactAmountEvents(snap);
 
   // --- Receipt Photo Modal & Lifecycle Actions ---
   initReceiptModalEvents();
@@ -8540,15 +8310,9 @@ function bindEvents(snap) {
       : requestSimulation(participantId, simulationAction === 'initiate')));
   });
   document.querySelectorAll('[data-checkout-demo-action]').forEach(button => {
-    button.addEventListener('click', () => {
-      if (paybackOn(snap)) {
-        if (button.dataset.checkoutDemoAction === 'request') button.disabled = true; // the answer redraws it
-        else showExactReadBusy(true);
-      }
-      requestCheckoutDemo(button.dataset.checkoutDemoAction === 'request'
-        ? {senderId: button.dataset.senderId, amountSen: Number(button.dataset.amountSen),
-           ...(button.dataset.paySen !== undefined ? {paySen: Number(button.dataset.paySen)} : {})} : null);
-    });
+    button.addEventListener('click', () => requestCheckoutDemo(button.dataset.checkoutDemoAction === 'request'
+      ? {senderId: button.dataset.senderId, amountSen: Number(button.dataset.amountSen),
+         ...(button.dataset.paySen !== undefined ? {paySen: Number(button.dataset.paySen)} : {})} : null));
   });
   // 1. Add Item Form
   document.querySelectorAll('[data-action="service-all-items"], [data-action="service-fixed-items"]').forEach(button => {
@@ -10607,6 +10371,7 @@ function bindEvents(snap) {
   });
 
   // --- Peer Settlement Event Handlers ---
+  bindPaymentWatch(snap);
   document.querySelectorAll('.prefill-transfer-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const sender = btn.getAttribute('data-sender');
@@ -10669,8 +10434,6 @@ function bindEvents(snap) {
       const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: receiverId }, amountSen,
         `${nameOf(senderId)} to ${nameOf(receiverId)}`);
       if (separate === null) return;
-      const writeOff = exactWriteOff(snap, senderId, receiverId, amountSen);
-      if (writeOff && !confirm(exactQuestion(amountSen, nameOf(senderId), writeOff))) return;
 
       recordTransferBtn.disabled = true;
       recordTransferBtn.textContent = 'Recording...';
@@ -10685,7 +10448,6 @@ function bindEvents(snap) {
           receiver_id: receiverId,
           amount_sen: amountSen,
           note: nInput && nInput.value.trim() ? nInput.value.trim() : null,
-          ...writeOffField(writeOff),
         };
         if (banner) banner.style.display = 'none';
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
@@ -10699,7 +10461,7 @@ function bindEvents(snap) {
           recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
         }
       } catch (err) {
-        if (!await writeOffRefused(err, '#transfer-amount-input')) showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
+        showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
         recordTransferBtn.disabled = false;
         recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
       }
@@ -10749,14 +10511,9 @@ function bindEvents(snap) {
       const amount = btn.getAttribute('data-amount');
       if (!reportId) return;
       const report = snap.pending_transfers.find(t => t.report_id === reportId);
-      // Payback mode: the person who set an exact amount is told what to check in TNG.
-      const intent = paybackOn(snap) && snap.is_organizer ? exactIntent(report.sender_id) : null;
-      const writeOff = exactWriteOff(snap, report.sender_id, report.receiver_id, report.amount_sen);
-      const exactAsk = intent?.checkoutId && !exactCounted(snap, intent) ? exactQuestion(report.amount_sen, report.sender_name, writeOff) : '';
       const separate = askBeforeConfirming(snap, { sender_id: report.sender_id, receiver_id: report.receiver_id }, report.amount_sen, `${sender} to you`, 'Not Received',
-        exactAsk || `Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`);
+        `Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`);
       if (separate === null) return;
-      if (exactAsk && separate && !confirm(exactAsk)) return; // the other question came first
 
       btn.disabled = true;
       try {
@@ -10767,7 +10524,6 @@ function bindEvents(snap) {
           expected_revision: snap.revision,
           separate_payment: separate,
           report_id: reportId,
-          ...writeOffField(writeOff),
         };
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
         if (res && res.ok) {
@@ -10778,7 +10534,7 @@ function bindEvents(snap) {
           btn.disabled = false;
         }
       } catch (err) {
-        if (!await writeOffRefused(err, `.confirm-pending-transfer-btn[data-id="${CSS.escape(reportId)}"]`)) showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
+        showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
         btn.disabled = false;
       }
     });

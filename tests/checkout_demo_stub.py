@@ -24,6 +24,10 @@ held amount (409 SAME_AMOUNT_HELD); OBSERVED_AMOUNT_MISMATCH never occurs. A che
 holds its amount, against the stub clock, while its payment window is open (even when
 manually confirmed) or, unless confirmed, until its review deadline; EXPIRED and
 REVIEW_EXPIRED never hold. Times come from a settable stub clock.
+
+Watch mode (``watch_mode=True``) follows the public "Watch mode" contract: only
+PUT/GET /api/integrations/watches/{reference} exist, one open watch per amount, 24 hours.
+``pay``, ``change`` and ``advance`` stand for the phone and the clock.
 """
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,12 +37,15 @@ import threading
 import uuid
 
 PATH = re.compile(r'/api/integrations/checkouts/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
+WATCH_PATH = re.compile(PATH.pattern.replace('/checkouts/', '/watches/'))
 OPEN = {'AWAITING_PAYMENT', 'PAYMENT_DETECTED', 'AWAITING_VERIFICATION', 'AMBIGUOUS'}
 
 
 class StubBridge:
-    def __init__(self, token, control_nonce=None, observed_amount=None, observed_count=None):
+    def __init__(self, token, control_nonce=None, observed_amount=None, observed_count=None, watch_mode=False):
         assert observed_amount is None or observed_count is None
+        self.watch_mode = watch_mode
+        self.watches = {}          # Watch mode only: reference -> watch dict.
         self.token = token
         self.control_nonce = control_nonce
         self.observed_amount = observed_amount
@@ -150,6 +157,41 @@ class StubBridge:
             (reference, checkout), = self.checkouts.items()
             return reference, dict(checkout)
 
+    # --- watch mode ---
+    def pay(self, amount, times=1):
+        """The phone saw this many payments of an amount; only an open watch on it counts them."""
+        with self.lock:
+            counted = [w for w in self.watches.values() if w['amountMinor'] == amount and self._watching(w)]
+            for watch in counted:
+                watch['seen'] += times
+            return {'counted': len(counted)}
+
+    def change(self, amount):
+        """One counted notification of this amount changed afterwards."""
+        with self.lock:
+            watch = next(w for w in reversed(self.watches.values()) if w['amountMinor'] == amount and w['seen'])
+            watch['seen'] -= 1
+            watch['unclear'] += 1
+            return dict(watch)
+
+    def _watching(self, watch):
+        return self.clock < _instant(watch['expiresAt'])
+
+    def _shown_watch(self, watch):
+        return {**watch, 'status': 'WATCHING' if self._watching(watch) else 'ENDED'}
+
+    def _put_watch(self, reference, amount):
+        known = self.watches.get(reference)
+        if known is not None:
+            return (200, self._shown_watch(known)) if known['amountMinor'] == amount else (409, {'error': 'REFERENCE_CONFLICT'})
+        if amount in self.other_holds or any(w['amountMinor'] == amount and self._watching(w) for w in self.watches.values()):
+            return 409, {'error': 'SAME_AMOUNT_HELD'}
+        self.watches[reference] = {
+            'reference': reference, 'watchId': str(uuid.uuid4()), 'amountMinor': amount, 'status': 'WATCHING', 'seen': 0,
+            'unclear': 0, 'createdAt': _stamp(self.clock), 'expiresAt': _stamp(self.clock + timedelta(days=1)),
+            'evidenceMode': 'OBSERVED_NOTIFICATION'}
+        return 201, dict(self.watches[reference])
+
     # --- wire contract ---
     def _put(self, reference, raw):
         try:
@@ -161,6 +203,8 @@ class StubBridge:
             return 400, {'error': 'INVALID_REQUEST'}
         amount = body['amountMinor']
         with self.lock:
+            if self.watch_mode:
+                return self._put_watch(reference, amount)
             known = self.checkouts.get(reference)
             if known is not None:  # Lookup first: a replay is never blocked by its own hold.
                 if known['amountMinor'] != amount:
@@ -199,6 +243,8 @@ class StubBridge:
 
     def _get(self, reference):
         with self.lock:
+            if self.watch_mode and reference in self.watches:
+                return 200, self._shown_watch(self.watches[reference])
             known = self.checkouts.get(reference)
             return (200, dict(known)) if known is not None else (404, {'error': 'REFERENCE_NOT_FOUND'})
 
@@ -228,7 +274,7 @@ class StubBridge:
                 stub.calls.append((method, self.path, dict(self.headers), raw))
                 if method not in ('GET', 'PUT'):
                     return self._send(405, {'error': 'METHOD_INVALID'})
-                match = PATH.fullmatch(self.path)
+                match = (WATCH_PATH if stub.watch_mode else PATH).fullmatch(self.path)
                 if self.headers.get('Authorization') != 'Bearer ' + stub.token:
                     return self._send(401, {'error': 'UNAUTHORIZED'})
                 if match is None:
@@ -268,6 +314,12 @@ class StubBridge:
                              'calls': [[m, p] for m, p, _, _ in self.calls]}
         if method != 'POST':
             return 405, {'error': 'METHOD_INVALID'}
+        if self.watch_mode:
+            body = json.loads(raw)
+            if action == 'fail':
+                self.fail = body['fail']
+                return 200, {}
+            return 200, {'pay': self.pay, 'change': self.change, 'advance': self.advance}[action](*body['args'])
         with self.lock:
             if not self.checkouts:
                 return 409, {'error': 'NO_CHECKOUT'}
