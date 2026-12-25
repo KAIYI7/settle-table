@@ -143,6 +143,7 @@ STATUS_MAP = {
     'invalid_report_status': 409,
     'report_conflict': 409,
     'possible_double_count': 409,
+    'write_off_not_available': 409,
     'active_peer_transfers_exist': 409,
     'invalid_participant': 400,
     'simulation_conflict': 409,
@@ -155,6 +156,7 @@ STATUS_MAP = {
     'checkout_demo_already_confirmed': 409,
     'checkout_demo_amount_changed': 409,
     'checkout_demo_no_free_amount': 409,
+    'exact_amount_not_available': 409,
     'export_in_progress': 409,
     'claimed_item_deletion': 409,
     'retired_source': 409,
@@ -205,7 +207,7 @@ TOKEN_REDACT_REGEX = re.compile(r'(/api/(?:meals/[^/]+/)?(?:invitations|organize
 # unauthenticated redeem/claim/inspect routes never resolve. POST join-requests (create)
 # is excluded at the call site.
 _ACCOUNT_RESOLVED_MEAL_ROUTE = re.compile(
-    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo|organizer-claims'
+    r'/api/meals/([^/]+)/(snapshot|participants/[^/]+/payment-(?:simulation|checkout)|checkout-demo(?:/own)?|organizer-claims'
     r'|invitations|join-requests|join-requests/[^/]+/review|apply|ocr/extract|receipt/photo'
     r'|receipt/photo/share|export/notion|export/notion/public-url|payment-details/[^/]+(?:/qr)?'
     r'|transfer-screenshots/[^/]+)')
@@ -1185,6 +1187,9 @@ class SettleTableApp:
             part_id, is_org = authority.authenticate(active_cred, meal_id)
             snapshot = authority.snapshot(active_cred, meal_id)
             out = asdict(snapshot)
+            for t in (*out['transfers'], *(out['settlement']['transfers'] if out['settlement'] else ())):
+                if not t['written_off_sen']:
+                    del t['written_off_sen']  # only shown where sen were written off
             out['ok'] = True
             out['current_participant_id'] = part_id
             out['is_organizer'] = is_org
@@ -1203,6 +1208,9 @@ class SettleTableApp:
                 if self.checkout_demo_config.multi:
                     # Multi-diner observed mode, organizer only: one card per diner before the first read.
                     out['checkout_demo_multi'] = True
+            if self.checkout_demo_config is not None and self.checkout_demo_config.payback:
+                from settletable.checkout_demo import payback_snapshot
+                out.update(payback_snapshot(authority, active_cred, meal_id))
             return 200, self._default_headers(), serialize_json(out)
 
         # Allocation simulation has its own organizer/self permission boundary.
@@ -1289,6 +1297,28 @@ class SettleTableApp:
             if self.checkout_demo_config.multi:
                 uncertain = uncertain or any(i['state'] == 'REQUEST_UNKNOWN' for i in result['intents'])
             return 202 if uncertain else 200, self._default_headers(), serialize_json({'ok': True, 'checkout_demo': result})
+
+        # Payback mode: a diner asks for the exact amount of their own debt to the organizer.
+        m_own = re.fullmatch(r'/api/meals/([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})/checkout-demo/own', path)
+        if m_own and method == 'POST':
+            if not active_cred:
+                raise TransportError('invalid_session', 401)
+            _, is_org = authority.authenticate(active_cred, m_own.group(1))
+            if self.checkout_demo_config is None or not self.checkout_demo_config.payback:
+                raise TransportError('checkout_demo_disabled', 503)
+            if is_org:
+                raise TransportError('forbidden', 403)
+            if body_data != {}:
+                raise TransportError('invalid_input', 400)
+            from settletable.checkout_demo import request_own_exact_amount
+            result = request_own_exact_amount(
+                authority, active_cred, m_own.group(1), self.checkout_demo_config, self.checkout_demo_client)
+            exact = result['exact_amount']
+            out = {'ok': True, 'exact_amount': exact}
+            if exact is None or result['retry_after'] is not None:
+                out['retry_after'] = result['retry_after']
+            done = exact is not None and exact['state'] in ('READY', 'UNAVAILABLE')
+            return 200 if done else 202, self._default_headers(), serialize_json(out)
 
         # Rotate Session POST /api/meals/{meal_id}/session/rotate
         m = re.fullmatch(r'/api/meals/([A-Za-z0-9_-]+)/session/rotate', path)
@@ -1409,7 +1439,8 @@ class SettleTableApp:
                                 legacy_scope = True
             command = self._build_command(body_data, legacy_scope=legacy_scope)
             accepted = authority.apply(active_cred, meal_id, command, replay_only=legacy_scope,
-                                       omitted_scope_ids=tuple(omitted_scope_ids))
+                                       omitted_scope_ids=tuple(omitted_scope_ids),
+                                       write_off=self.checkout_demo_config is not None and self.checkout_demo_config.payback)
             out = {
                 'ok': True,
                 'kind': accepted.kind,
@@ -2376,6 +2407,11 @@ class SettleTableApp:
         separate = data.get('separate_payment', False)
         if type(separate) is not bool:
             raise TransportError('invalid_input', 400)
+        # Absent and null differ: null is not a number of sen. Other commands ignore the field, as any unknown one.
+        write_off = data.get('write_off_sen')
+        if (kind in ('RecordTransfer', 'ConfirmTransfer') and 'write_off_sen' in data
+                and (type(write_off) is not int or not 1 <= write_off <= 9)):
+            raise TransportError('invalid_input', 400)
 
         try:
             if kind == 'ReplaceReceipt':
@@ -2581,6 +2617,7 @@ class SettleTableApp:
                     amount_sen=amount_sen,
                     note=note,
                     separate_payment=separate,
+                    write_off_sen=write_off,
                 )
             elif kind == 'ReverseTransfer':
                 expected_rev = data.get('expected_revision')
@@ -2697,6 +2734,7 @@ class SettleTableApp:
                     expected_revision=expected_rev,
                     report_id=report_id,
                     separate_payment=separate,
+                    write_off_sen=write_off,
                 )
             elif kind == 'DeclineTransfer':
                 expected_rev = data.get('expected_revision')

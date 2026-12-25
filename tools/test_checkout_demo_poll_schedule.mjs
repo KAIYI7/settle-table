@@ -30,11 +30,12 @@ const iso = ms => new Date(ms).toISOString();
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 // A page with the card's code, a fake clock and a bridge-status responder.
-function makePage({ observed = true, respond }) {
+function makePage({ observed = true, payback = false, respond }) {
   let now = T0;
   let nextId = 1;
   const timers = new Map();
   const reads = [];
+  const alerts = [];
   let inFlight = 0;
   let maxInFlight = 0;
   let hold = null;
@@ -48,6 +49,7 @@ function makePage({ observed = true, respond }) {
     checkoutDemoSeq: 0, checkoutDemoEpoch: 0, checkoutDemoRereadPending: null,
     checkoutDemoTail: false, checkoutDemoTailTimer: null,
     pollTimer: 1, paymentSimulations: new Map(),
+    ...(payback ? { snapshot: { payback_enabled: true }, checkoutDemoQueued: null } : {}),
   };
   const document = {
     visibilityState: 'visible',
@@ -57,7 +59,7 @@ function makePage({ observed = true, respond }) {
     state, document, Date: FakeDate, console,
     setTimeout(fn, ms) { const id = nextId++; timers.set(id, { at: now + ms, fn, id }); return id; },
     clearTimeout(id) { timers.delete(id); },
-    updateMealUI() {}, showAlert() {},
+    updateMealUI() {}, showAlert(text) { alerts.push(text); }, showExactReadBusy() {}, focusExactStatus() {},
     stopPolling() { state.pollTimer = null; }, startPolling() { state.pollTimer = 1; },
     fetchSnapshot() {},
     clearSimulationTimers() {}, scheduleSimulationReads() {},
@@ -83,6 +85,7 @@ function makePage({ observed = true, respond }) {
     api, state,
     reads: () => reads.map(r => r.at),
     allReads: reads,
+    alerts,
     maxInFlight: () => maxInFlight,
     pendingTimers: () => timers.size,
     async advanceTo(seconds) {
@@ -382,4 +385,55 @@ test('multi: an earlier open checkout keeps reads going after the latest one end
   assert.equal(page.reads().at(-1), 600);
   assert.equal(page.pendingTimers(), 0);
   assert.ok(page.allReads.every(r => r.method === 'GET' && r.body === null));
+});
+
+test('payback: a read that found the bridge busy is repeated soon, also after the last deadline', async () => {
+  const one = patch => multi([intent({ senderId: 'bob', checkoutId: 'x', ...patch })]);
+  const review = iso(T0 + 700_000);
+  // The only read after the review deadline finds the bridge busy: without a repeat, reads would end there.
+  let after = 0;
+  const page = makePage({ payback: true, respond: t => {
+    if (t < 700) return one({ reviewExpiresAt: review });
+    after += 1;
+    return after === 1 ? { ...one({ reviewExpiresAt: review }), lastCheck: 'BUSY' } : one({ terminal: true, state: 'EXPIRED', revision: 2 });
+  } });
+  await page.start();
+  await page.advanceTo(7200);
+  const late = page.reads().filter(t => t >= 700);
+  assert.equal(late.length, 2);
+  assert.equal(late[1] - late[0], 3);
+  assert.equal(page.state.checkoutDemo.intents[0].state, 'EXPIRED');
+  assert.equal(page.pendingTimers(), 0);
+});
+
+test('payback: a checkout found after the schedule ran out is followed again', async () => {
+  const unknown = intent({ senderId: 'bob', state: 'REQUEST_UNKNOWN', checkoutId: null, expiresAt: null, revision: null });
+  const found = intent({ senderId: 'bob', checkoutId: 'x', expiresAt: iso(T0 + 900_000) });
+  const page = makePage({ payback: true, respond: t => multi([t < 400 ? unknown : found]) });
+  await page.start();
+  await page.advanceTo(399);
+  assert.equal(page.reads().at(-1), 120);
+  assert.equal(page.pendingTimers(), 0);
+  await page.advanceTo(500);
+  await page.api.requestCheckoutDemo(null, false); // for example after another debt changed
+  await page.advanceTo(890);
+  assert.ok(page.reads().filter(t => t > 500).length > 10);
+  await page.advanceTo(7200);
+  assert.equal(page.pendingTimers(), 0);
+});
+
+test('payback: pressing "Set exact amount" says so when nothing was sent, also for a repeat', async () => {
+  const row = { senderId: 'bob', checkoutId: null, state: 'NOT_CREATED', expiresAt: null };
+  const target = { senderId: 'bob', amountSen: 2000, paySen: 1999 };
+  const answers = [
+    [multi([intent(row)]), 'BUSY', 1],
+    [multi([]), 'BUSY', 1],
+    [multi([intent(row)]), 'UNAVAILABLE', 1],
+    [multi([intent({ ...row, checkoutId: 'x' })]), null, 0],
+  ];
+  for (const [answer, lastCheck, alerts] of answers) {
+    const page = makePage({ payback: true, respond: () => ({ ...answer, lastCheck }) });
+    await page.api.requestCheckoutDemo(target);
+    assert.equal(page.alerts.length, alerts);
+  }
 });

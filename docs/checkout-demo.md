@@ -11,7 +11,9 @@ SettleTable's own transfer confirmation flow is separate and unaffected.
 The organizer issues the payer code from the bridge's own receiver page and
 reviews and confirms the demo there. SettleTable never receives or stores a payer
 code, never reviews, verifies or confirms anything in the bridge, and receives no
-callback from it. Only the organizer can request or read the demo status.
+callback from it. Only the organizer can request or read the demo status. The one
+exception is [payback mode](#payback-mode), where a diner can request a checkout for
+their own debt; the status stays with the organizer there too.
 
 The feature is disabled by default and is separate from the
 [allocation authorization simulation](payment-simulation.md): it has its own
@@ -34,6 +36,7 @@ Configuration is read once at startup and creates no account or credential.
 | `SETTLETABLE_CHECKOUT_DEMO_CA_FILE` | Optional, HTTPS only: a trust anchor for this client only |
 | `SETTLETABLE_CHECKOUT_DEMO_OBSERVED_EVIDENCE` | Optional. Exactly `true` selects [observed-evidence mode](#observed-evidence-mode); absent keeps the synthetic demo. Any other value, or setting it while the demo is disabled, fails startup. |
 | `SETTLETABLE_CHECKOUT_DEMO_OBSERVED_MULTI` | Optional, off by default. Exactly `true` selects [multi-diner observed mode](#multi-diner-observed-mode); it requires `_OBSERVED_EVIDENCE=true`. Any other value, or setting it without the observed flag, fails startup. Absent, observed mode is unchanged. |
+| `SETTLETABLE_CHECKOUT_DEMO_PAYBACK` | Optional, off by default. Exactly `true` selects [payback mode](#payback-mode); it requires `_OBSERVED_MULTI=true`. Any other value, or setting it without multi mode, fails startup. Absent, multi mode is unchanged. |
 
 Exactly one of `_CREDENTIAL` and `_CREDENTIALS_FILE` must be set. HTTP is
 accepted only when every resolved address is loopback; the supported demo is a
@@ -395,10 +398,137 @@ as for observed mode. Returning to an earlier SettleTable version with multi-mod
 present is not supported; it needs a fresh database. In the synthetic and single observed
 modes the route still judges the POST body before authenticating, as before this mode.
 
+## Payback mode
+
+`SETTLETABLE_CHECKOUT_DEMO_PAYBACK=true` (with multi mode) joins the checkout demo with the
+settlement card. A diner who owes the organizer can ask for an exact amount before paying
+the organizer's QR code, and the organizer sees the notification status next to "Confirm
+Received", so they confirm once, in SettleTable. Everything in
+[multi-diner observed mode](#multi-diner-observed-mode) still applies, with the differences
+below. Without the variable none of this applies. Use a new database for this mode.
+
+**A notification never confirms anything.** It is always shown as unverified. Only the
+existing report, confirm and record actions change the bill, and only when a person presses
+the button. No outcome of the bridge writes outside `checkout_demos` and
+`checkout_demo_offsets`.
+
+**Who can start.** The diner, for their own debt, or the organizer for a diner without a
+phone ("Set exact amount"). One rule, checked in the transaction that stores the row:
+
+- the bill is final and fully funded, there is exactly one active organizer, and they are
+  the only person owed;
+- a current suggested transfer goes from this diner to the organizer;
+- the diner has no checkout in this meal yet, and no report to the organizer is waiting.
+
+The identical re-PUT after a checked absence meets the rules about the bill, the suggested
+transfer and the waiting report again, and is refused if its amount was confirmed in another
+way since. A read after an unknown outcome is always allowed.
+
+**Allocation.** As in multi mode, the smallest reduction from 0 to 9 sen that is free. Three
+exclusions are wider: the amount of *every* checkout of the meal, whatever its state, because
+a diner may still pay an expired amount late; the full share of *every* other diner who owes,
+also one confirmed only on the bridge's page; and every amount this diner already has as a
+confirmed transfer to the organizer, because the same number again would look counted.
+
+**Diner's route.** `POST /api/meals/{meal}/checkout-demo/own` with an empty body or `{}`. The
+server picks sender, receiver and amount. The organizer gets 403. The answer is
+`{"ok":true,"exact_amount":{...}}` with `receiver_id`, `share_sen`, `pay_sen`, `state` and
+`expires_at`:
+
+| `state` | Meaning | HTTP |
+| --- | --- | --- |
+| `READY` | The bridge confirmed the checkout at some time. It stays `READY` after the checkout ended. | 200 |
+| `TRY_AGAIN` | Not confirmed yet, or checked and absent. `pay_sen` and `expires_at` are null. | 202 |
+| `UNAVAILABLE` | Refused for good. Both null. | 200 |
+
+`"exact_amount": null` with `retry_after` (202) means that nothing was stored, because
+another request was on its way or the client is cooling down. This happens when several
+diners press at the same time. Refusals are 409 `checkout_demo_stale`,
+`checkout_demo_no_free_amount` or `exact_amount_not_available`. The session is checked again
+after the bridge answered, before the amount is given.
+
+**Snapshot.** `payback_enabled` for everyone; `exact_amount`, the reader's own row; and
+`exact_amount_version` for the organizer, which changes on every start, on every retry and
+when a checkout is found, so their page reads the status without a reload. They come from the
+database, never from the bridge. A transfer that closed the last sen has `written_off_sen`; no
+other transfer has the field.
+
+**What the diner sees.** The notice about the organizer's phone, "Get my exact amount", and
+then the amount with the time until which the phone can spot the payment (two minutes before
+the checkout ends, because the notification must also arrive in time). "Don't pay again" stays
+next to the amount. If the debt changes to exactly the exact amount, the page asks for it as
+usual. The QR window and the report form use the exact amount. If the debt
+changes, the page says not to pay the old amount and closes an open QR window. The diner is
+never told whether a notification was seen. They can always pay the full amount as usual.
+
+**What the organizer sees.** One status line per diner, under their waiting report or their
+suggested transfer, and one "Refresh notification status" button. The separate demo cards are
+not shown. Without a report, "Confirm Received" appears next to the suggested transfer only
+for `PAYMENT_DETECTED` and `AWAITING_VERIFICATION`, only while the debt is unchanged, and
+records the exact amount. An ambiguous match never adds a button, and neither does
+`REVIEW_EXPIRED`: that state does not say whether the match was clean. There is no button
+either while the last read found the bridge busy with a diner's request (the page reads again
+after 3 s) or once the review time has passed. Once a transfer of the
+exact amount is confirmed, or the diner owes nothing more, the line and the button are gone
+and the bridge is not asked about that checkout again. Status reads redraw the page only if
+something changed, and the organizer's half-filled record form keeps its text.
+
+**The last 1 to 9 sen.** When the organizer confirms the exact amount, the missing sen close
+with it, and the diner owes nothing. The question before the button counts says so. It is one
+row: `amount_sen` stays the money that arrived (1999) and `written_off_sen` is the rest (1), so
+one reversal brings back the whole share. The balances count both numbers; the sums "sent" and
+"received" stay real money, with the written-off sen shown under them.
+
+`ConfirmTransfer` and `RecordTransfer` take an optional `write_off_sen` from 1 to 9. It is
+checked in the transaction that counts the payment. If one of these does not hold, the answer
+is 409 `write_off_not_available` and nothing changes:
+
+- payback mode is on;
+- the caller is the person paid and the meal's organizer;
+- the bridge created a checkout for this diner to this person in this meal, for exactly this
+  amount with exactly this reduction;
+- the diner's debt, and the current suggested transfer to the organizer, equal the share the
+  checkout was made for;
+- no transfer of this exact amount from this diner is confirmed.
+
+Someone who may not count the payment at all gets 403, as without the field, and a value that is
+not 1 to 9 gets 400.
+
+The page sends the field from all three places where an exact amount can be counted: a report,
+a clear match and the record form. The notification status is not a condition, so a diner who
+paid the exact amount late is settled too. Without the field, or for any other amount, nothing
+is ever written off.
+
+The column is added to every database when the app starts, also with this mode off; there it
+stays 0. An app version from before the column can still open such a database, but it shows the
+written-off sen as open again. Do not record those sen there: after the next update they would
+count twice. If it happened, reverse that extra payment.
+
+**Limits.**
+
+- The last sen close only together with their exact amount. If the exact amount was confirmed
+  without them, for example because the debt had changed, 1 to 9 sen can stay open. The
+  organizer can record them with the existing form.
+- One phone belongs to one organizer, but the setting belongs to the server. Do not use it on
+  a server where other people organize meals.
+- It runs on one computer. Diners cannot open it on their own phones.
+- A wrong but unique match is possible if someone else pays the same amount. That includes a
+  diner whose own debt later becomes the same number as another diner's exact amount. Only the
+  name in TNG shows it.
+- Detection is known to work for scanning the organizer's TNG QR code. A TNG transfer to a
+  contact or number has not been tried with the current rules. It is not known whether TNG
+  posts a notification while its app is open on the organizer's phone, so check TNG between
+  payments.
+- Not run against a real bridge or with a real payment.
+
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -p "test_checkout_demo*.py" -v
+```
+
+```bash
+python -m unittest discover -s tests -p "test_payback_write_off.py" -v
 ```
 
 ```bash
@@ -411,6 +541,10 @@ node tools/verify_checkout_demo_observed.mjs
 
 ```bash
 node tools/verify_checkout_demo_observed_multi.mjs
+```
+
+```bash
+node tools/verify_payback_detection_flow.mjs
 ```
 
 ```bash
