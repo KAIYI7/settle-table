@@ -67,6 +67,8 @@ jobs:
         run: node tools/verify_checkout_demo_observed.mjs
       - name: Experimental checkout demo (multi-diner observed) browser regression
         run: node tools/verify_checkout_demo_observed_multi.mjs
+      - name: Exact amounts and TNG detection browser regression
+        run: node tools/verify_payback_detection_flow.mjs
       - name: Account sign-in and sign-up UI browser regression
         run: node tools/verify_account_login_flow.mjs
       - name: Password reset by email browser regression
