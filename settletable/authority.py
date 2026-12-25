@@ -355,6 +355,7 @@ class RecordTransfer:
     amount_sen: int
     note: str | None = None
     separate_payment: bool = False
+    write_off_sen: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +414,7 @@ class ConfirmTransfer:
     expected_revision: int
     report_id: str
     separate_payment: bool = False
+    write_off_sen: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -848,6 +850,9 @@ def _command_data(command):
         _require(type(command.separate_payment) is bool)
         if command.separate_payment:  # left out when false, so requests saved by older versions still match
             data['separate_payment'] = True
+    if type(command) in (RecordTransfer, ConfirmTransfer) and command.write_off_sen is not None:  # left out likewise
+        _require(type(command.write_off_sen) is int and 1 <= command.write_off_sen <= 9)
+        data['write_off_sen'] = command.write_off_sen
     return data
 
 
@@ -1417,6 +1422,16 @@ class Authority:
             except sqlite3.OperationalError:
                 pass
             self._add_column_once('account_sessions', 'device_label', 'TEXT')
+            # The last sen of an exact amount, closed with the payment (payback mode of the checkout demo).
+            self._add_column_once('peer_transfers', 'written_off_sen', '''INTEGER NOT NULL DEFAULT 0
+                CHECK (typeof(written_off_sen) = 'integer' AND written_off_sen BETWEEN 0 AND 9)''')
+            # prevent_peer_transfers_tamper is older than the column and stays as it is in old databases.
+            self._db.execute('''CREATE TRIGGER IF NOT EXISTS prevent_peer_transfers_write_off_tamper
+                BEFORE UPDATE ON peer_transfers
+                WHEN NEW.written_off_sen IS NOT OLD.written_off_sen
+                BEGIN
+                    SELECT RAISE(FAIL, 'immutable transfer columns cannot be modified');
+                END''')
         except sqlite3.Error:
             self.close()
             raise AuthorityError('storage_error') from None
@@ -1806,7 +1821,7 @@ class Authority:
                 xfer_rows = self._db.execute('''
                     SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
                            note, created_at, created_by, status, reversed_at, reversed_by,
-                           reversal_command_id, reversal_reason
+                           reversal_command_id, reversal_reason, written_off_sen
                     FROM peer_transfers
                     WHERE meal_id=?
                     ORDER BY created_at ASC, transfer_id ASC
@@ -1830,6 +1845,7 @@ class Authority:
                             reversed_by=r[10],
                             reversal_command_id=r[11],
                             reversal_reason=r[12],
+                            written_off_sen=r[13],
                             reported_by=p_rec.created_by if p_rec else None,
                             reported_by_name=p_rec.sender_name if p_rec else None,
                             confirmed_by=p_rec.resolved_by if p_rec else None,
@@ -2893,6 +2909,33 @@ class Authority:
             _require(self._db.execute(f'SELECT 1 FROM {source} AND meal_id=? AND {who}',
                                       (meal_id, *payment)).fetchone() is None, 'possible_double_count')
 
+    def _checked_write_off(self, meal_id, data, actor, sender_id, receiver_id, amount_sen, settlement):
+        """The sen to close with this payment, or 0. Only the exact reduction of the exact amount that this
+        diner was asked for, while they owe exactly the share it was made for (docs/checkout-demo.md).
+        A TNG notification is not a condition: whoever paid late is settled too.
+        """
+        write_off = data.get('write_off_sen')
+        if write_off is None:
+            return 0
+        _require(actor == receiver_id and self._db.execute(
+            'SELECT 1 FROM participants WHERE meal_id=? AND id=? AND organizer=1 AND active=1',
+            (meal_id, actor)).fetchone() is not None, 'write_off_not_available')
+        _require(self._db.execute('''SELECT 1 FROM checkout_demos d
+            JOIN checkout_demo_offsets o USING (meal_id, attempt)
+            WHERE d.meal_id=? AND d.sender_id=? AND d.receiver_id=? AND d.checkout_id IS NOT NULL
+              AND d.amount_sen - o.offset_sen = ? AND o.offset_sen = ?''',
+            (meal_id, sender_id, receiver_id, amount_sen, write_off)).fetchone() is not None, 'write_off_not_available')
+        share = amount_sen + write_off  # what the checkout was made for
+        owed = next((-b.outstanding_net_balance_sen for b in settlement.outstanding_net_balances
+                     if b.participant_id == sender_id), 0)
+        suggested = next((s.amount_sen for s in settlement.suggested_transfers
+                          if (s.sender_id, s.receiver_id) == (sender_id, receiver_id)), 0)
+        _require(owed == suggested == share, 'write_off_not_available')
+        _require(self._db.execute('''SELECT 1 FROM peer_transfers WHERE meal_id=? AND sender_id=? AND receiver_id=?
+            AND amount_sen=? AND status='confirmed' ''', (meal_id, sender_id, receiver_id, amount_sen)).fetchone() is None,
+            'write_off_not_available')
+        return write_off
+
     def _record_contribution(self, meal_id, state, actor, command_id, data):
         _require(state['calculation'] is not None, 'not_finalized')
         participant_id = data['participant_id']
@@ -2935,11 +2978,11 @@ class Authority:
         new_active = current_active - amount_sen
 
         transfers_row = self._db.execute(
-            "SELECT COALESCE(SUM(amount_sen), 0) FROM peer_transfers WHERE meal_id=? AND receiver_id=? AND status='confirmed'",
+            "SELECT COALESCE(SUM(amount_sen + written_off_sen), 0) FROM peer_transfers WHERE meal_id=? AND receiver_id=? AND status='confirmed'",
             (meal_id, participant_id)).fetchone()
-        confirmed_received = transfers_row[0] if transfers_row else 0
+        settled_received = transfers_row[0] if transfers_row else 0  # with the sen this person wrote off
 
-        _require(new_active >= confirmed_received, 'active_peer_transfers_exist')
+        _require(new_active >= settled_received, 'active_peer_transfers_exist')
 
         now = self._now()
         self._db.execute('''
@@ -2993,7 +3036,7 @@ class Authority:
         xfer_rows = self._db.execute('''
             SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
                    note, created_at, created_by, status, reversed_at, reversed_by,
-                   reversal_command_id, reversal_reason
+                   reversal_command_id, reversal_reason, written_off_sen
             FROM peer_transfers
             WHERE meal_id=?
             ORDER BY created_at ASC, transfer_id ASC
@@ -3003,6 +3046,7 @@ class Authority:
                 transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3],
                 amount_sen=r[4], note=r[5], created_at=r[6], created_by=r[7], status=r[8],
                 reversed_at=r[9], reversed_by=r[10], reversal_command_id=r[11], reversal_reason=r[12],
+                written_off_sen=r[13],
             ) for r in xfer_rows
         )
         settlement = compute_settlement(
@@ -3011,6 +3055,7 @@ class Authority:
             unfunded_sen=funding.unfunded_sen,
         )
 
+        write_off = self._checked_write_off(meal_id, data, actor, sender_id, receiver_id, amount_sen, settlement)
         bal_map = {b.participant_id: b.outstanding_net_balance_sen for b in settlement.outstanding_net_balances}
         sender_bal = bal_map.get(sender_id, 0)
         receiver_bal = bal_map.get(receiver_id, 0)
@@ -3021,7 +3066,7 @@ class Authority:
         sender_debt = -sender_bal
         receiver_credit = receiver_bal
         max_allowed = min(sender_debt, receiver_credit)
-        _require(amount_sen <= max_allowed, 'over_settlement_prohibited')
+        _require(amount_sen + write_off <= max_allowed, 'over_settlement_prohibited')
         self._require_separate(meal_id, data, (sender_id, receiver_id), recording=True)
 
         transfer_id = derive_transfer_id(meal_id, command_id)
@@ -3029,9 +3074,9 @@ class Authority:
         self._db.execute('''
             INSERT INTO peer_transfers (
                 meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen,
-                note, created_at, created_by, status
-            ) VALUES (?,?,?,?,?,?,?,?,?,'confirmed')
-        ''', (meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen, note, now, actor))
+                note, created_at, created_by, status, written_off_sen
+            ) VALUES (?,?,?,?,?,?,?,?,?,'confirmed',?)
+        ''', (meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen, note, now, actor, write_off))
         return transfer_id
 
     def _reverse_transfer(self, meal_id, state, actor, command_id, data):
@@ -3192,7 +3237,7 @@ class Authority:
         xfer_rows = self._db.execute('''
             SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
                    note, created_at, created_by, status, reversed_at, reversed_by,
-                   reversal_command_id, reversal_reason
+                   reversal_command_id, reversal_reason, written_off_sen
             FROM peer_transfers
             WHERE meal_id=?
             ORDER BY created_at ASC, transfer_id ASC
@@ -3202,6 +3247,7 @@ class Authority:
                 transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3],
                 amount_sen=r[4], note=r[5], created_at=r[6], created_by=r[7], status=r[8],
                 reversed_at=r[9], reversed_by=r[10], reversal_command_id=r[11], reversal_reason=r[12],
+                written_off_sen=r[13],
             ) for r in xfer_rows
         )
         settlement = compute_settlement(
@@ -3287,7 +3333,7 @@ class Authority:
         xfer_rows = self._db.execute('''
             SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
                    note, created_at, created_by, status, reversed_at, reversed_by,
-                   reversal_command_id, reversal_reason
+                   reversal_command_id, reversal_reason, written_off_sen
             FROM peer_transfers
             WHERE meal_id=?
             ORDER BY created_at ASC, transfer_id ASC
@@ -3297,6 +3343,7 @@ class Authority:
                 transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3],
                 amount_sen=r[4], note=r[5], created_at=r[6], created_by=r[7], status=r[8],
                 reversed_at=r[9], reversed_by=r[10], reversal_command_id=r[11], reversal_reason=r[12],
+                written_off_sen=r[13],
             ) for r in xfer_rows
         )
         settlement = compute_settlement(
@@ -3305,6 +3352,7 @@ class Authority:
             unfunded_sen=funding.unfunded_sen,
         )
 
+        write_off = self._checked_write_off(meal_id, data, actor, sender_id, receiver_id, amount_sen, settlement)
         bal_map = {b.participant_id: b.outstanding_net_balance_sen for b in settlement.outstanding_net_balances}
         sender_bal = bal_map.get(sender_id, 0)
         receiver_bal = bal_map.get(receiver_id, 0)
@@ -3315,7 +3363,7 @@ class Authority:
         sender_debt = -sender_bal
         receiver_credit = receiver_bal
         max_allowed = min(sender_debt, receiver_credit)
-        _require(amount_sen <= max_allowed, 'over_settlement_prohibited')
+        _require(amount_sen + write_off <= max_allowed, 'over_settlement_prohibited')
         self._require_separate(meal_id, data, (sender_id, receiver_id), recording=False)
 
         transfer_id = derive_transfer_id(meal_id, command_id)
@@ -3323,9 +3371,9 @@ class Authority:
         self._db.execute('''
             INSERT INTO peer_transfers (
                 meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen,
-                note, created_at, created_by, status
-            ) VALUES (?,?,?,?,?,?,?,?,?,'confirmed')
-        ''', (meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen, note, now, actor))
+                note, created_at, created_by, status, written_off_sen
+            ) VALUES (?,?,?,?,?,?,?,?,?,'confirmed',?)
+        ''', (meal_id, transfer_id, command_id, sender_id, receiver_id, amount_sen, note, now, actor, write_off))
         self._db.execute('''
             UPDATE pending_transfers
             SET status='confirmed', resolved_at=?, resolved_by=?, transfer_id=?
@@ -3365,7 +3413,8 @@ class Authority:
         ''', (now, actor, meal_id, report_id))
         return report_id
 
-    def apply(self, credential, meal_id, command, *, replay_only=False, omitted_scope_ids=()):
+    def apply(self, credential, meal_id, command, *, replay_only=False, omitted_scope_ids=(), write_off=False):
+        # write_off: payback mode is on, so a payment may close the last sen of its exact amount.
         verifier = _verifier(credential)
         _id(meal_id)
         data = _command_data(command)
@@ -3386,6 +3435,7 @@ class Authority:
                 self._db.execute('COMMIT')
                 return result
             _require(not replay_only)
+            _require(write_off or 'write_off_sen' not in data, 'write_off_not_available')
             state = json.loads(self._db.execute('SELECT state FROM meals WHERE id=?', (meal_id,)).fetchone()[0])
             security = data['kind'] in ('RevokeSession', 'RevokeMembership', 'RevokeInvitation')
             post_finalization = data['kind'] in (
@@ -4747,9 +4797,9 @@ class Authority:
         )
         transfers = tuple(PeerTransferRecord(
             transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3], amount_sen=r[4],
-            note=r[5], created_at=r[6], created_by=r[7], status=r[8])
+            note=r[5], created_at=r[6], created_by=r[7], status=r[8], written_off_sen=r[9])
             for r in self._db.execute('''SELECT transfer_id, command_id, sender_id, receiver_id, amount_sen,
-                    note, created_at, created_by, status
+                    note, created_at, created_by, status, written_off_sen
                 FROM peer_transfers WHERE meal_id=? ORDER BY created_at ASC, transfer_id ASC''', (meal_id,)))
         settlement = compute_settlement(base_net_balances=balances, transfers=transfers,
                                         unfunded_sen=funding.unfunded_sen)

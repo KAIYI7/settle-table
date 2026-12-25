@@ -5615,7 +5615,7 @@ function renderMyExactAmount(exact, busy) {
     const deadline = checkoutDemoInstant(exact.expiresAt) - EXACT_ARRIVAL_MS;
     body = `<p class="exact-pay">Pay exactly <strong>${pay}</strong> to ${name}</p>`
       + line(`Already sent it${less ? `, or paid ${owed} instead` : ''}? Don't pay again. Press <strong>I've Sent Payment</strong>.`)
-      + (less ? line(`That is ${less} sen less than ${owed}, to help tell payments apart.`) : '')
+      + (less ? line(`That is ${less} sen less than ${owed}, to help tell payments apart. When ${name} confirms it, the last ${less} sen is closed too.`) : '')
       + `<p class="exact-text" id="exact-time" data-name="${name}" data-deadline="${deadline}">${escapeHtml(exactTimeText(exact.name, deadline))}</p>`;
   } else if (exact.kind === 'same') {
     body = line(`Already sent ${pay}? Don't pay again. Press <strong>I've Sent Payment</strong>.`);
@@ -5761,9 +5761,41 @@ function exactCanRecord(snap, intent, st) {
     && intent.amountSen === st.amount_sen && !exactCounted(snap, intent);
 }
 
-function exactQuestion(amountSen, name) {
+function exactQuestion(amountSen, name, writeOffSen = 0) {
   const amount = formatSen(amountSen);
-  return `Confirm you received ${amount} from ${name}? Open TNG first and check that ${name} sent it and that the amount is ${amount}. A notification alone doesn't show who paid.`;
+  return `Confirm you received ${amount} from ${name}? Open TNG first and check that ${name} sent it and that the amount is ${amount}. A notification alone doesn't show who paid.`
+    + (writeOffSen ? ` SettleTable then also closes the last ${formatSen(writeOffSen)}, so ${name} owes nothing.` : '');
+}
+
+// The 1 to 9 sen that close together with this payment, or 0. Only for the exact amount this diner was
+// asked for, while they owe exactly the share it was made for. The notification status does not matter:
+// a late payment is settled too. The server checks all of it again.
+function exactWriteOff(snap, senderId, receiverId, amountSen) {
+  if (!paybackOn(snap) || !snap.is_organizer || receiverId !== snap.current_participant_id) return 0;
+  const intent = exactIntent(senderId);
+  if (!intent?.checkoutId || intent.receiverId !== receiverId || intent.paySen !== amountSen || exactCounted(snap, intent)) return 0;
+  const owed = -(snap.settlement.outstanding_net_balances.find(b => b.participant_id === senderId)?.outstanding_net_balance_sen || 0);
+  const suggested = snap.settlement.suggested_transfers.find(t => t.sender_id === senderId && t.receiver_id === receiverId)?.amount_sen;
+  return owed === intent.amountSen && suggested === intent.amountSen ? intent.amountSen - intent.paySen : 0;
+}
+
+// Left out when there is nothing to close, as in every request without an exact amount.
+function writeOffField(sen) {
+  return sen ? { write_off_sen: sen } : {};
+}
+
+// The server saw something this page did not know: read both again before the next try.
+async function writeOffRefused(err) {
+  if (err.code !== 'write_off_not_available') return false;
+  showAlert('Something changed, so nothing was recorded. Check the amount and confirm again.', 'conflict');
+  await fetchSnapshot(true);
+  if (state.snapshot) loadCheckoutDemo(state.snapshot);
+  return true;
+}
+
+// "RM 0.01 written off", next to the money that arrived.
+function writtenOffNote(sen) {
+  return sen ? `<div class="written-off">${formatSen(sen)} written off</div>` : '';
 }
 
 // Under a waiting report to the organizer.
@@ -5838,7 +5870,8 @@ async function recordExactAmount(snap, senderId, button) {
   }
   const name = snap.participants?.find(p => p.id === senderId)?.name || senderId;
   const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: st.receiver_id }, intent.paySen, `${name} to you`);
-  if (separate === null || !confirm(exactQuestion(intent.paySen, name))) return;
+  const writeOff = exactWriteOff(snap, senderId, st.receiver_id, intent.paySen);
+  if (separate === null || !confirm(exactQuestion(intent.paySen, name, writeOff))) return;
   button.disabled = true;
   try {
     await apiCall(`/api/meals/${encodeURIComponent(snap.meal_id)}/apply`, 'POST', {
@@ -5850,11 +5883,14 @@ async function recordExactAmount(snap, senderId, button) {
       receiver_id: st.receiver_id,
       amount_sen: intent.paySen,
       note: null,
+      ...writeOffField(writeOff),
     });
     showAlert(`Recorded ${formatSen(intent.paySen)} from ${name} ✓`, 'success');
   } catch (err) {
-    showAlert(err.code === 'revision_conflict' ? 'Something in the meal just changed. Check it and confirm again.'
-      : `Could not record it: ${err.code || err.message}`, 'error');
+    if (!await writeOffRefused(err)) {
+      showAlert(err.code === 'revision_conflict' ? 'Something in the meal just changed. Check it and confirm again.'
+        : `Could not record it: ${err.code || err.message}`, 'error');
+    }
     button.disabled = false;
   }
   await fetchSnapshot(true);
@@ -7759,7 +7795,9 @@ function renderPeerSettlementCard(snap) {
     statusBadgeHtml = `<span class="badge" id="settlement-status-badge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; font-weight: 600;">Reimbursements Pending</span>`;
   }
 
-  // Outstanding net balances table rows
+  // Outstanding net balances table rows. Written-off sen are shown under both people's amounts, so the numbers add up.
+  const writtenOff = (key, id) => writtenOffNote(transfers
+    .filter(t => t.status === 'confirmed' && t[key] === id).reduce((sum, t) => sum + (t.written_off_sen || 0), 0));
   const balanceRows = outstandingList.map(b => {
     const isCreditor = b.outstanding_net_balance_sen > 0;
     const isDebtor = b.outstanding_net_balance_sen < 0;
@@ -7778,8 +7816,8 @@ function renderPeerSettlementCard(snap) {
       <tr>
         <td><strong>${escapeHtml(b.name)}</strong>${inactiveNote}</td>
         <td class="amount">${formatSen(b.base_net_balance_sen)}</td>
-        <td class="amount" style="color: #60a5fa;">${formatSen(b.confirmed_sent_sen)}</td>
-        <td class="amount" style="color: #a78bfa;">${formatSen(b.confirmed_received_sen)}</td>
+        <td class="amount" style="color: #60a5fa;">${formatSen(b.confirmed_sent_sen)}${writtenOff('sender_id', b.participant_id)}</td>
+        <td class="amount" style="color: #a78bfa;">${formatSen(b.confirmed_received_sen)}${writtenOff('receiver_id', b.participant_id)}</td>
         <td class="amount" style="color: ${outColor}; font-weight: 700;">${outFormatted}</td>
         <td style="text-align: right;">${statusBadge}</td>
       </tr>
@@ -8021,7 +8059,7 @@ function renderPeerSettlementCard(snap) {
             <strong>${escapeHtml(sName)}</strong> → <strong>${escapeHtml(rName)}</strong>
             ${attributionHtml}
           </td>
-          <td class="amount" style="font-weight: 600;">${formatSen(t.amount_sen)}</td>
+          <td class="amount" style="font-weight: 600;">${formatSen(t.amount_sen)}${writtenOffNote(t.written_off_sen)}</td>
           <td style="font-size: 0.82rem; color: var(--text-muted);">${t.note ? escapeHtml(t.note) : '—'}</td>
           <td style="font-size: 0.78rem; color: var(--text-dim);">${timeStr}</td>
           <td style="text-align: right; text-decoration: none;">${actionHtml}</td>
@@ -10543,6 +10581,8 @@ function bindEvents(snap) {
       const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: receiverId }, amountSen,
         `${nameOf(senderId)} to ${nameOf(receiverId)}`);
       if (separate === null) return;
+      const writeOff = exactWriteOff(snap, senderId, receiverId, amountSen);
+      if (writeOff && !confirm(exactQuestion(amountSen, nameOf(senderId), writeOff))) return;
 
       recordTransferBtn.disabled = true;
       recordTransferBtn.textContent = 'Recording...';
@@ -10557,6 +10597,7 @@ function bindEvents(snap) {
           receiver_id: receiverId,
           amount_sen: amountSen,
           note: nInput && nInput.value.trim() ? nInput.value.trim() : null,
+          ...writeOffField(writeOff),
         };
         if (banner) banner.style.display = 'none';
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
@@ -10570,7 +10611,7 @@ function bindEvents(snap) {
           recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
         }
       } catch (err) {
-        showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
+        if (!await writeOffRefused(err)) showAlert(`Error: ${err.message || 'Reimbursement failed'}`, 'error');
         recordTransferBtn.disabled = false;
         recordTransferBtn.textContent = 'Record Confirmed Reimbursement';
       }
@@ -10622,7 +10663,8 @@ function bindEvents(snap) {
       const report = snap.pending_transfers.find(t => t.report_id === reportId);
       // Payback mode: the person who set an exact amount is told what to check in TNG.
       const intent = paybackOn(snap) && snap.is_organizer ? exactIntent(report.sender_id) : null;
-      const exactAsk = intent?.checkoutId && !exactCounted(snap, intent) ? exactQuestion(report.amount_sen, report.sender_name) : '';
+      const writeOff = exactWriteOff(snap, report.sender_id, report.receiver_id, report.amount_sen);
+      const exactAsk = intent?.checkoutId && !exactCounted(snap, intent) ? exactQuestion(report.amount_sen, report.sender_name, writeOff) : '';
       const separate = askBeforeConfirming(snap, { sender_id: report.sender_id, receiver_id: report.receiver_id }, report.amount_sen, `${sender} to you`, 'Not Received',
         exactAsk || `Confirm you received ${amount} from ${sender}? ${SHOT_HINT} This will record the reimbursement on the official ledger.`);
       if (separate === null) return;
@@ -10637,6 +10679,7 @@ function bindEvents(snap) {
           expected_revision: snap.revision,
           separate_payment: separate,
           report_id: reportId,
+          ...writeOffField(writeOff),
         };
         const res = await apiCall(`/api/meals/${mealId}/apply`, 'POST', payload);
         if (res && res.ok) {
@@ -10647,7 +10690,7 @@ function bindEvents(snap) {
           btn.disabled = false;
         }
       } catch (err) {
-        showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
+        if (!await writeOffRefused(err)) showAlert(`Error: ${err.message || 'Confirmation failed'}`, 'error');
         btn.disabled = false;
       }
     });

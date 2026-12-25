@@ -478,9 +478,9 @@ def current_settlement(authority, meal_id, state):
         PeerTransferRecord(
             transfer_id=r[0], command_id=r[1], sender_id=r[2], receiver_id=r[3], amount_sen=r[4], note=r[5],
             created_at=r[6], created_by=r[7], status=r[8], reversed_at=r[9], reversed_by=r[10],
-            reversal_command_id=r[11], reversal_reason=r[12])
+            reversal_command_id=r[11], reversal_reason=r[12], written_off_sen=r[13])
         for r in db.execute('''SELECT transfer_id,command_id,sender_id,receiver_id,amount_sen,note,created_at,
-            created_by,status,reversed_at,reversed_by,reversal_command_id,reversal_reason
+            created_by,status,reversed_at,reversed_by,reversal_command_id,reversal_reason,written_off_sen
             FROM peer_transfers WHERE meal_id=? ORDER BY created_at ASC, transfer_id ASC''', (meal_id,)))
     return compute_settlement(base_net_balances=net_balances, transfers=transfers,
                               unfunded_sen=funding.unfunded_sen)
@@ -1132,9 +1132,10 @@ def payback_snapshot(authority, credential, meal_id):
         caller, organizer = authority._authenticate(_verifier(credential), meal_id)
         fields = {'payback_enabled': True}
         if organizer:
-            # Changes on a first start and on a retry: the page then reads the status again.
+            # Changes on a first start, on a retry and when a checkout is found: the page then reads the status again.
             fields['exact_amount_version'] = authority._db.execute(
-                'SELECT COALESCE(SUM(dispatch_count),0) FROM checkout_demos WHERE meal_id=?', (meal_id,)).fetchone()[0]
+                'SELECT COALESCE(SUM(dispatch_count),0)+COUNT(checkout_id) FROM checkout_demos WHERE meal_id=?',
+                (meal_id,)).fetchone()[0]
             return fields
         found = authority._db.execute(
             '''SELECT d.receiver_id,d.amount_sen,d.amount_sen-o.offset_sen,d.state,d.not_created_reason,d.checkout_id,

@@ -264,7 +264,7 @@ async function tabTo(who, selector) {
 }
 
 const MEAL = 'payback-e2e-3c1d';
-const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000, jay: 4000, kay: 1600 };
+const SHARES = { alice: 1000, bob: 2000, cara: 2000, dan: 500, eve: 700, fay: 900, gil: 1100, hal: 1300, ivy: 2000, jay: 4000, kay: 1600, lea: 2500, moe: 2500 };
 const PEOPLE = Object.keys(SHARES);
 const NAME = (id) => id[0].toUpperCase() + id.slice(1);
 const NOTICE = "The organizer's phone reads its own TNG payment notifications to help find your payment. TNG shows the organizer your name and amount. From the notification, SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
@@ -353,7 +353,7 @@ async function main() {
     };
     const fits = async (p, what) => assert(await p.ev('document.documentElement.scrollWidth <= innerWidth'), `${what} scrolls sideways`);
 
-    console.log('[1/10] A funded bill; the diner reads the notice and can ask for an exact amount...');
+    console.log('[1/11] A funded bill; the diner reads the notice and can ask for an exact amount...');
     const alice = await person(1100);
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: ${JSON.stringify(PEOPLE.map((id) => ({ id, name: NAME(id), organizer: id === 'alice' })))} })`);
@@ -401,7 +401,7 @@ async function main() {
     assert(await alice.ev("document.querySelectorAll('#checkout-demo-refresh-btn').length") === 1, 'one refresh button');
     assert((await calls()).length === 0, 'nothing was asked of the bridge yet');
 
-    console.log('[2/10] Keyboard only, 320 px: Bob asks; Alice sees it without a reload and keeps her half-filled form...');
+    console.log('[2/11] Keyboard only, 320 px: Bob asks; Alice sees it without a reload and keeps her half-filled form...');
     await alice.ev(`document.getElementById('transfer-sender-select').value = 'dan'; document.getElementById('transfer-amount-input').value = '3.21';
       document.getElementById('transfer-note-input').value = 'half typed'; document.getElementById('transfer-note-input').focus(); true`);
     const form = async (what) => assert(await alice.ev(`['sender-select', 'amount-input', 'note-input'].map((i) => document.getElementById('transfer-' + i).value).join('|')`)
@@ -410,7 +410,7 @@ async function main() {
     await press(bob.page, 'Enter', 13, '\r');
     await exact(bob, 'ready');
     await has(bob, '#exact-own', 'Pay exactly RM 19.99 to Alice', 'ready');
-    await has(bob, '#exact-own', 'That is 1 sen less than RM 20.00, to help tell payments apart.', 'ready');
+    await has(bob, '#exact-own', 'That is 1 sen less than RM 20.00, to help tell payments apart. When Alice confirms it, the last 1 sen is closed too.', 'ready');
     await has(bob, '#exact-own', AGAIN, 'ready');
     const time = await bob.ev(`new Date(new Date(state.snapshot.exact_amount.expires_at).getTime() - 120000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })`);
     assert(await bob.text('#exact-time') === `Pay before ${time} if you can. You can pay later too, but Alice's phone may not spot it.`, `time: ${await bob.text('#exact-time')}`);
@@ -426,7 +426,7 @@ async function main() {
     await alice.wait('state.checkoutDemoSeq > __before + 1 && !state.checkoutDemoBusy', 20000);
     assert(await alice.ev("document.getElementById('transfer-amount-input').__same === true"), 'an unchanged status read leaves the page alone');
 
-    console.log('[3/10] The QR window and the report form use the exact amount...');
+    console.log('[3/11] The QR window and the report form use the exact amount...');
     await tabTo(bob, '.pay-qr-btn');
     await press(bob.page, 'Enter', 13, '\r');
     await bob.wait("document.getElementById('pay-qr-dialog')?.open");
@@ -445,7 +445,7 @@ async function main() {
     assert(await bob.text('#xfer-exact-hint') === 'SettleTable asked for RM 19.99. Enter what you really sent.', 'another amount');
     await bob.click('#cancel-diner-transfer-form-btn');
 
-    console.log('[4/10] A notification: unverified for Alice, invisible for Bob...');
+    console.log('[4/11] A notification: unverified for Alice, invisible for Bob...');
     const reference = (id) => alice.ev(`state.checkoutDemo.intents.find((i) => i.senderId === '${id}').reference`);
     const refresh = async () => {
       await alice.wait('!state.checkoutDemoBusy');
@@ -483,7 +483,7 @@ async function main() {
     await says(alice, 'bob', earlier('RM 19.99'));
     await noButton(alice, 'bob', 'ambiguous, then expired');
 
-    console.log('[5/10] A lost start: checked, retried and noticed by Alice...');
+    console.log('[5/11] A lost start: checked, retried and noticed by Alice...');
     await fail('drop');
     await cara.click('#exact-get-btn');
     await exact(cara, 'try-again');
@@ -507,15 +507,22 @@ async function main() {
     await fail('lost');
     await ivy.click('#exact-get-btn');
     await exact(ivy, 'try-again');
+    await says(alice, 'ivy', 'No exact amount is set for Ivy.');
+    // Ivy's next try only reads. With Alice's own reads stopped, only the version can tell her page.
+    await alice.wait('!state.checkoutDemoBusy');
+    await alice.ev('clearCheckoutDemoTimers(); true');
     await fail('none');
+    const dispatched = (await calls()).filter((c) => (c.method || c[0]) === 'PUT').length;
     await ivy.click('#exact-get-btn');
     await exact(ivy, 'ready');
     await has(ivy, '#exact-own', 'Pay exactly RM 19.97 to Alice', 'a start that did arrive');
     await has(ivy, '#exact-own', AGAIN, 'a start that did arrive');
+    assert((await calls()).filter((c) => (c.method || c[0]) === 'PUT').length === dispatched, 'nothing was sent again');
+    await says(alice, 'ivy', 'No TNG notification matched for RM 19.97 yet.');
     await says(alice, 'cara', 'No TNG notification matched for RM 19.98 yet.');
     await form('a retried start');
 
-    console.log('[6/10] Alice sets amounts for the others, and every other status...');
+    console.log('[6/11] Alice sets amounts for the others, and every other status...');
     const set = async (id) => {
       await alice.wait(`document.getElementById('set-exact-${id}') && !document.getElementById('set-exact-${id}').disabled`);
       await alice.click(`#set-exact-${id}`);
@@ -554,21 +561,27 @@ async function main() {
     await noButton(alice, 'gil', 'stopped');
     await alice.ev('state.checkoutDemo = __kept; updateMealUI(); true');
 
-    console.log('[7/10] Confirming without a report records the exact amount once...');
+    console.log('[7/11] Confirming without a report records the exact amount once...');
     await refresh();
     await says(alice, 'gil', seen('RM 11.00'));
     await alice.ev('window.__asked = []; window.__answer = false; true');
     await alice.click('#confirm-exact-gil');
     const question = (rm, who) => `Confirm you received ${rm} from ${who}? Open TNG first and check that ${who} sent it and that the amount is ${rm}. A notification alone doesn't show who paid.`;
+    const closing = (rm, who, sen) => `${question(rm, who)} SettleTable then also closes the last RM 0.0${sen}, so ${who} owes nothing.`;
+    // What the last request really asked for, and what the bill says now.
+    const written = (id) => alice.ev(`JSON.stringify(state.snapshot.transfers.filter((t) => t.sender_id === '${id}' && t.status === 'confirmed').map((t) => [t.amount_sen, t.written_off_sen ?? null]))`);
+    const owes = (id, sen) => alice.wait(`state.snapshot.settlement.outstanding_net_balances.find((b) => b.participant_id === '${id}').outstanding_net_balance_sen === ${-sen}`);
     assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([question('RM 11.00', 'Gil')]), `question: ${await alice.ev('JSON.stringify(__asked)')}`);
     assert(await alice.ev('state.snapshot.transfers.length') === 0, 'Cancel records nothing');
     await alice.ev('window.__answer = true; true');
     await alice.click('#confirm-exact-gil');
     await alice.wait("state.snapshot.transfers.some((t) => t.sender_id === 'gil' && t.amount_sen === 1100)");
+    assert(await written('gil') === '[[1100,null]]', 'a full share has nothing to write off');
+    assert(!(await alice.text('#peer-settlement-card')).includes('written off'), 'nothing is said about it either');
     await alice.wait(`!document.querySelector('${line('gil')}')`);
     await form('a recorded payment');
 
-    console.log('[8/10] Bob reports; Alice confirms once; one sen stays open...');
+    console.log('[8/11] Bob reports; Alice confirms once, and the last sen closes too...');
     await bob.ev('__settled()');
     await bob.click('.diner-report-sent-btn');
     await bob.wait("document.getElementById('submit-diner-transfer-btn')");
@@ -584,14 +597,38 @@ async function main() {
     await alice.ev('window.__asked = []; true');
     await alice.click('.confirm-pending-transfer-btn');
     await alice.wait("state.snapshot.transfers.some((t) => t.sender_id === 'bob' && t.amount_sen === 1999)");
-    assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([question('RM 19.99', 'Bob')]), 'the same question for a report');
+    assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([closing('RM 19.99', 'Bob', 1)]), `the question says it before the press counts: ${await alice.ev('JSON.stringify(__asked)')}`);
+    assert(await written('bob') === '[[1999,1]]', 'one row with both numbers');
+    await owes('bob', 0);
     await alice.wait(`!document.querySelector('${line('bob')}')`);
     await noButton(alice, 'bob', 'confirmed');
+    const rows = (p, words) => p.ev(`[...document.querySelectorAll('#peer-settlement-card tr')].map((r) => r.innerText.replace(/\\s+/g, ' ')).filter((t) => t.includes(${JSON.stringify(words)})).join(' || ')`);
+    for (const p of [alice, bob]) {
+      await p.wait("document.querySelectorAll('#peer-settlement-card .written-off').length === 3");
+      const shown = await rows(p, 'written off');
+      assert(shown.includes('Bob → Alice') && shown.split('RM 19.99 RM 0.01 written off').length === 3 && shown.includes('RM 30.99 RM 0.01 written off'),
+        `the list and both people's balances: ${shown}`);
+    }
+    await fits(bob, 'the balances of a diner at 320 px');
+    await hasNot(bob, '#peer-settlement-card', 'stays open', 'nothing is open for Bob');
+    await asksNothing('a settled diner');
+    assert(await bob.ev('JSON.stringify(summarizeBill(state.snapshot).transfers)') === '[]', 'the offline copy has nothing left to pay');
+    await bob.ev("document.querySelector('.written-off').scrollIntoView({ block: 'center' }); true");
+    await screenshot(bob.page, 'diner-written-off-320');
+    await alice.ev("document.querySelector('.written-off').scrollIntoView({ block: 'center' }); true");
+    await screenshot(alice.page, 'organizer-written-off');
+    // Taken back: the whole share is open again. Confirmed without the write-off, one sen stays open.
+    await alice.ev(`__apply('ReverseTransfer', (s) => ({ transfer_id: s.transfers.find((t) => t.sender_id === 'bob').transfer_id, reason: null }))`);
+    await owes('bob', 2000);
+    await exact(bob, 'ready');
+    assert(!(await rows(alice, 'Alice')).split(' || ').some((t) => t.includes('written off') && !t.includes('→')), 'a reversed write-off is out of the balances');
+    await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'bob', receiver_id: 'alice', amount_sen: 1999, note: null }))");
+    await owes('bob', 1);
     await exact(bob, 'last-sen');
     await has(bob, '#exact-own', 'RM 19.99 is confirmed. The last RM 0.01 stays open until Alice closes it.', 'last sen');
     await asksNothing('no request to pay the last sen');
 
-    console.log("[9/10] A debt that changes while Cara's QR window is open; a report of another amount...");
+    console.log("[9/11] A debt that changes while Cara's QR window is open; a report of another amount...");
     await cara.click('.pay-qr-btn');
     await cara.wait("document.getElementById('pay-qr-exact')?.textContent === 'Exactly RM 19.98'");
     await alice.ev("__apply('RecordTransfer', () => ({ sender_id: 'cara', receiver_id: 'alice', amount_sen: 500, note: null }))");
@@ -613,7 +650,7 @@ async function main() {
     await screenshot(alice.page, 'organizer-320');
     await tabTo(alice, '#checkout-demo-refresh-btn');
 
-    console.log('[10/10] Late and coming back: still "Don\'t pay again"; finished amounts are not read...');
+    console.log('[10/11] Late and coming back: still "Don\'t pay again"; finished amounts are not read...');
     await alice.click('.decline-pending-transfer-btn');
     await alice.wait("!document.querySelector('.exact-report-row')");
     // Jay's exact amount is counted, and then the debt is the very same number again.
@@ -644,7 +681,56 @@ async function main() {
     await refresh();
     await says(alice, 'kay', seen('RM 7.99'));
     assert(await alice.ev("!!document.getElementById('confirm-exact-kay')"), 'the second half can be confirmed too');
-    await pay('kay', 800);
+    await alice.ev('window.__asked = []; true');
+    await alice.click('#confirm-exact-kay');
+    await owes('kay', 0);
+    const askedKay = JSON.parse(await alice.ev('JSON.stringify(__asked)'));
+    assert(askedKay.length === 2 && askedKay[0].startsWith('Is this a separate payment?') && askedKay[1] === closing('RM 7.99', 'Kay', 1), `both questions, with the last sen: ${askedKay.join(' / ')}`);
+    assert(await written('kay') === '[[800,null],[799,1]]', "only the exact amount closes a sen");
+
+    console.log("[11/11] The record form after an expired review, by keyboard at 320 px; a refused write-off...");
+    await set('lea');
+    await says(alice, 'lea', 'No TNG notification matched for RM 24.99 yet.');
+    await control('notification', { reference: await reference('lea') });
+    await control('review-expire', { reference: await reference('lea') });
+    await refresh();
+    await says(alice, 'lea', earlier('RM 24.99'));
+    await noButton(alice, 'lea', 'an expired review');
+    const fill = async (id, rm) => {
+      await alice.ev('__settled()');
+      await alice.ev(`document.getElementById('transfer-sender-select').value = '${id}'; document.getElementById('transfer-amount-input').value = ''; document.getElementById('transfer-note-input').value = ''; window.__asked = [];
+        document.getElementById('transfer-receiver-select').focus(); true`);
+      await tabTo(alice, '#transfer-amount-input');
+      await alice.page.send('Input.insertText', { text: rm });
+      await tabTo(alice, '#record-transfer-btn');
+      await press(alice.page, 'Enter', 13, '\r');
+    };
+    // Another amount closes nothing and asks nothing new; Cancel records nothing.
+    await alice.ev('window.__answer = false; true');
+    await fill('lea', '24.99');
+    assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([closing('RM 24.99', 'Lea', 1)]), 'the form asks too');
+    assert(await written('lea') === '[]', 'Cancel records nothing');
+    await alice.ev('window.__answer = true; true');
+    await fill('lea', '24.98');
+    await owes('lea', 2);
+    assert(await alice.ev('__asked.length') === 0 && await written('lea') === '[[2498,null]]', 'another amount closes nothing');
+    await alice.ev(`__apply('ReverseTransfer', (s) => ({ transfer_id: s.transfers.find((t) => t.sender_id === 'lea').transfer_id, reason: null }))`);
+    await owes('lea', 2500);
+    await fill('lea', '24.99');
+    await owes('lea', 0);
+    assert(await written('lea') === '[[2499,1]]', 'the form closes the last sen');
+    await fits(alice, 'the balances of the organizer at 320 px');
+    // Moe has no checkout, but the page believes so: the server refuses and nothing is recorded.
+    await alice.wait('!state.checkoutDemoBusy');
+    await alice.ev(`state.checkoutDemo = { ...state.checkoutDemo, intents: [...state.checkoutDemo.intents,
+      { ...exactIntent('lea'), senderId: 'moe', amountSen: 2500, paySen: 2498 }] }; true`);
+    await fill('moe', '24.98');
+    await alice.wait("document.querySelector('.alert-message')?.textContent.includes('Something changed, so nothing was recorded. Check the amount and confirm again.')");
+    assert(await alice.ev('JSON.stringify(__asked)') === JSON.stringify([closing('RM 24.98', 'Moe', 2)]) && await written('moe') === '[]', 'refused and unchanged');
+    await alice.wait("!document.getElementById('record-transfer-btn').disabled && !state.checkoutDemoBusy && !exactIntent('moe')");
+    await fill('moe', '25.00');
+    await owes('moe', 0);
+    assert(await written('moe') === '[[2500,null]]', 'the next try works');
     const dan = await person(375);
     await join_(dan, 'dan');
     await exact(dan, 'ready');
