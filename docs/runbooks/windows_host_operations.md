@@ -104,6 +104,18 @@ Because SettleTable runs on a Windows workstation, power management settings mus
    - The `docker-compose.yml` file configures `restart: unless-stopped` for all services.
    - When Docker Desktop starts upon login, the `settletable_app` container (and `settletable_tunnel` if enabled) starts automatically.
 
+### 3.2 Starting or Restarting Docker Desktop by Hand
+
+**Open Docker Desktop from the Start menu. Do not start or restart it from inside another app, such as a coding assistant's session or its built-in terminal.** That includes `docker desktop start` and `docker desktop restart`. Docker can then belong to that app, and Windows may close it when the app updates itself. Nothing starts it again until the next sign-in, so the site stays down and the nightly backup fails.
+
+This is the likely cause of the outage on 2026-12-26 (02:45 to 07:25). Docker had been restarted from a Claude desktop app session the day before, and its logs stop at the second that app updated itself.
+
+If it has to be started from such a session, start it through Windows Explorer:
+```powershell
+explorer.exe "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+```
+Then follow section 4.2.
+
 ---
 
 ## 4. Reboots, Power Loss & Recovery
@@ -382,7 +394,7 @@ Section 6.2 remains the choice before an upgrade, when the app is stopped anyway
 
 | Message | What to do |
 |---|---|
-| `Docker is not running` | Start Docker Desktop, then `run` |
+| `Docker is not running` | The live site is down too. Open Docker Desktop from the Start menu (section 3.2), check the site (section 4.2), then `run` |
 | `off-host folder is not available` | Start Google Drive and sign in, or plug in the drive |
 | `Google Drive has not uploaded it` | Check that Drive is online, signed in and has space. The archive is kept and the next run counts it once it is uploaded |
 | `could not read the stored passphrase` | The Windows password was reset by an administrator, or another account ran it. Run `setup` again |
