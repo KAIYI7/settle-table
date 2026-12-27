@@ -62,6 +62,18 @@ function meal({ me = 'bob', net = { bob: -2000, alice: 2000 }, suggested = [['al
 }
 const declined = (amount_sen, created_at, resolved_at, more = {}) => ({ amount_sen, created_at, resolved_at, status: 'declined', resolved_by: 'alice', rejection_reason: null, ...more });
 
+test('amounts have one format, and what the page writes can be typed back', () => {
+  const { formatSen, parseSen } = vm.runInNewContext(`${slice('function formatSen(', '\nfunction formatOcrIssue(')}
+    ${slice('function parseSen(', '\nfunction ')};({ formatSen, parseSen })`);
+  for (const [sen, text] of [[0, 'RM 0.00'], [-0, 'RM 0.00'], [5, 'RM 0.05'], [-3200, '-RM 32.00'], [99999, 'RM 999.99'], [100000, 'RM 1,000.00'],
+    [1234567, 'RM 12,345.67'], [-1234567, '-RM 12,345.67'], [1000000000, 'RM 10,000,000.00']]) {
+    assert.equal(formatSen(sen), text);
+    assert.equal(parseSen(text, true), sen === 0 ? 0 : sen, text);
+  }
+  assert.equal(formatSen(null), 'RM 0.00');
+  for (const wrong of ['12,50', '1,2345', ',100', '1,,000', '1.000,00', '1000,000']) assert.throws(() => parseSen(wrong), /Invalid price/, wrong);
+});
+
 test('reported money is taken off what is still to pay', () => {
   assert.deepEqual(meal().left, { alice: 2000 });
   assert.deepEqual(meal({ reports: [{ amount_sen: 500, created_at: 1 }, { amount_sen: 300, created_at: 2 }] }).left, { alice: 1200 });

@@ -169,7 +169,7 @@ SettleTable provides two complementary diner invitation flows:
 3. Click **📋 Copy Link** (copies URL like `http://127.0.0.1:8000/invite/<43-char-token>`).
 4. Open an **isolated browser window / Incognito profile** to simulate Bob's phone.
 5. Navigate to the invitation URL:
-   - Notice the **Same-Browser Profile Notice** warning against overwriting active organizer sessions.
+   - No **Same-Browser Profile Notice** appears here. It appears only in a browser that holds a live organizer session (Scenario F).
    - The token is verified in SQLite without revealing other diner tokens.
 6. Click **Accept & Join Meal**:
    - The single-use token is atomically consumed.

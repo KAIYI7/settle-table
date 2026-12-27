@@ -473,8 +473,8 @@ function apportionItemBase(lineSen, claims, itemId, itemTotalQty) {
 
 function formatSen(sen) {
   if (sen === null || sen === undefined) return 'RM 0.00';
-  const val = Number(sen) / 100;
-  return `RM ${val.toFixed(2)}`;
+  const [whole, cents] = (Math.abs(Number(sen)) / 100).toFixed(2).split('.');
+  return `${Number(sen) < 0 ? '-' : ''}RM ${whole.replace(/\B(?=(\d{3})+$)/g, ',')}.${cents}`;
 }
 
 function formatOcrIssue(issue, cand) {
@@ -510,6 +510,8 @@ function parseSen(input, allowNegative = false) {
     isNegative = true;
     s = s.slice(1).trim();
   }
+  // Commas only where the page itself writes them, so "12,50" stays an error.
+  if (/^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?$/.test(s)) s = s.replace(/,/g, '');
   if (!s || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(s)) {
     throw new Error(`Invalid price '${input}'. Enter an amount like 12.50 or RM 12.50`);
   }
@@ -2236,6 +2238,7 @@ async function fetchSnapshot(force = false) {
       // A 401 stopped the polling; details must not come back without live updates.
       if (state.payNotice === 'ended' && !state.pollTimer && document.visibilityState === 'visible') startPolling();
       saveBill(snap);
+      rememberOrganizerSession(snap);
       trustPayDetails();
       if (state.payForm && (state.payForm.mealId !== snap.meal_id || state.payForm.seat !== snap.current_participant_id)) {
         state.payForm = null;
@@ -2819,6 +2822,51 @@ async function renderWelcome() {
   });
 }
 
+// --- Does joining replace an organizer session? ---
+// The browser holds one guest session, in a cookie the page can't read. So remember which meal it organizes, and ask.
+const ORGANIZER_MEAL_KEY = 'settletable_organizer_meal';
+
+function rememberOrganizerSession(snap) {
+  try {
+    if (snap.is_organizer && !snap.account_seat) localStorage.setItem(ORGANIZER_MEAL_KEY, snap.meal_id);
+    else if (localStorage.getItem(ORGANIZER_MEAL_KEY) === snap.meal_id) localStorage.removeItem(ORGANIZER_MEAL_KEY);
+  } catch {
+    // Without storage there is no warning.
+  }
+}
+
+/** A warning when joining here would end a live organizer session, else ''. When it can't be checked: the warning. */
+async function organizerSessionNotice(joining) {
+  let last = null;
+  try { last = localStorage.getItem(ORGANIZER_MEAL_KEY); } catch { /* no storage */ }
+  // The list of recent meals also covers a meal made before this was remembered.
+  const meals = new Set([last, ...getRecentMeals().filter(m => m?.role === 'organizer').map(m => m.meal_id)].filter(Boolean));
+  const held = await Promise.all([...meals].map(async (mealId) => {
+    try {
+      const snap = await apiCall(`/api/meals/${encodeURIComponent(mealId)}/snapshot`, 'GET', null, {}, 5000);
+      return snap.is_organizer && !snap.account_seat;
+    } catch (err) {
+      return ![401, 403, 404].includes(err.status);
+    }
+  }));
+  if (!held.includes(true)) return '';
+  return `
+        <div class="alert alert-conflict" style="margin-bottom: 20px; font-size: 0.85rem; line-height: 1.45;">
+          <div>
+            <strong>⚠️ Same-Browser Profile Notice:</strong> ${joining} will <strong>replace your Organizer session</strong> in this browser. To join as a diner as well, use a <strong>Private / Incognito window</strong>.
+          </div>
+        </div>`;
+}
+
+/** Fills the page's place for the warning. The answer is a question to ask before joining: may it go on? Not when
+    the warning came only after the button was pressed, so that nobody misses it, and not when the page was left. */
+function showOrganizerNotice(joining) {
+  const place = document.getElementById('organizer-session-notice');
+  let checked = false;
+  const notice = organizerSessionNotice(joining).then((html) => { place.innerHTML = html; checked = true; return html; });
+  return async () => checked || (!await notice && place.isConnected);
+}
+
 // --- View 2: Invitation Landing Screen ---
 async function renderInviteLanding(token) {
   stopPolling();
@@ -2863,11 +2911,7 @@ async function renderInviteLanding(token) {
           <div style="font-size: 1.25rem; font-weight: 700; color: #a7f3d0;">${escapeHtml(inspection.participant_name)}</div>
         </div>
 
-        <div class="alert alert-conflict" style="margin-bottom: 20px; font-size: 0.85rem; line-height: 1.45;">
-          <div>
-            <strong>⚠️ Same-Browser Profile Notice:</strong> Testing on the same device? Accepting this invitation will <strong>replace your Organizer session</strong>. Use a <strong>Private / Incognito window</strong> to test diner claiming.
-          </div>
-        </div>
+        <div id="organizer-session-notice" role="alert"></div>
 
         ${accountLandingHint(`#/invite/${token}`)}
 
@@ -2879,12 +2923,18 @@ async function renderInviteLanding(token) {
       </div>
     `;
 
+    const mayJoin = showOrganizerNotice('Accepting this invitation');
     document.getElementById('redeem-btn').addEventListener('click', async () => {
       try {
         const btn = document.getElementById('redeem-btn');
         btn.disabled = true;
         btn.textContent = 'Joining...';
-        
+        if (!await mayJoin()) {
+          btn.disabled = false;
+          btn.textContent = 'Accept & Join Meal';
+          return;
+        }
+
         // Send token strictly in request body to prevent URL logging in reverse proxy / Gunicorn access logs
         const redeemRes = await apiCall(`/api/meals/${inspection.meal_id}/invitations/redeem`, 'POST', { invitation_token: token });
         if (redeemRes?.ok) {
@@ -3023,11 +3073,7 @@ async function renderGeneralJoinLanding(mealId, infoMessage = null) {
         </div>
       </div>
 
-      <div class="alert alert-conflict" style="margin-bottom: 20px; font-size: 0.85rem; line-height: 1.45;">
-        <div>
-          <strong>⚠️ Same-Browser Profile Notice:</strong> Testing on the same device? Joining will <strong>replace your Organizer session</strong>. Use a <strong>Private / Incognito window</strong> to test diner access.
-        </div>
-      </div>
+      <div id="organizer-session-notice" role="alert"></div>
 
       <div id="join-error-box" style="display: none; margin-bottom: 16px;"></div>
 
@@ -3043,6 +3089,7 @@ async function renderGeneralJoinLanding(mealId, infoMessage = null) {
     </div>
   `;
 
+  const mayJoin = showOrganizerNotice('Joining');
   const nameInput = document.getElementById('join-name-input');
   const submitBtn = document.getElementById('submit-join-req-btn');
   const errorBox = document.getElementById('join-error-box');
@@ -3070,6 +3117,11 @@ async function renderGeneralJoinLanding(mealId, infoMessage = null) {
     submitBtn.disabled = true;
     submitBtn.textContent = 'Submitting Request...';
     errorBox.style.display = 'none';
+    if (!await mayJoin()) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Request to Join';
+      return;
+    }
 
     try {
       const res = await apiCall(`/api/meals/${mealId}/join-requests`, 'POST', { display_name: name });
@@ -3285,6 +3337,7 @@ async function loadMeal(mealId) {
       state.currentUserId = snap.current_participant_id;
       state.isOrganizer = snap.is_organizer;
       saveBill(snap);
+      rememberOrganizerSession(snap);
 
       // If finalized, check Notion export status (both organizer and diners)
       if (snap.finalized) {
@@ -3742,7 +3795,7 @@ function renderOrganizerSection(snap) {
                 <button type="button" class="btn btn-secondary btn-sm" id="view-photo-modal-btn">🔍 View & Zoom</button>
                 <input type="file" id="replace-photo-input" accept="image/jpeg,image/png,image/webp" style="display: none;">
                 <button type="button" class="btn btn-secondary btn-sm" id="replace-photo-btn">🔄 Replace Photo</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="delete-photo-btn" style="color: var(--accent-rose);">🗑️ Remove Photo</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="delete-photo-btn" style="color: var(--text-rose);">🗑️ Remove Photo</button>
               </div>
             </div>
           </div>
@@ -3840,7 +3893,7 @@ function renderOrganizerSection(snap) {
                       <div class="ocr-mobile-only ocr-field-label">Line Total (RM)</div>
                       <div class="ocr-amount-wrapper">
                         <span class="ocr-currency-prefix">RM</span>
-                        <input type="text" id="ocr-item-price-${idx}" class="ocr-edit-item-price form-input" data-idx="${idx}" value="${(lineSen / 100).toFixed(2)}" placeholder="0.00" inputmode="decimal" title="${qtyVal > 1 ? `Estimated unit price: ~RM ${(unitSen / 100).toFixed(2)} each` : (lineSen === 0 ? 'Complimentary item (RM 0.00)' : 'Line total')}" />
+                        <input type="text" id="ocr-item-price-${idx}" class="ocr-edit-item-price form-input" data-idx="${idx}" value="${(lineSen / 100).toFixed(2)}" placeholder="0.00" inputmode="decimal" title="${qtyVal > 1 ? `Estimated unit price: ~${formatSen(unitSen)} each` : (lineSen === 0 ? 'Complimentary item (RM 0.00)' : 'Line total')}" />
                       </div>
                     </td>
 
@@ -4020,7 +4073,7 @@ function renderSharingAndAccessSection(snap) {
           <div style="font-weight: 700; font-size: 0.9rem; color: var(--text-heading);">
             1. Diner Access & Invitations
           </div>
-          <span class="badge" style="font-size: 0.7rem; background: rgba(59, 130, 246, 0.15); color: #60a5fa;">Diner Permissions</span>
+          <span class="badge" style="font-size: 0.7rem; background: rgba(59, 130, 246, 0.15); color: #93c5fd;">Diner Permissions</span>
         </div>
 
         <!-- General Table Join Link Box -->
@@ -4053,7 +4106,7 @@ function renderSharingAndAccessSection(snap) {
           <div style="font-weight: 700; font-size: 0.9rem; color: var(--text-heading);">
             2. Notion Report Sharing
           </div>
-          <span class="badge" style="font-size: 0.7rem; background: rgba(16, 185, 129, 0.15); color: #10b981;">View-Only Document</span>
+          <span class="badge" style="font-size: 0.7rem; background: rgba(16, 185, 129, 0.15); color: #6ee7b7;">View-Only Document</span>
         </div>
 
         ${!isFinalized ? `
@@ -4092,7 +4145,7 @@ function renderSharingAndAccessSection(snap) {
           <div style="font-weight: 700; font-size: 0.9rem; color: var(--accent-rose);">
             3. Organizer Recovery Link
           </div>
-          <span class="badge" style="font-size: 0.7rem; background: rgba(239, 68, 68, 0.15); color: #f87171;">⚠️ Secret Key</span>
+          <span class="badge" style="font-size: 0.7rem; background: rgba(239, 68, 68, 0.15); color: #fca5a5;">⚠️ Secret Key</span>
         </div>
         <p style="font-size: 0.8rem; color: var(--text-dim); margin: 0 0 10px 0; line-height: 1.4;">
           ⚠️ Administrative credential. <strong>NEVER share with diners.</strong>
@@ -4175,7 +4228,7 @@ function renderInvitationList(snap) {
             <button class="btn btn-primary btn-sm copy-invite-btn" data-part="${d.id}" title="Copy Invite Link">
               📋 Copy Link
             </button>
-            <button class="btn btn-secondary btn-sm revoke-invite-btn" data-part="${d.id}" title="Revoke Link" style="color: var(--accent-rose); padding: 2px 8px; font-size: 0.75rem;">
+            <button class="btn btn-secondary btn-sm revoke-invite-btn" data-part="${d.id}" title="Revoke Link" style="color: var(--text-rose); padding: 2px 8px; font-size: 0.75rem;">
               Revoke
             </button>
           </div>
@@ -6028,7 +6081,7 @@ function formatNotionSuccessHtml(exp) {
           <div style="font-weight: 600; color: #818cf8; font-size: 0.85rem;">
             🔗 Diner Sharing: View-Only Web Link
           </div>
-          <span class="badge" style="font-size: 0.72rem; ${publicUrl ? 'background: rgba(16, 185, 129, 0.2); color: #10b981;' : 'background: rgba(148, 163, 184, 0.15); color: var(--text-dim);'}">
+          <span class="badge" style="font-size: 0.72rem; ${publicUrl ? 'background: rgba(16, 185, 129, 0.2); color: #6ee7b7;' : 'background: rgba(148, 163, 184, 0.15); color: var(--text-dim);'}">
             ${publicUrl ? '✓ Shared with Diners' : '🔒 Private (Disabled)'}
           </span>
         </div>
@@ -6048,7 +6101,7 @@ function formatNotionSuccessHtml(exp) {
             <button type="button" class="btn btn-secondary btn-sm" id="test-shared-incognito-btn" data-url="${escapeHtml(publicUrl)}">
               🔍 Test in Private Window
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="clear-notion-public-url-btn" style="color: var(--accent-rose);" title="Remove this report link from SettleTable (does not change Notion permissions)">
+            <button type="button" class="btn btn-secondary btn-sm" id="clear-notion-public-url-btn" style="color: var(--text-rose);" title="Remove this report link from SettleTable (does not change Notion permissions)">
               Remove Shared Link
             </button>
           </div>
@@ -6288,7 +6341,7 @@ function renderFinalizedCalculation(snap) {
         <div class="card" id="diner-notion-card" style="margin-top: 1.5rem; border-color: rgba(16, 185, 129, 0.3); background: rgba(16, 185, 129, 0.04);">
           <div class="card-title" style="color: #6ee7b7; display: flex; justify-content: space-between; align-items: center;">
             <span>📤 Notion Report</span>
-            <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; font-size: 0.72rem;">${snap.notion_public_url || state.notionExport?.public_url ? 'View-Only' : 'Archived'}</span>
+            <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #6ee7b7; font-size: 0.72rem;">${snap.notion_public_url || state.notionExport?.public_url ? 'View-Only' : 'Archived'}</span>
           </div>
           ${(snap.notion_public_url || state.notionExport?.public_url) ? `
             <p class="card-desc" style="margin-bottom: 8px;">The organizer has shared a view-only Notion report for this meal:</p>
@@ -6394,9 +6447,9 @@ function renderRestaurantFundingCard(snap) {
 
   let badgeHtml = '';
   if (status === 'fully_funded') {
-    badgeHtml = `<span class="badge" id="funding-status-badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-weight: 600;">✓ Fully Funded</span>`;
+    badgeHtml = `<span class="badge" id="funding-status-badge" style="background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid #10b981; font-weight: 600;">✓ Fully Funded</span>`;
   } else if (status === 'partially_funded') {
-    badgeHtml = `<span class="badge" id="funding-status-badge" style="background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid #60a5fa; font-weight: 600;">⚠️ Partially Funded (${formatSen(unfunded)} remaining)</span>`;
+    badgeHtml = `<span class="badge" id="funding-status-badge" style="background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid #60a5fa; font-weight: 600;">⚠️ Partially Funded (${formatSen(unfunded)} remaining)</span>`;
   } else {
     badgeHtml = `<span class="badge" id="funding-status-badge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; font-weight: 600;">⚠️ Not Funded (${formatSen(receiptTotal)} bill)</span>`;
   }
@@ -6410,16 +6463,16 @@ function renderRestaurantFundingCard(snap) {
       : (isDebtor ? `-${formatSen(-b.net_sen)}` : `RM 0.00`);
     const netColor = isCreditor ? '#10b981' : (isDebtor ? '#f87171' : 'var(--text-muted)');
     const roleBadge = isCreditor
-      ? `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 0.72rem;">Creditor (recovers)</span>`
-      : (isDebtor ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; font-size: 0.72rem;">Debtor (owes)</span>`
-                 : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 0.72rem;">Balanced</span>`);
-    const inactiveNote = !b.is_active ? ` <small style="color: var(--accent-rose);">(Inactive)</small>` : '';
+      ? `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; font-size: 0.72rem;">Creditor (recovers)</span>`
+      : (isDebtor ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.72rem;">Debtor (owes)</span>`
+                 : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.72rem;">Balanced</span>`);
+    const inactiveNote = !b.is_active ? ` <small style="color: var(--text-rose);">(Inactive)</small>` : '';
 
     return `
       <tr>
         <td><strong>${escapeHtml(b.participant_name)}</strong>${inactiveNote}</td>
         <td class="amount">${formatSen(b.consumption_sen)}</td>
-        <td class="amount" style="color: #60a5fa;">${formatSen(b.contributed_sen)}</td>
+        <td class="amount" style="color: #93c5fd;">${formatSen(b.contributed_sen)}</td>
         <td class="amount" style="color: ${netColor}; font-weight: 700;">${netFormatted}</td>
         <td style="text-align: right;">${roleBadge}</td>
       </tr>
@@ -6433,7 +6486,7 @@ function renderRestaurantFundingCard(snap) {
   } else {
     const historyRows = contributions.map(c => {
       const isReversed = c.status === 'reversed';
-      const rowStyle = isReversed ? 'opacity: 0.6; text-decoration: line-through;' : '';
+      const rowStyle = isReversed ? 'color: var(--text-muted); text-decoration: line-through;' : '';
       const methodLabels = {
         card: '💳 Card',
         cash: '💵 Cash',
@@ -6451,12 +6504,12 @@ function renderRestaurantFundingCard(snap) {
                   data-id="${escapeHtml(c.contribution_id)}"
                   data-name="${escapeHtml(c.participant_name)}"
                   data-amount="${formatSen(c.amount_sen)}"
-                  style="padding: 2px 8px; font-size: 0.75rem; color: var(--accent-rose);">
+                  style="color: var(--text-rose);">
             ↩ Reverse
           </button>
         `;
       } else if (isReversed) {
-        actionHtml = `<small style="color: var(--accent-rose);">Reversed${c.reversal_reason ? `: ${escapeHtml(c.reversal_reason)}` : ''}</small>`;
+        actionHtml = `<small style="color: var(--text-rose);">Reversed${c.reversal_reason ? `: ${escapeHtml(c.reversal_reason)}` : ''}</small>`;
       }
 
       let attributionHtml = '';
@@ -6573,8 +6626,8 @@ function renderRestaurantFundingCard(snap) {
     const rows = resolvedContribs.map(p => {
       const isDeclined = p.status === 'declined';
       const statusBadge = isDeclined
-        ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; font-size: 0.72rem;">Declined</span>`
-        : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 0.72rem;">Cancelled</span>`;
+        ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.72rem;">Declined</span>`
+        : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.72rem;">Cancelled</span>`;
       const reasonStr = p.rejection_reason ? ` (${escapeHtml(p.rejection_reason)})` : '';
       return `
         <li style="margin-bottom: 4px;">
@@ -6600,7 +6653,7 @@ function renderRestaurantFundingCard(snap) {
   return `
     <div class="card" id="restaurant-funding-card" style="margin-top: 1.5rem; border-color: rgba(59, 130, 246, 0.4); background: rgba(15, 23, 42, 0.5);">
       <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-        <span style="color: #60a5fa;">💳 Restaurant Payers & Bill Funding</span>
+        <span style="color: #93c5fd;">💳 Restaurant Payers & Bill Funding</span>
         ${badgeHtml}
       </div>${renderSimulatedLine(snap)}
       <p class="card-desc">
@@ -6639,7 +6692,7 @@ function renderRestaurantFundingCard(snap) {
               <tr class="breakdown-total-row">
                 <td>Grand Total</td>
                 <td class="amount">${formatSen(receiptTotal)}</td>
-                <td class="amount" style="color: #60a5fa;">${formatSen(totalContributed)}</td>
+                <td class="amount" style="color: #93c5fd;">${formatSen(totalContributed)}</td>
                 <td class="amount" style="color: ${totalContributed >= receiptTotal ? '#10b981' : '#f87171'};">
                   ${totalContributed >= receiptTotal ? 'RM 0.00' : `-${formatSen(unfunded)}`}
                 </td>
@@ -6653,7 +6706,7 @@ function renderRestaurantFundingCard(snap) {
             ⚠️ <strong>${formatSen(unfunded)} remaining</strong> to cover the restaurant bill.
           </p>
         ` : `
-          <p style="font-size: 0.82rem; color: #10b981; margin-top: 0.5rem; padding: 0.5rem 0.75rem; background: rgba(16, 185, 129, 0.1); border-left: 3px solid #10b981; border-radius: 4px;">
+          <p style="font-size: 0.82rem; color: #6ee7b7; margin-top: 0.5rem; padding: 0.5rem 0.75rem; background: rgba(16, 185, 129, 0.1); border-left: 3px solid #10b981; border-radius: 4px;">
             ✓ <strong>Bill fully funded at counter.</strong> Ready for peer settlement.
           </p>
         `}
@@ -6665,7 +6718,7 @@ function renderRestaurantFundingCard(snap) {
       <!-- Diner I Paid Counter Toggle & Form -->
       ${(!snap.is_organizer && status !== 'fully_funded' && currentUserId) ? `
         <div style="margin-top: 1rem;">
-          <button type="button" id="toggle-diner-contrib-panel-btn" class="btn btn-secondary" style="width: 100%; border: 1px dashed #60a5fa; color: #60a5fa; padding: 8px 12px; font-size: 0.9rem;">
+          <button type="button" id="toggle-diner-contrib-panel-btn" class="btn btn-secondary" style="width: 100%; border: 1px dashed #60a5fa; color: #93c5fd; padding: 8px 12px; font-size: 0.9rem;">
             💳 I Paid the Restaurant Counter
           </button>
           <div id="diner-contrib-panel" data-draft-key="${escapeHtml(counterDraftKey(snap, currentUserId))}" style="display: none; margin-top: 0.75rem; padding: 1rem; border-radius: 8px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.3);">
@@ -7310,7 +7363,7 @@ function renderTransferForm(snap, creditors) {
   const form = transferFormFor(snap);
   const toggle = `
     <button type="button" id="toggle-custom-diner-transfer-btn" class="btn btn-secondary btn-sm" aria-expanded="${form ? 'true' : 'false'}" style="font-size: 0.75rem; padding: 3px 10px;">
-      ➕ Report Reimbursement
+      Paid another amount?
     </button>`;
   if (!form) return `<div style="margin-top: 8px;">${toggle}</div>`;
   // Someone chosen who is no longer owed money: ask again, and drop the picture meant for them.
@@ -7803,7 +7856,7 @@ function noticeRefusals(prevSnap, snap) {
   showAlert(`${now.map(r => refusedText(snap, r)).join(' ')} Don't send it again yet.`, 'conflict');
 }
 
-// "I've Sent Payment", or what is already waiting. Another payment can still be reported with Report Reimbursement.
+// "I've Sent Payment", or what is already waiting. Another payment can still be reported with "Paid another amount?".
 function renderSentPayment(line, receiverName) {
   const { waiting } = line;
   if (waiting.length) {
@@ -7820,7 +7873,7 @@ function renderSentPayment(line, receiverName) {
     <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
             data-receiver="${escapeHtml(line.receiver_id)}"
             data-amount="${(line.left_sen / 100).toFixed(2)}"
-            style="margin-left: auto;">
+            style="margin: 8px 0;">
       💸 I've Sent Payment
     </button>`;
 }
@@ -7853,9 +7906,9 @@ function renderMyPayment(snap, line, receiverName, named = false) {
   return `
     ${waiting ? renderSentPayment(line, receiverName) : ''}
     ${line.left_sen && (!named || line.left_sen !== line.amount_sen) ? `<div class="my-payment-left">${label} <strong>${escapeHtml(receiverName)}</strong>: <span class="my-payment-amount">${formatSen(line.left_sen)}</span></div>` : ''}
-    ${waiting || refused ? '' : renderSentPayment(line, receiverName)}
     ${line.left_sen ? renderPayTo(snap, line.receiver_id, receiverName) : ''}
     ${renderWatchedNotice(snap, line, !refused && line.left_sen === line.amount_sen)}
+    ${waiting || refused ? '' : renderSentPayment(line, receiverName)}
   `;
 }
 
@@ -7881,7 +7934,7 @@ function renderPeerSettlementCard(snap) {
   // Status badge
   let statusBadgeHtml = '';
   if (isSettled) {
-    statusBadgeHtml = `<span class="badge" id="settlement-status-badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-weight: 600;">✓ All Debts Settled</span>`;
+    statusBadgeHtml = `<span class="badge" id="settlement-status-badge" style="background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid #10b981; font-weight: 600;">✓ All Debts Settled</span>`;
   } else {
     statusBadgeHtml = `<span class="badge" id="settlement-status-badge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; font-weight: 600;">Reimbursements Pending</span>`;
   }
@@ -7896,16 +7949,16 @@ function renderPeerSettlementCard(snap) {
       : (isDebtor ? `-${formatSen(-b.outstanding_net_balance_sen)}` : `RM 0.00`);
     const outColor = isCreditor ? '#10b981' : (isDebtor ? '#f87171' : 'var(--text-muted)');
     const statusBadge = isCreditor
-      ? `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 0.72rem;">To Recover</span>`
-      : (isDebtor ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; font-size: 0.72rem;">Still Owes</span>`
-                 : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 0.72rem;">Settled ✓</span>`);
-    const inactiveNote = !b.is_active ? ` <small style="color: var(--accent-rose);">(Inactive)</small>` : '';
+      ? `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; font-size: 0.72rem;">To Recover</span>`
+      : (isDebtor ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.72rem;">Still Owes</span>`
+                 : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.72rem;">Settled ✓</span>`);
+    const inactiveNote = !b.is_active ? ` <small style="color: var(--text-rose);">(Inactive)</small>` : '';
 
     return `
       <tr>
         <td><strong>${escapeHtml(b.name)}</strong>${inactiveNote}</td>
         <td class="amount">${formatSen(b.base_net_balance_sen)}</td>
-        <td class="amount" style="color: #60a5fa;">${formatSen(b.confirmed_sent_sen)}</td>
+        <td class="amount" style="color: #93c5fd;">${formatSen(b.confirmed_sent_sen)}</td>
         <td class="amount" style="color: #a78bfa;">${formatSen(b.confirmed_received_sen)}</td>
         <td class="amount" style="color: ${outColor}; font-weight: 700;">${outFormatted}</td>
         <td style="text-align: right;">${statusBadge}</td>
@@ -7917,7 +7970,7 @@ function renderPeerSettlementCard(snap) {
   let suggestionsHtml = '';
   if (isSettled) {
     suggestionsHtml = `
-      <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 12px; margin-top: 10px; color: #10b981; text-align: center;">
+      <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 12px; margin-top: 10px; color: #6ee7b7; text-align: center;">
         <strong>🎉 All Accounts Balanced!</strong><br/>
         <span style="font-size: 0.85rem;">Every participant has fully settled their share of the meal.</span>
       </div>
@@ -7957,9 +8010,9 @@ function renderPeerSettlementCard(snap) {
       return `
         <div class="card" style="margin-bottom: 8px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: var(--surface-secondary);">
           <div style="display: flex; align-items: center; gap: 10px; font-size: 0.95rem;">
-            <span style="font-weight: 700; color: #f87171;">${escapeHtml(sName)}</span>
+            <span style="font-weight: 700; color: #fca5a5;">${escapeHtml(sName)}</span>
             <span style="color: var(--text-muted); font-size: 0.85rem;">pays</span>
-            <span style="font-weight: 700; color: #10b981;">${escapeHtml(rName)}</span>
+            <span style="font-weight: 700; color: #6ee7b7;">${escapeHtml(rName)}</span>
             <span style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-left: 6px;">${formatSen(st.amount_sen)}</span>
           </div>
           ${actionBtns}
@@ -8064,8 +8117,8 @@ function renderPeerSettlementCard(snap) {
     const rows = resolvedTransfers.map(t => {
       const isDeclined = t.status === 'declined';
       const statusBadge = isDeclined
-        ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; font-size: 0.72rem;">Declined / Not Received</span>`
-        : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 0.72rem;">Cancelled</span>`;
+        ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.72rem;">Declined / Not Received</span>`
+        : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.72rem;">Cancelled</span>`;
       const reasonStr = t.rejection_reason ? ` (${escapeHtml(t.rejection_reason)})` : '';
       return `
         <li style="margin-bottom: 4px;">
@@ -8090,7 +8143,7 @@ function renderPeerSettlementCard(snap) {
   } else {
     const transferRows = transfers.map(t => {
       const isReversed = t.status === 'reversed';
-      const rowStyle = isReversed ? 'opacity: 0.6; text-decoration: line-through;' : '';
+      const rowStyle = isReversed ? 'color: var(--text-muted); text-decoration: line-through;' : '';
       const sObj = outstandingList.find(b => b.participant_id === t.sender_id);
       const rObj = outstandingList.find(b => b.participant_id === t.receiver_id);
       const sName = sObj ? sObj.name : t.sender_id;
@@ -8104,12 +8157,12 @@ function renderPeerSettlementCard(snap) {
                   data-id="${escapeHtml(t.transfer_id)}"
                   data-desc="${escapeHtml(sName)} → ${escapeHtml(rName)}"
                   data-amount="${formatSen(t.amount_sen)}"
-                  style="padding: 2px 8px; font-size: 0.75rem; color: var(--accent-rose);">
+                  style="color: var(--text-rose);">
             ↩ Reverse
           </button>
         `;
       } else if (isReversed) {
-        actionHtml = `<small style="color: var(--accent-rose);">Reversed${t.reversal_reason ? `: ${escapeHtml(t.reversal_reason)}` : ''}</small>`;
+        actionHtml = `<small style="color: var(--text-rose);">Reversed${t.reversal_reason ? `: ${escapeHtml(t.reversal_reason)}` : ''}</small>`;
       }
 
       let attributionHtml = '';
@@ -8239,18 +8292,16 @@ function renderPeerSettlementCard(snap) {
         dinerPersonalCardHtml = `
           <div class="card" id="diner-personal-settlement-card" style="margin-bottom: 12px; padding: 12px 14px; background: rgba(239, 68, 68, 0.07); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-              <span style="font-weight: 700; color: #f87171;">💰 Your Settlement Action</span>
-              <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171;">You Owe ${formatSen(oweSen)}</span>
+              <span style="font-weight: 700; color: #fca5a5;">💰 Your Settlement Action</span>
+              <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #fca5a5;">You Owe ${formatSen(oweSen)}</span>
             </div>
             ${demoHtml}
             ${refusedHtml}
             ${transferLines ? `<div style="margin: 6px 0;">${transferLines}</div>` : ''}
             ${renderUnpaidBill(snap, currentUserId, oweSen)}
             ${dinerXferFormHtml}
-            ${canReport ? `<div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
-              ${transferLines.includes('diner-report-sent-btn')
-                ? "Send payment to the recipient, then tap <strong>I've Sent Payment</strong>."
-                : `Sent ${transferLines ? 'another' : 'a'} payment? Tap <strong>Report Reimbursement</strong>.`}
+            ${transferLines.includes('diner-report-sent-btn') ? `<div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
+              Send payment to the recipient, then tap <strong>I've Sent Payment</strong>.
             </div>` : ''}
           </div>
         `;
@@ -8267,8 +8318,8 @@ function renderPeerSettlementCard(snap) {
         dinerPersonalCardHtml = `
           <div class="card" id="diner-personal-settlement-card" style="margin-bottom: 12px; padding: 12px 14px; background: rgba(16, 185, 129, 0.07); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-              <span style="font-weight: 700; color: #10b981;">💰 Your Reimbursement Summary</span>
-              <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981;">To Recover ${formatSen(recoverSen)}</span>
+              <span style="font-weight: 700; color: #6ee7b7;">💰 Your Reimbursement Summary</span>
+              <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #6ee7b7;">To Recover ${formatSen(recoverSen)}</span>
             </div>
             ${incomingLines ? `<div style="margin: 6px 0;">${incomingLines}</div>` : ''}
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(16, 185, 129, 0.15);">
@@ -8280,7 +8331,7 @@ function renderPeerSettlementCard(snap) {
         // Settled
         dinerPersonalCardHtml = `
           <div class="card" id="diner-personal-settlement-card" style="margin-bottom: 12px; padding: 12px 14px; background: rgba(16, 185, 129, 0.07); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; text-align: center;">
-            <span style="font-weight: 700; color: #10b981; font-size: 0.95rem;">🎉 You're All Settled!</span>
+            <span style="font-weight: 700; color: #6ee7b7; font-size: 0.95rem;">🎉 You're All Settled!</span>
             <div style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">Your share of this meal is fully balanced. No further action needed.</div>
           </div>
         `;
@@ -9085,7 +9136,7 @@ function bindEvents(snap) {
       const unitSen = (typeof lineSen === 'number' && !isNaN(lineSen) && qty > 0) ? Math.round(lineSen / qty) : null;
       if (priceInput) {
         if (unitSen !== null && qty > 1) {
-          priceInput.title = `Estimated unit price: ~RM ${(unitSen / 100).toFixed(2)} each`;
+          priceInput.title = `Estimated unit price: ~${formatSen(unitSen)} each`;
         } else if (unitSen === 0) {
           priceInput.title = 'Complimentary item (RM 0.00)';
         } else {

@@ -755,7 +755,7 @@ async function main() {
     await pageA.waitFor("document.body.innerText.toUpperCase().includes('CHICKEN RICE')");
     await pageA.waitFor("document.body.innerText.toUpperCase().includes('ICE LEMON TEA')");
     await pageA.waitFor("document.body.innerText.includes('Service Charge')");
-    await pageA.waitFor("document.body.innerText.includes('-0.02')");
+    await pageA.waitFor("document.body.innerText.includes('-RM 0.02')");
     await pageA.waitFor("document.body.innerText.includes('RM 16.70')");
     // Verify no error banner
     const ocrRoomText = await pageA.evaluate("document.body.innerText");
@@ -793,6 +793,7 @@ async function main() {
     // Alice opens this invitation in the SAME browser window
     await pageA.navigate(ocrInviteUrl);
     await pageA.waitFor("document.getElementById('redeem-btn') !== null");
+    await pageA.waitFor("document.getElementById('organizer-session-notice').innerText !== ''");
     const inviteLandingText = await pageA.evaluate("document.body.innerText");
     if (!inviteLandingText.includes('Same-Browser Profile Notice')) {
       throw new Error(`Expected Same-Browser Profile Notice on invite landing`);
@@ -1207,11 +1208,30 @@ async function main() {
     console.log('   Testing general join landing in diner browser...');
     await pageB.navigate(`${serverOrigin}/join/dual-join-e2e`);
     await pageB.waitFor("document.getElementById('join-name-input') !== null");
+    // Even with a meal it organized before: that session is over, so there is nothing to warn about.
+    const noticeB = await pageB.evaluate("localStorage.setItem(ORGANIZER_MEAL_KEY, 'ocr-e2e-room'); organizerSessionNotice('Joining')");
     const joinLandingText = await pageB.evaluate("document.body.innerText");
-    if (!joinLandingText.includes('Join Dining Table') || !joinLandingText.includes('Same-Browser Profile Notice')) {
-      throw new Error('General join landing missing header or same-browser notice');
+    if (!joinLandingText.includes('Join Dining Table') || joinLandingText.includes('Same-Browser Profile Notice') || noticeB !== '') {
+      throw new Error('General join landing missing header, or a guest without an organizer session is warned');
     }
-    console.log('   ✓ General join landing rendered with security notice and name input');
+    // The organizer's own browser, with a meal from before the page remembered it, and a slow answer: the form is there
+    // at once, and a request sent before the warning came is held back until it can be read.
+    await pageA.evaluate(`localStorage.removeItem(ORGANIZER_MEAL_KEY);
+      localStorage.setItem('settletable_recent_meals', JSON.stringify([{ meal_id: 'gone-meal', role: 'organizer' }, { meal_id: 'dual-join-e2e', role: 'organizer' }]));
+      stopPolling();
+      window.__fetch = window.fetch; window.__sent = [];
+      window.fetch = async (url, options) => { if (options?.method === 'POST') __sent.push(url); else await window.__gate; return window.__fetch(url, options); };
+      window.__gate = new Promise((open) => { window.__open = open; });
+      location.hash = '#/join/dual-join-e2e'; true`);
+    await pageA.waitFor("document.getElementById('join-name-input') !== null");
+    await pageA.evaluate("document.getElementById('join-name-input').value = 'Bob'; document.getElementById('submit-join-req-btn').click(); true");
+    await pageA.waitFor("document.getElementById('submit-join-req-btn').disabled");
+    await pageA.evaluate("window.__open(); true");
+    await pageA.waitFor("document.getElementById('organizer-session-notice').innerText.includes('replace your Organizer session') && !document.getElementById('submit-join-req-btn').disabled");
+    if (await pageA.evaluate("window.__sent.length") !== 0) throw new Error('A join request left before the organizer could read the warning');
+    await pageA.navigate(`${serverOrigin}/#/meal/dual-join-e2e`);
+    await pageA.waitFor("document.getElementById('copy-general-join-btn') !== null");
+    console.log('   ✓ General join landing rendered; only the organizer\'s own browser is warned');
 
     // Test rejection: unknown guest (uniform anti-enumeration error)
     await pageB.evaluate(`

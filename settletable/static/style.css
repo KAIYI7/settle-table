@@ -9,12 +9,13 @@
   --border-focus: #6366f1;
   --text-main: #f8fafc;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #94a3b8;
   --accent-primary: #4f46e5;
   --accent-primary-hover: #4338ca;
   --accent-emerald: #10b981;
   --accent-amber: #f59e0b;
   --accent-rose: #f43f5e;
+  --text-rose: #fda4af; /* accent-rose is too dark for text on a card or a grey button */
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 16px;
@@ -43,9 +44,10 @@
 .simulation-reference { grid-column: 1 / -1; color: var(--text-main); font-size: 0.8rem; }
 .allocation-simulation:focus { outline: none; }
 .allocation-simulation:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 6px; border-radius: var(--radius-sm); }
-.simulation-actions .btn[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+.simulation-actions .btn[aria-disabled="true"] { background-color: #334155; color: #e2e8f0; cursor: not-allowed; }
+::placeholder { color: var(--text-muted); opacity: 1; }
 .simulation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.simulation-actions .btn { min-height: 40px; padding: 8px 10px; font-size: 0.8rem; white-space: normal; }
+.simulation-actions .btn { min-height: 44px; padding: 8px 10px; font-size: 0.8rem; white-space: normal; }
 .simulation-actions .btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
 .checkout-demo-notice { color: var(--text-main); font-size: 0.9rem; margin: 6px 0 12px; }
 .checkout-demo-status, .checkout-demo-target { font-weight: 600; margin: 4px 0; overflow-wrap: anywhere; }
