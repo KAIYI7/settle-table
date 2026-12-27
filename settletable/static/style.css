@@ -40,6 +40,10 @@
 .simulation-result-authorized { background-color: rgba(16, 185, 129, 0.2); border-color: var(--accent-emerald); color: #a7f3d0; }
 .simulation-result-declined { background-color: rgba(244, 63, 94, 0.2); border-color: var(--accent-rose); color: #fecdd3; }
 .simulation-result-failed { background-color: rgba(245, 158, 11, 0.2); border-color: var(--accent-amber); color: #fde68a; }
+.simulation-reference { grid-column: 1 / -1; color: var(--text-main); font-size: 0.8rem; }
+.allocation-simulation:focus { outline: none; }
+.allocation-simulation:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 6px; border-radius: var(--radius-sm); }
+.simulation-actions .btn[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
 .simulation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .simulation-actions .btn { min-height: 40px; padding: 8px 10px; font-size: 0.8rem; white-space: normal; }
 .simulation-actions .btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
@@ -4104,6 +4108,13 @@ input[type=number].ocr-edit-item-qty:focus {
 
 .refused-payment .btn {
   margin-top: 8px;
+}
+
+.open-share-note {
+  margin: 8px 0;
+  color: var(--text-main);
+  font-size: 0.9rem;
+  line-height: 1.45;
 }
 
 .my-payment-amount {

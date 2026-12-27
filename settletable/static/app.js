@@ -32,6 +32,8 @@ const state = {
   paymentTimers: new Map(),
   paymentEpoch: 0,
   paymentLeavingId: null, // the share whose KaiPay page is being opened
+  paymentWaitUntil: new Map(), // share to the time KaiPay's page may be asked for again
+  paymentReturn: null, // the meal and reference this tab just came back from KaiPay with
   checkoutDemo: null,
   checkoutDemoBusy: false,
   checkoutDemoTimers: [],
@@ -3425,7 +3427,8 @@ function updateMealUI() {
     if (activeId) {
       const el = document.getElementById(activeId);
       if (el) {
-        el.focus();
+        // A result shown once after KaiPay keeps the keyboard's place, but never pulls the page back to it.
+        el.focus({ preventScroll: el.classList.contains('allocation-simulation') });
         if (typeof selectionStart === 'number' && typeof selectionEnd === 'number') {
           try {
             el.setSelectionRange(selectionStart, selectionEnd);
@@ -4929,15 +4932,16 @@ function renderSimulationControl(participant, snap, billOpen) {
     : (labels[value?.state] || 'Simulation status not loaded') + (fromCallback ? ', confirmed by callback' : '');
   // Approved, declined and failed differ by icon and words, not only by colour.
   const icon = busy ? undefined : { AUTHORIZED: '✓', DECLINED: '✕', FAILED: '!' }[value?.state];
-  return `<div class="allocation-simulation" data-simulation-participant="${escapeHtml(participant.id)}">
-    ${icon ? `<div class="simulation-result simulation-result-${value.state.toLowerCase()}" role="status">
+  return `<div class="allocation-simulation" id="${escapeHtml(simulationRowId(participant.id))}" tabindex="-1" role="group" aria-label="KaiPay demo for ${escapeHtml(participant.name)}" aria-describedby="${escapeHtml(simulationRowId(participant.id))}-result" data-simulation-participant="${escapeHtml(participant.id)}">
+    ${icon ? `<div class="simulation-result simulation-result-${value.state.toLowerCase()}" id="${escapeHtml(simulationRowId(participant.id))}-result" role="status">
       <span class="simulation-icon" aria-hidden="true">${icon}</span>
       <strong class="simulation-status">${status}</strong>
       <span class="simulation-hint">${escapeHtml(simulationHint(value.state, participant, snap))}</span>
-    </div>` : `<span class="simulation-status" role="status">${status}</span>`}
+      ${value.clientReference ? `<span class="simulation-reference">KaiPay reference: ${escapeHtml(value.clientReference.slice(0, 8))}</span>` : ''}
+    </div>` : `<span class="simulation-status" id="${escapeHtml(simulationRowId(participant.id))}-result" role="status">${status}</span>`}
     ${value?.observedAt ? `<span class="simulation-observed">Last observed ${escapeHtml(new Date(value.observedAt * 1000).toLocaleTimeString())}</span>` : ''}
     <div class="simulation-actions">
-      ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>Pay with KaiPay (demo)</button>` : ''}
+      ${canPay ? `<button type="button" class="btn btn-primary" id="${escapeHtml(payButtonId(participant.id))}" data-simulation-action="pay" data-participant-id="${escapeHtml(participant.id)}" ${payWait(participant.id) ? 'aria-disabled="true" aria-label="Pay with KaiPay (demo), wait a moment" ' : ''}${busy || state.paymentLeavingId !== null ? 'disabled' : ''}>${payButtonText(participant.id)}</button>` : ''}
       ${canInitiate ? `<button type="button" class="btn btn-secondary" data-simulation-action="initiate" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>${value?.exists && value.state !== 'NOT_SENT' ? 'Retry same simulation' : 'Simulate authorization'}</button>` : ''}
       <button type="button" class="btn btn-secondary" data-simulation-action="refresh" data-participant-id="${escapeHtml(participant.id)}" ${busy ? 'disabled' : ''}>Refresh status</button>
     </div>
@@ -4981,6 +4985,7 @@ async function requestSimulation(participantId, initiate = false, schedule = tru
     if (state.mealId === meal && state.paymentEpoch === epoch) {
       state.paymentBusy.delete(participantId);
       updateMealUI();
+      showPaymentReturn(participantId);
     }
   }
 }
@@ -4993,9 +4998,44 @@ function payButtonId(participantId) {
   return `pay-with-kaipay-${participantId}`;
 }
 
+function simulationRowId(participantId) {
+  return `kaipay-demo-${participantId}`;
+}
+
+// Short IDs like D1 are the same in every meal, so the meal belongs to the key.
+const payWaitKey = (participantId) => `${state.mealId}/${participantId}`;
+
+/** Seconds until KaiPay's page may be asked for again. The limit belongs to one share. */
+function payWait(participantId) {
+  return Math.max(0, Math.ceil(((state.paymentWaitUntil.get(payWaitKey(participantId)) || 0) - Date.now()) / 1000));
+}
+
+function payButtonText(participantId) {
+  const seconds = payWait(participantId);
+  return seconds ? `Pay with KaiPay (demo) in ${seconds} s` : 'Pay with KaiPay (demo)';
+}
+
+// Changes only the button: a redraw every second would disturb half-filled forms. It stays focusable while it counts,
+// and its spoken name does not count.
+function countPayWait(participantId, seconds) {
+  const key = payWaitKey(participantId);
+  state.paymentWaitUntil.set(key, Date.now() + seconds * 1000);
+  const tick = () => {
+    const over = state.paymentWaitUntil.get(key) <= Date.now();
+    if (over) state.paymentWaitUntil.delete(key);
+    const button = payWaitKey(participantId) === key && document.getElementById(payButtonId(participantId));
+    if (button) {
+      button.textContent = payButtonText(participantId);
+      if (over) ['aria-disabled', 'aria-label'].forEach(name => button.removeAttribute(name));
+    }
+    if (state.paymentWaitUntil.has(key)) setTimeout(tick, 1000);
+  };
+  setTimeout(tick, 1000);
+}
+
 /** Ask for the link to KaiPay's page and go there in this tab. The link is used once and kept nowhere. */
 async function openKaiPay(participantId) {
-  if (!state.mealId || state.paymentBusy.has(participantId) || state.paymentLeavingId !== null) return;
+  if (!state.mealId || state.paymentBusy.has(participantId) || state.paymentLeavingId !== null || payWait(participantId)) return;
   const meal = state.mealId;
   const epoch = state.paymentEpoch;
   const current = () => state.mealId === meal && state.paymentEpoch === epoch;
@@ -5029,11 +5069,13 @@ async function openKaiPay(participantId) {
     } else if (err.code === 'conflicting_credentials') {
       handleApiError(err);
     } else if (err.code === 'rate_limit_exceeded') {
+      countPayWait(participantId, err.retryAfter);
       showAlert(`Wait ${err.retryAfter} ${err.retryAfter === 1 ? 'second' : 'seconds'}, then try again.`, 'info');
     } else if (err.code === 'checkout_unavailable' || err.code === 'checkout_disabled') {
       showAlert("KaiPay's payment page isn't available now.", 'error');
     } else if (err.code === 'checkout_retry') {
-      showAlert("KaiPay didn't answer. Try again.", 'error');
+      if (err.retryAfter) countPayWait(participantId, err.retryAfter);
+      showAlert(`KaiPay didn't answer. Try again${err.retryAfter ? ` in ${err.retryAfter} ${err.retryAfter === 1 ? 'second' : 'seconds'}` : ''}.`, 'error');
     } else {
       showAlert("The payment page couldn't be opened. Refresh the status, then try again.", 'error');
     }
@@ -5048,6 +5090,33 @@ async function openKaiPay(participantId) {
   }
 }
 
+const RETURN_INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+
+/** Someone just back from KaiPay is taken to that share once, unless they already move around by themselves. */
+function watchPaymentReturn(mealId, reference) {
+  state.paymentReturn = { mealId, reference };
+  RETURN_INPUTS.forEach(type => window.addEventListener(type, endPaymentReturn, { passive: true, capture: true }));
+}
+
+function endPaymentReturn() {
+  state.paymentReturn = null;
+  RETURN_INPUTS.forEach(type => window.removeEventListener(type, endPaymentReturn, { capture: true }));
+}
+
+/** After a share was read: is it the one the person came back for? Then show it, and never again. */
+function showPaymentReturn(participantId) {
+  const back = state.paymentReturn;
+  if (!back) return;
+  if (back.mealId !== state.mealId) { endPaymentReturn(); return; }
+  if (state.paymentSimulations.get(participantId)?.clientReference !== back.reference) return;
+  endPaymentReturn();
+  // On a paid bill a payment that never arrived has no row.
+  const row = document.getElementById(simulationRowId(participantId));
+  if (!row) return;
+  row.scrollIntoView({ block: 'center' });
+  row.focus({ preventScroll: true });
+}
+
 /** KaiPay's way back is /?reference=<id>. It proves nothing: at most it reopens the meal this tab left. */
 function consumePaymentReturn() {
   const params = new URLSearchParams(window.location.search);
@@ -5058,6 +5127,7 @@ function consumePaymentReturn() {
     if (left && left.reference === params.get('reference')) {
       sessionStorage.removeItem(CHECKOUT_RETURN_KEY);
       target = safeNextHash(`#/meal/${left.mealId}`);
+      if (target) watchPaymentReturn(left.mealId, left.reference);
     }
   } catch {
     // No storage, or not ours: the normal start page.
@@ -7732,6 +7802,25 @@ function renderSentPayment(line, receiverName) {
     </button>`;
 }
 
+// Why part of a share has nobody to pay back yet: the restaurant itself is not fully paid. Money already reported is not open.
+function renderUnpaidBill(snap, participantId, oweSen) {
+  const unpaid = snap.settlement.unfunded_blocker_sen;
+  const total = (list) => list.reduce((sum, p) => sum + p.amount_sen, 0);
+  const covered = myPayments(snap).reduce((sum, line) => sum + line.left_sen + total(line.waiting), 0);
+  const open = oweSen - covered;
+  if (!(unpaid > 0) || open <= 0) return '';
+  const share = covered ? `Another ${formatSen(open)} of your share is still open.`
+    : open === finalShares(snap).get(participantId) ? `Your share is ${formatSen(open)}.` : `${formatSen(open)} of your share is still open.`;
+  const reports = (snap.pending_contributions || []).filter(p => p.status === 'pending');
+  const own = total(reports.filter(p => p.participant_id === participantId));
+  const next = own
+    ? `Your ${formatSen(own)} payment to the restaurant is waiting for the organizer. Don't pay ${own < open ? 'that part' : 'it'} again.`
+    : reports.length
+      ? 'A payment to the restaurant is waiting for the organizer. If it covers your share too, this page then shows whom to pay back.'
+      : `${snap.funding.total_contributed_sen > 0 ? `${formatSen(unpaid)} of the restaurant bill isn't paid yet.` : 'Nobody has paid the restaurant yet.'} When someone pays your share for you, this page shows whom to pay back.`;
+  return `<p class="open-share-note" id="unpaid-bill-note">${share} ${next}</p>`;
+}
+
 // One receiver this person still pays or has a report waiting with. `named`: the row above already says who pays whom.
 function renderMyPayment(snap, line, receiverName, named = false) {
   const waiting = line.waiting.length > 0;
@@ -8118,7 +8207,11 @@ function renderPeerSettlementCard(snap) {
           `;
         }).join('');
 
-        const dinerXferFormHtml = renderTransferForm(snap, creditors);
+        // Before anyone paid the restaurant there is nobody to pay back, so nothing to report either.
+        const canReport = creditors.length > 0 || transferFormFor(snap);
+        const dinerXferFormHtml = canReport ? renderTransferForm(snap, creditors) : '';
+        const demoHtml = state.paymentSimulations.get(currentUserId)?.state === 'AUTHORIZED' && snap.payment_simulation_enabled
+          ? '<p class="open-share-note" id="kaipay-demo-not-paid">The KaiPay demo didn\'t pay this. Your real share is still open.</p>' : '';
 
         dinerPersonalCardHtml = `
           <div class="card" id="diner-personal-settlement-card" style="margin-bottom: 12px; padding: 12px 14px; background: rgba(239, 68, 68, 0.07); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px;">
@@ -8126,15 +8219,16 @@ function renderPeerSettlementCard(snap) {
               <span style="font-weight: 700; color: #f87171;">💰 Your Settlement Action</span>
               <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171;">You Owe ${formatSen(oweSen)}</span>
             </div>
+            ${demoHtml}
             ${refusedHtml}
             ${transferLines ? `<div style="margin: 6px 0;">${transferLines}</div>` : ''}
+            ${renderUnpaidBill(snap, currentUserId, oweSen)}
             ${dinerXferFormHtml}
-            ${unfundedBlocker > 0 ? `<div style="font-size: 0.8rem; color: #f59e0b; margin-top: 6px;">⚠️ ${formatSen(unfundedBlocker)} of the restaurant bill remains unfunded. Direct peer settlement is pending cashier funding.</div>` : ''}
-            <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
+            ${canReport ? `<div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
               ${transferLines.includes('diner-report-sent-btn')
                 ? "Send payment to the recipient, then tap <strong>I've Sent Payment</strong>."
                 : `Sent ${transferLines ? 'another' : 'a'} payment? Tap <strong>Report Reimbursement</strong>.`}
-            </div>
+            </div>` : ''}
           </div>
         `;
       } else if (myNet > 0) {

@@ -6,6 +6,7 @@
  * that the SameSite=Strict session still works. One browser context per person. Disposable database, free
  * ports, test values.
  */
+import { installSettled } from './settled.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
@@ -347,6 +348,7 @@ async function newPerson(chrome, width = 375) {
   const page = new CDPPage(`ws://${chrome.endpoint}/devtools/page/${targetId}`);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  await installSettled(page);
   await page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });
   return { page, ...browserHelpers(page) };
 }
@@ -449,8 +451,21 @@ async function main() {
     };
     const real = (p) => p.ev(`(() => { const card = document.getElementById('restaurant-funding-card').cloneNode(true);
       card.querySelectorAll('#kaipay-demo-section, #simulated-funding-line').forEach((e) => e.remove());
-      return JSON.stringify([card.innerHTML.replace(/\\s+/g, ' '), document.getElementById('peer-settlement-card').innerHTML,
+      const settle = document.getElementById('peer-settlement-card').cloneNode(true);
+      settle.querySelector('#kaipay-demo-not-paid')?.remove();
+      return JSON.stringify([card.innerHTML.replace(/\\s+/g, ' '), settle.innerHTML.replace(/\\s+/g, ' '),
         document.getElementById('apportionment-section').innerHTML]); })()`);
+    // Back from KaiPay: the share is on the screen and has the keyboard, once.
+    const brought = async (p, id) => {
+      await p.wait(`document.activeElement?.matches('${control(id)}')`);
+      const at = await p.ev(`(() => { const r = document.querySelector('${control(id)}').getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; })()`);
+      assert(at[0] >= 60 && at[1] <= at[2], `${id}: the result is on the screen: ${at}`);
+      await p.ev('window.scrollTo(0, 0); __settled().then(updateMealUI)');
+      await p.click(`${control(id)} [data-simulation-action="refresh"]`);
+      await p.wait('settletable.state.paymentBusy.size === 0');
+      assert(await p.ev('window.scrollY') === 0, 'a later refresh leaves the page where the person scrolled it');
+    };
+    const settleCard = async (p) => (await p.text('#diner-personal-settlement-card')).replace(/\s+/g, ' ');
     const join_ = async (id, width) => {
       const inv = await alice.ev(`__post('/api/meals/${MEAL}/invitations', { participant_id: '${id}', invite_ttl: 3600 })`);
       const p = await person(width);
@@ -473,6 +488,10 @@ async function main() {
     assert((await bob.text(`${SECTION} .simulation-person`)).replace(/\s+/g, ' ') === 'bob RM 8.00', 'the name and the whole share');
     assert((await bob.text(pay('bob'))) === PAY_WORDS, 'the button says demo');
     assert((await line(bob)) === null, 'nothing is approved yet');
+    assert((await settleCard(bob)).includes('Your share is RM 8.00. Nobody has paid the restaurant yet. When someone pays your share for you, this page shows whom to pay back.'), await settleCard(bob));
+    assert(!/Report Reimbursement|I've Sent Payment/.test(await settleCard(bob)) && !await bob.ev("!!document.getElementById('toggle-custom-diner-transfer-btn')"),
+      'no instruction that nobody can follow');
+    await screenshot(bob.page, 'checkout-nobody-paid-320');
     const bobReal = await real(bob);
     for (const width of [320, 375, 1280]) {
       await bob.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: width < 1000 });
@@ -493,7 +512,14 @@ async function main() {
     await inMeal(bob);
     await shows(bob, 'bob', 'Simulated authorization approved');
     await looks(bob, 'bob', 'authorized', '✓', 'Simulated authorization approved', NO_MONEY);
+    await screenshot(bob.page, 'checkout-back-320');
+    await brought(bob, 'bob');
     assert(await stored(bob) === null, 'the return is used up');
+    const shown = await bob.text(`${control('bob')} .simulation-reference`);
+    assert(shown === `KaiPay reference: ${[...kaipay.payments.keys()][0].slice(0, 8)}`, `the reference of KaiPay's page: ${shown}`);
+    assert((await settleCard(bob)).includes("The KaiPay demo didn't pay this. Your real share is still open."), 'the real share is explained');
+    await bob.ev("document.getElementById('diner-personal-settlement-card').scrollIntoView({ block: 'center' }); true");
+    await screenshot(bob.page, 'checkout-still-open-320');
     assert(!await bob.ev(`document.querySelector('${pay('bob')}')`), 'nothing left to pay');
     assert((await line(bob)) === "Simulated: your RM 8.00 was approved in KaiPay. Not real money, so it isn't counted here.", `the line: ${await line(bob)}`);
     assert(await real(bob) === bobReal, 'badge, progress, balances and settlement are as before');
@@ -550,10 +576,29 @@ async function main() {
     assert(seen.after === NOT_YET && seen.unlocked, 'then the button is back');
     await shows(cara, 'cara', NOT_YET);
     await ready(cara, 'cara');
+    await cara.ev(`document.querySelector('${pay('cara')}').focus(); true`);
     await cara.click(pay('cara'));
     await cara.wait("/^Wait \\d+ seconds?, then try again\\.$/.test(document.querySelector('.alert-message')?.textContent)");
     await ready(cara, 'cara');
     assert(await cara.ev(`document.activeElement === document.querySelector('${pay('cara')}')`), 'the keyboard is back on the button');
+    const button = () => cara.ev(`(() => { const b = document.querySelector('${pay('cara')}'); return [b.innerText, b.getAttribute('aria-disabled')].join(); })()`);
+    const spoken = () => cara.ev(`document.querySelector('${pay('cara')}').getAttribute('aria-label')`);
+    const counting = await button();
+    assert(/^Pay with KaiPay \(demo\) in \d+ s,true$/.test(counting), `the button counts down: ${counting}`);
+    await cara.ev(`document.querySelector('${pay('cara')}').scrollIntoView({ block: 'center' }); true`);
+    await screenshot(cara.page, 'checkout-wait-375');
+    assert(await spoken() === 'Pay with KaiPay (demo), wait a moment', 'the name a screen reader says does not count');
+    // Another meal can have a person with the same short ID.
+    assert(await cara.ev("(() => { const id = settletable.state.mealId; settletable.state.mealId = 'other'; const wait = payWait('cara'); settletable.state.mealId = id; return wait; })()") === 0,
+      'the wait belongs to this meal');
+    const asked = kaipay.calls.length;
+    await cara.click(pay('cara'));
+    assert(await cara.ev('settletable.state.paymentBusy.size') === 0 && kaipay.calls.length === asked, 'pressing it early asks nobody');
+    await cara.wait(`document.querySelector('${pay('cara')}').innerText !== ${JSON.stringify(counting.split(',')[0])}`);
+    await cara.ev("settletable.state.paymentWaitUntil.set(`${settletable.state.mealId}/cara`, Date.now()); true"); // the rest of the wait
+    await cara.wait(`document.querySelector('${pay('cara')}').innerText === '${PAY_WORDS}'`);
+    assert(await button() === `${PAY_WORDS},` && await spoken() === null, 'then it is a normal button, still focused');
+    assert(await cara.ev(`document.activeElement === document.querySelector('${pay('cara')}')`), 'and it kept the keyboard');
 
     console.log('[4/11] Dan goes back with the browser, then forward, and is declined...');
     const dan = await join_('dan');
@@ -570,10 +615,18 @@ async function main() {
     await dan.click('#pay');
     await atKaiPay(dan, 'DECLINED');
     kaipay.decision = 'AUTHORIZED';
+    const slow = gate();
+    kaipay.gate = { page: null, status: slow.promise };
     await dan.click('#back');
     await inMeal(dan);
+    await dan.wait('settletable.state.paymentBusy.size === 1');
+    await dan.ev("window.dispatchEvent(new WheelEvent('wheel')); true"); // already looking around
+    kaipay.gate = { page: null, status: null };
+    slow.open();
     await shows(dan, 'dan', 'Simulated authorization declined');
     await looks(dan, 'dan', 'declined', '✕', 'Simulated authorization declined', noRetry('was declined', ASK));
+    assert(await dan.ev(`scrollY === 0 && !document.activeElement.matches('${control('dan')}')`), 'someone who already scrolls is left alone');
+    assert(!(await settleCard(dan)).includes('KaiPay'), 'only an approved demo needs the explanation');
     assert(!await dan.ev(`document.querySelector('${pay('dan')}')`), 'a final result is not offered again');
 
     console.log('[5/11] The organizer sees everybody and pays for Eve; a forged return changes nothing...');
@@ -608,6 +661,7 @@ async function main() {
     await alice.page.navigate(`${O}/?reference=${eveReference}`); // the real one, without having paid
     await inMeal(alice);
     await shows(alice, 'eve', NOT_YET);
+    await brought(alice, 'eve');
     await alice.page.navigate(`${kaipay.page}/pay#${kaipay.tokens.at(-1)}`);
     await atKaiPay(alice);
     await alice.click('#pay');
@@ -636,7 +690,8 @@ async function main() {
     await ready(alice, 'fay');
     kaipay.refuse = 500;
     await alice.click(pay('fay'));
-    await alerts(alice, "KaiPay didn't answer. Try again.");
+    await alerts(alice, "KaiPay didn't answer. Try again in 15 seconds.");
+    assert(/^Pay with KaiPay \(demo\) in \d+ s$/.test(await alice.text(pay('fay'))), 'the button counts here too');
     await shows(alice, 'fay', NOT_YET);
     await ready(alice, 'fay');
     kaipay.refuse = 0;
@@ -785,6 +840,13 @@ async function main() {
     };
     await offered(alice, OPEN);
     await paid('alice', 3000);
+    for (const p of [bob, cara, dan, gil]) await p.ev('__settled()');
+    for (const [p, words] of [[bob, '👉 Pay alice: RM 8.00'], [dan, "👉 Pay alice: RM 6.00"],
+      [dan, "Another RM 2.00 of your share is still open. RM 34.00 of the restaurant bill isn't paid yet. When someone pays your share for you, this page shows whom to pay back."],
+      [gil, "Your share is RM 8.00. RM 34.00 of the restaurant bill isn't paid yet. When someone pays your share for you, this page shows whom to pay back."]]) {
+      assert((await settleCard(p)).includes(words), `partly paid: ${await settleCard(p)}`);
+    }
+    assert(!await cara.ev("!!document.getElementById('unpaid-bill-note')"), 'someone who can pay everything back now needs no note');
     await open(alice);
     await offered(alice, OPEN);
     assert((await line(alice)) === TWO, 'the line says the same');

@@ -24,6 +24,7 @@ function slice(startMarker, endMarker) {
 const CODE = [
   slice('function formatSen(', '\nfunction formatOcrIssue('),
   slice('function escapeHtml(', '\nfunction extractNotionUuid('),
+  slice('function finalShares(', '\n/**'),
   slice('function samePayments(', '\nfunction pendingWarnings('),
   slice('function renderWatchedNotice(', '\nfunction bindPaymentWatch('),
   slice('/** What this person still has to pay', '\nfunction renderPeerSettlementCard('),
@@ -33,10 +34,13 @@ const CODE = [
 const NAMES = { alice: 'Alice', bob: 'Bob', dave: 'Dave' };
 
 /** `me` is the payer; `net` is what each person is owed (negative: owes). Times are plain numbers. */
-function meal({ me = 'bob', net = { bob: -2000, alice: 2000 }, suggested = [['alice', 2000]], reports = [], transfers = [], watched = [] } = {}) {
+function meal({ me = 'bob', net = { bob: -2000, alice: 2000 }, suggested = [['alice', 2000]], reports = [], transfers = [], watched = [], unpaid = 0, counter = [], paid = 0 } = {}) {
   const snap = {
     current_participant_id: me, participants: Object.entries(NAMES).map(([id, name]) => ({ id, name })), watched_amounts: watched,
+    calculation: { consumption: [{ participant_id: me, sen: 800 }] }, funding: { total_contributed_sen: paid },
+    pending_contributions: counter.map(([participant_id, amount_sen]) => ({ participant_id, amount_sen, status: 'pending' })),
     settlement: {
+      unfunded_blocker_sen: unpaid,
       suggested_transfers: suggested.map(([receiver_id, amount_sen]) => ({ sender_id: me, receiver_id, amount_sen })),
       outstanding_net_balances: Object.entries(net).map(([id, sen]) => ({ participant_id: id, name: NAMES[id], outstanding_net_balance_sen: sen })),
     },
@@ -44,10 +48,11 @@ function meal({ me = 'bob', net = { bob: -2000, alice: 2000 }, suggested = [['al
     transfers: transfers.map((t, i) => ({ transfer_id: `t${i}`, sender_id: me, receiver_id: 'alice', status: 'confirmed', ...t })),
   };
   const told = [];
-  const api = vm.runInContext(`${CODE}\n;({ myPayments, refusedPayments, renderRefusedPayments, renderMyPayment, noticeRefusals })`,
+  const api = vm.runInContext(`${CODE}\n;({ myPayments, refusedPayments, renderRefusedPayments, renderMyPayment, noticeRefusals, renderUnpaidBill })`,
     vm.createContext({ state: { currentUserId: me }, console, closePayQr: () => told.push('closed'), showAlert: (text) => told.push(text) }));
   const text = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   return {
+    note: () => text(api.renderUnpaidBill(snap, me, -net[me])),
     snap, arrives: (before) => { told.length = 0; api.noticeRefusals(before.snap, snap); return [...told]; },
     left: Object.fromEntries(api.myPayments(snap).map((l) => [l.receiver_id, l.left_sen])),
     refused: Array.from(api.refusedPayments(snap), (r) => r.amount_sen),
@@ -61,6 +66,21 @@ test('reported money is taken off what is still to pay', () => {
   assert.deepEqual(meal().left, { alice: 2000 });
   assert.deepEqual(meal({ reports: [{ amount_sen: 500, created_at: 1 }, { amount_sen: 300, created_at: 2 }] }).left, { alice: 1200 });
   assert.deepEqual(meal({ reports: [{ amount_sen: 2000, created_at: 1 }] }).left, { alice: 0 });
+});
+
+test('an unpaid restaurant bill: only money that is really still open is called open', () => {
+  const page = (more) => meal({ net: { bob: -800, alice: 2200 }, suggested: [], unpaid: 3400, paid: 3000, ...more }).note();
+  const LATER = "RM 34.00 of the restaurant bill isn't paid yet. When someone pays your share for you, this page shows whom to pay back.";
+  assert.equal(page({}), `Your share is RM 8.00. ${LATER}`);
+  assert.equal(page({ paid: 0 }), 'Your share is RM 8.00. Nobody has paid the restaurant yet. When someone pays your share for you, this page shows whom to pay back.');
+  assert.equal(page({ suggested: [['alice', 600]] }), `Another RM 2.00 of your share is still open. ${LATER}`);
+  assert.equal(page({ net: { bob: -300, alice: 2200 } }), `RM 3.00 of your share is still open. ${LATER}`);
+  for (const none of [{ suggested: [['alice', 800]] }, { unpaid: 0 }, { suggested: [['alice', 600]], reports: [{ amount_sen: 800, created_at: 1 }] },
+    { reports: [{ amount_sen: 800, created_at: 1 }] }]) assert.equal(page(none), '');
+  assert.equal(page({ reports: [{ amount_sen: 500, created_at: 1 }] }), `Another RM 3.00 of your share is still open. ${LATER}`);
+  assert.equal(page({ counter: [['bob', 800]] }), "Your share is RM 8.00. Your RM 8.00 payment to the restaurant is waiting for the organizer. Don't pay it again.");
+  assert.equal(page({ counter: [['bob', 300], ['dave', 800]] }), "Your share is RM 8.00. Your RM 3.00 payment to the restaurant is waiting for the organizer. Don't pay that part again.");
+  assert.equal(page({ counter: [['dave', 800]] }), 'Your share is RM 8.00. A payment to the restaurant is waiting for the organizer. If it covers your share too, this page then shows whom to pay back.');
 });
 
 test('a report waiting for somebody the suggestions no longer name still counts', () => {
