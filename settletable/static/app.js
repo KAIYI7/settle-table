@@ -2237,6 +2237,7 @@ async function fetchSnapshot(force = false) {
       if (state.payForm && (state.payForm.mealId !== snap.meal_id || state.payForm.seat !== snap.current_participant_id)) {
         state.payForm = null;
       }
+      noticeRefusals(prevSnap, snap);
       noticePayChanges(prevSnap, snap);
       noticeShotChanges(prevSnap, snap);
       const watchChanged = Boolean(prevFinalized) && snap.finalized
@@ -6880,6 +6881,8 @@ function openPayQr(snap, details, triggerId) {
   dialog.innerHTML = `
     <h2 id="pay-qr-title">${mine ? 'Your QR code' : `Pay <bdi>${escapeHtml(name)}</bdi>`}</h2>
     ${mine ? '' : `<p class="pay-qr-amount" role="status">${qrAmountText(snap, details.participant_id)}</p>`}
+    ${mine ? '' : refusedPayments(snap).filter(r => r.receiver_id === details.participant_id).map(r =>
+      `<p class="refused-payment">${escapeHtml(refusedText(snap, r))} <strong>Don't send it again yet.</strong></p>`).join('')}
     <img class="pay-qr-full" src="${escapeHtml(src)}" alt="${mine ? 'Your payment QR code' : `Payment QR code from ${escapeHtml(name)}`}" />
     <p class="pay-form-error" role="alert"></p>
     ${mine ? '' : renderPayStale()}
@@ -7495,10 +7498,10 @@ function bindTransferScreenshotEvents(snap) {
 // "I've Sent Payment", the toggle, and the report form.
 function bindTransferFormEvents(snap) {
   const mealId = snap.meal_id;
-  const open = (receiver, amount) => {
+  const open = (receiver, amount, again = false) => {
     const now = transferFormFor(snap);
-    // An image chosen for one person is never carried over to another.
-    if (!now || now.receiver !== receiver) {
+    // An image chosen for one person is never carried over to another, nor from one refused payment to the next.
+    if (!now || now.receiver !== receiver || (again && !now.busy && now.amount !== amount)) {
       state.transferForm = { mealId, seat: state.currentUserId, receiver, amount, note: '', image: null, error: '', busy: false };
     }
     updateMealUI();
@@ -7507,7 +7510,8 @@ function bindTransferFormEvents(snap) {
     document.getElementById(receiver ? 'diner-xfer-amount-input' : 'diner-xfer-receiver-select')?.focus({ preventScroll: true });
   };
   document.querySelectorAll('.diner-report-sent-btn, .report-again-btn').forEach(btn => {
-    btn.addEventListener('click', () => open(btn.getAttribute('data-receiver') || '', btn.getAttribute('data-amount') || ''));
+    btn.addEventListener('click', () => open(btn.getAttribute('data-receiver') || '', btn.getAttribute('data-amount') || '',
+      btn.classList.contains('report-again-btn')));
   });
   document.getElementById('toggle-custom-diner-transfer-btn')?.addEventListener('click', () => {
     if (transferFormFor(snap)) {
@@ -7609,7 +7613,7 @@ function bindTransferFormEvents(snap) {
   });
 }
 
-/** What this person still has to pay, per receiver. Money already reported is taken off, also when the
+/** What this person still has to pay, per receiver. Money already reported is taken off the debt, also when the
     suggestions meanwhile name somebody else: nobody may be asked to send it twice. */
 function myPayments(snap) {
   const me = state.currentUserId || snap.current_participant_id;
@@ -7621,7 +7625,8 @@ function myPayments(snap) {
     line.waiting.push(report);
   }
   const total = (list) => list.reduce((sum, p) => sum + p.amount_sen, 0);
-  let left = Math.max(0, total(lines) - total(lines.flatMap(l => l.waiting)));
+  const balance = snap.settlement?.outstanding_net_balances.find(b => b.participant_id === me)?.outstanding_net_balance_sen || 0;
+  let left = Math.max(0, -balance - total(lines.flatMap(l => l.waiting)));
   for (const line of lines) {
     line.left_sen = Math.min(left, Math.max(0, line.amount_sen - total(line.waiting)));
     left -= line.left_sen;
@@ -7629,8 +7634,9 @@ function myPayments(snap) {
   return lines;
 }
 
-/** Payments of this person that were refused or taken back and that nothing newer answers yet. A report counts from
-    when it was made: one sent before the refusal is about other money. */
+/** Payments of this person that were refused or taken back and that nothing newer answers yet. A newer report or
+    record answers the refusal of the same amount, or else the latest ones that it is enough for. A report counts
+    from when it was made: one sent before the refusal is about other money. */
 function refusedPayments(snap) {
   const me = state.currentUserId || snap.current_participant_id;
   const balance = snap.settlement?.outstanding_net_balances.find(b => b.participant_id === me);
@@ -7638,33 +7644,70 @@ function refusedPayments(snap) {
   const reports = (snap.pending_transfers || []).filter(p => p.sender_id === me);
   const transfers = (snap.transfers || []).filter(t => t.sender_id === me);
   const reported = new Set(reports.map(p => p.transfer_id).filter(Boolean));
-  const claims = [...reports.filter(p => p.status !== 'cancelled'), ...transfers.filter(t => !reported.has(t.transfer_id))];
-  return [
-    ...reports.filter(p => p.status === 'declined').map(p => ({ ...p, at: p.resolved_at, by: p.resolved_by, reason: p.rejection_reason })),
-    ...transfers.filter(t => t.status === 'reversed').map(t => ({ ...t, at: t.reversed_at, by: t.reversed_by, reason: t.reversal_reason, reversed: true })),
-  ].filter(r => !claims.some(c => c.receiver_id === r.receiver_id && c.created_at > r.at)).sort((a, b) => b.at - a.at);
+  let open = [
+    ...reports.filter(p => p.status === 'declined').map(p => ({ ...p, id: p.report_id, at: p.resolved_at, by: p.resolved_by, reason: p.rejection_reason })),
+    ...transfers.filter(t => t.status === 'reversed').map(t => ({ ...t, id: t.transfer_id, at: t.reversed_at, by: t.reversed_by, reason: t.reversal_reason, reversed: true })),
+  ].sort((a, b) => b.at - a.at);
+  const claims = [...reports.filter(p => p.status !== 'cancelled'), ...transfers.filter(t => !reported.has(t.transfer_id))]
+    .sort((a, b) => a.created_at - b.created_at);
+  for (const claim of claims) {
+    const about = open.filter(r => r.receiver_id === claim.receiver_id && r.at < claim.created_at);
+    const same = about.find(r => r.amount_sen === claim.amount_sen);
+    const answered = same ? [same] : about.slice(0, 1);
+    let rest = claim.amount_sen - (answered[0]?.amount_sen || 0);
+    for (const r of same ? [] : about.slice(1)) {
+      if (r.amount_sen > rest) continue;
+      answered.push(r);
+      rest -= r.amount_sen;
+    }
+    open = open.filter(r => !answered.includes(r));
+  }
+  return open;
+}
+
+function settlementName(snap, id) {
+  return snap.settlement?.outstanding_net_balances.find(b => b.participant_id === id)?.name
+    || snap.participants?.find(p => p.id === id)?.name || id;
+}
+
+/** Plain text, for the card, the alert and the QR viewer. It says what somebody marked, not that money is missing. */
+function refusedText(snap, r) {
+  const amount = formatSen(r.amount_sen);
+  const to = settlementName(snap, r.receiver_id);
+  const by = r.by === state.currentUserId ? 'You' : settlementName(snap, r.by);
+  return r.reversed ? `Your ${amount} to ${to} no longer counts. ${by} reversed it.`
+    : `${by} marked your ${amount}${r.by === r.receiver_id ? '' : ` to ${to}`} as not received.`;
+}
+
+// Whoever refused it knows why. Somebody who took back their own payment has to ask the receiver.
+function refusedAsk(snap, r) {
+  return settlementName(snap, r.by === state.currentUserId ? r.receiver_id : r.by);
 }
 
 function renderRefusedPayments(snap) {
-  const nameOf = (id) => snap.settlement.outstanding_net_balances.find(b => b.participant_id === id)?.name
-    || snap.participants?.find(p => p.id === id)?.name || id;
   return refusedPayments(snap).map(r => {
-    const to = `<bdi>${escapeHtml(nameOf(r.receiver_id))}</bdi>`;
-    const by = `<bdi>${escapeHtml(nameOf(r.by))}</bdi>`;
-    const amount = formatSen(r.amount_sen);
-    const what = r.reversed ? `Your ${amount} to ${to} no longer counts. ${by} reversed it.`
-      : r.by === r.receiver_id ? `${to} hasn't received your ${amount}.`
-      : `${by} marked your ${amount} to ${to} as not received.`;
-    const again = Math.min(r.amount_sen, leftToPay(snap, { sender_id: r.sender_id, receiver_id: r.receiver_id }));
+    const keys = { sender_id: r.sender_id, receiver_id: r.receiver_id };
+    const again = Math.min(r.amount_sen, leftToPay(snap, keys));
     return `
       <div class="refused-payment">
-        <strong>✕ ${what}</strong>
+        <strong>✕ ${escapeHtml(refusedText(snap, r))}</strong>
         <p>${r.reason ? `Reason: <bdi>${escapeHtml(r.reason)}</bdi>` : 'No reason was given.'}</p>
-        <p><strong>Don't send it again yet.</strong> Check your banking app and ask ${by} first.</p>
+        <p><strong>Don't send it again yet.</strong> Check your banking app and ask ${escapeHtml(refusedAsk(snap, r))} first.</p>
+        ${countedWarning(snap, keys, 'Report it again')}
         ${again > 0 ? `<button type="button" class="btn btn-secondary btn-sm report-again-btn"
                 data-receiver="${escapeHtml(r.receiver_id)}" data-amount="${(again / 100).toFixed(2)}">Report it again</button>` : ''}
       </div>`;
   }).join('');
+}
+
+/** A refusal that just arrived is said aloud, and a QR code opened before it is closed: its amount grew by money that may be on its way. */
+function noticeRefusals(prevSnap, snap) {
+  if (prevSnap?.meal_id !== snap.meal_id || prevSnap.current_participant_id !== snap.current_participant_id) return;
+  const known = new Set(refusedPayments(prevSnap).map(r => r.id));
+  const now = refusedPayments(snap).filter(r => !known.has(r.id));
+  if (!now.length) return;
+  if (now.some(r => r.receiver_id === document.getElementById('pay-qr-dialog')?.dataset.owner)) closePayQr();
+  showAlert(`${now.map(r => refusedText(snap, r)).join(' ')} Don't send it again yet.`, 'conflict');
 }
 
 // "I've Sent Payment", or what is already waiting. Another payment can still be reported with Report Reimbursement.
@@ -7674,7 +7717,7 @@ function renderSentPayment(line, receiverName) {
     return `
       <div class="sent-payment-waiting">
         <strong>⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.</strong>
-        <p>Don't send this money again. It counts once ${escapeHtml(receiverName)} confirms.</p>
+        <p>Don't send this money again. It counts only after ${escapeHtml(receiverName)} confirms.</p>
         <div class="pay-to-actions">${waiting.map(p => `
           <button type="button" class="btn btn-secondary btn-sm cancel-pending-transfer-btn" data-id="${escapeHtml(p.report_id)}">Cancel this report${waiting.length > 1 ? ` (${formatSen(p.amount_sen)})` : ''}</button>`).join('')}
         </div>
@@ -7694,13 +7737,13 @@ function renderMyPayment(snap, line, receiverName, named = false) {
   const waiting = line.waiting.length > 0;
   if (!waiting && !line.left_sen) return '';
   const refused = refusedPayments(snap).some(r => r.receiver_id === line.receiver_id);
-  const label = waiting ? 'Still to pay' : refused ? 'You owe' : '👉 Pay';
+  const label = refused ? (waiting ? 'You still owe' : 'You owe') : waiting ? 'Still to pay' : '👉 Pay';
   return `
     ${waiting ? renderSentPayment(line, receiverName) : ''}
-    ${line.left_sen && (waiting || !named) ? `<div class="my-payment-left">${label} <strong>${escapeHtml(receiverName)}</strong>: <span class="my-payment-amount">${formatSen(line.left_sen)}</span></div>` : ''}
+    ${line.left_sen && (!named || line.left_sen !== line.amount_sen) ? `<div class="my-payment-left">${label} <strong>${escapeHtml(receiverName)}</strong>: <span class="my-payment-amount">${formatSen(line.left_sen)}</span></div>` : ''}
     ${waiting || refused ? '' : renderSentPayment(line, receiverName)}
     ${line.left_sen ? renderPayTo(snap, line.receiver_id, receiverName) : ''}
-    ${renderWatchedNotice(snap, line, !waiting && !refused)}
+    ${renderWatchedNotice(snap, line, !refused && line.left_sen === line.amount_sen)}
   `;
 }
 
@@ -8088,9 +8131,9 @@ function renderPeerSettlementCard(snap) {
             ${dinerXferFormHtml}
             ${unfundedBlocker > 0 ? `<div style="font-size: 0.8rem; color: #f59e0b; margin-top: 6px;">⚠️ ${formatSen(unfundedBlocker)} of the restaurant bill remains unfunded. Direct peer settlement is pending cashier funding.</div>` : ''}
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(239, 68, 68, 0.15);">
-              ${transferLines && !transferLines.includes('diner-report-sent-btn')
-                ? 'Sent another payment? Tap <strong>Report Reimbursement</strong>.'
-                : "Send payment to the recipient, then tap <strong>I've Sent Payment</strong>."}
+              ${transferLines.includes('diner-report-sent-btn')
+                ? "Send payment to the recipient, then tap <strong>I've Sent Payment</strong>."
+                : `Sent ${transferLines ? 'another' : 'a'} payment? Tap <strong>Report Reimbursement</strong>.`}
             </div>
           </div>
         `;

@@ -411,7 +411,7 @@ async function main() {
     assert((await bob.text('#diner-personal-settlement-card')).includes('Sent another payment? Tap Report Reimbursement.'), 'the hint names a button that is there');
     assert((await bob.text('.sent-payment-waiting')).includes('RM 5.00 reported. Waiting for Alice.'), 'says what is waiting');
     let said = await card();
-    assert(said.includes("Don't send this money again. It counts once Alice confirms.") && said.includes('Still to pay Alice: RM 10.00') && !said.includes('👉 Pay'),
+    assert(said.includes("Don't send this money again. It counts only after Alice confirms.") && said.includes('Still to pay Alice: RM 10.00') && !said.includes('👉 Pay'),
       `only the rest is asked for: ${said}`);
     await answersFit(bob, 'taking a mistaken report back', ['#diner-personal-settlement-card .cancel-pending-transfer-btn', '#toggle-custom-diner-transfer-btn']);
     await bob.ev("document.getElementById('diner-personal-settlement-card').scrollIntoView({ block: 'center' }); true");
@@ -492,8 +492,10 @@ async function main() {
     };
     await submit();
     said = await refuse('<img src=x onerror="window.__hacked=1"> not in TNG');
-    assert(said.includes("Alice hasn't received your RM 5.00.") && said.includes('Reason: <img src=x onerror="window.__hacked=1"> not in TNG')
+    assert(said.includes('Alice marked your RM 5.00 as not received.') && said.includes('Reason: <img src=x onerror="window.__hacked=1"> not in TNG')
       && said.includes("Don't send it again yet. Check your banking app and ask Alice first."), `what happened and what to do: ${said}`);
+    assert(said.includes('RM 5.00 and RM 5.00 already counted. Report it again only if this is another payment.'), `what is counted already: ${said}`);
+    assert((await bob.text('#alert-container')).includes("Alice marked your RM 5.00 as not received. Don't send it again yet."), 'and he is told when it arrives');
     assert(await bob.ev("!window.__hacked && !document.querySelector('.refused-payment img')"), 'the reason is text, not HTML');
     said = await card();
     assert(said.includes('You owe Alice: RM 5.00') && !said.includes('👉 Pay') && !await bob.ev("!!document.querySelector('#diner-personal-settlement-card .diner-report-sent-btn')"),
@@ -508,6 +510,15 @@ async function main() {
     assert(await bob.ev("document.getElementById('diner-xfer-amount-input').value + document.getElementById('diner-xfer-receiver-select').value") === '5.00alice', 'the form is filled in');
     await submit();
     assert(!await bob.ev(`!!${refusal}`), 'a newer waiting report replaces the refusal');
+    // Names have no spaces to break at, or many words.
+    for (const name of ['W'.repeat(60), 'Nur Aisyah binti Mohd Kamaruddin Abdullah bin Long']) {
+      await size(bob, 320);
+      const over = await bob.ev(`(() => { const kept = state.snapshot; const name = ${JSON.stringify(name)};
+        state.snapshot = { ...kept, pending_transfers: kept.pending_transfers.map((t) => ({ ...t, receiver_name: name })) };
+        updateMealUI(); const over = document.documentElement.scrollWidth - innerWidth; state.snapshot = kept; updateMealUI(); return over; })()`);
+      assert(over <= 0, `a long name makes the page ${over}px too wide`);
+    }
+    await size(bob, 375);
     assert((await refuse('')).includes('No reason was given.') && await bob.ev("document.querySelectorAll('.refused-payment').length") === 1, 'only the latest refusal');
 
     console.log('[9/10] A newer confirmed payment clears it; a payment taken back is told the same way...');

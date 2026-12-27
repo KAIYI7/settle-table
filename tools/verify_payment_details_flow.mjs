@@ -441,10 +441,19 @@ async function main() {
     const rest = await report(owedSen - 100);
     await bob.wait("!document.getElementById('pay-qr-dialog')");
     assert((await bob.text('#alert-container')).includes("You don't need to send this payment now."), 'the payer is told why it closed');
-    for (const id of [part, rest]) assert(await takeBack(id) === 200, 'taken back');
+    assert(await takeBack(rest) === 200, 'taken back');
     await bob.wait("document.querySelector('.pay-qr-btn')");
+    await bob.click('.pay-qr-btn');
+    await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
+    // Refused while the code is open: the amount to pay would grow by money that may be on its way.
+    await alice.ev(`(async () => { const s = (await __get('/api/meals/' + state.mealId + '/snapshot')).body;
+      return (await __post('/api/meals/' + state.mealId + '/apply', { kind: 'DeclineTransfer', command_id: 'c-' + crypto.randomUUID(), expected_revision: s.revision,
+        report_id: '${part}', reason: null })).status; })()`);
+    await bob.wait("!document.getElementById('pay-qr-dialog')");
+    assert((await bob.text('#alert-container')).includes("Alice marked your RM 1.00 as not received. Don't send it again yet."), 'the payer is told why it closed');
     await bob.ev("document.querySelector('.pay-qr-btn').focus(); document.querySelector('.pay-qr-btn').click(); true");
     await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
+    assert((await bob.text('#pay-qr-dialog')).includes("Alice marked your RM 1.00 as not received. Don't send it again yet."), 'the viewer repeats the warning');
     await bob.page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await bob.wait("!document.getElementById('pay-qr-dialog')");
     await bob.wait("document.activeElement.classList.contains('pay-qr-btn')");

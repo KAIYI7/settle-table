@@ -4164,6 +4164,9 @@ input[type=number].ocr-edit-item-qty:focus {
 }
 
 .pending-badge {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
   background: rgba(245, 158, 11, 0.15);
   color: #f59e0b;
 }

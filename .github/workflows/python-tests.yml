@@ -33,6 +33,8 @@ jobs:
         run: node tools/test_checkout_demo_poll_schedule.mjs
       - name: KaiPay demo placement unit tests
         run: node tools/test_kaipay_demo_placement.mjs
+      - name: Payer's own card unit tests
+        run: node tools/test_payback_card.mjs
       - name: Real browser end-to-end journey tests (Chrome CDP)
         run: node tools/e2e_browser_test.mjs
       - name: Financial scope and mock export browser regression
