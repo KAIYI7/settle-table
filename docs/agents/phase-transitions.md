@@ -1,5 +1,19 @@
 # Phase transition decisions
 
+## 2026-12-27 — Production deploy of PR #104 and PR #108 to #111
+
+**Decision: DEPLOYED / HEALTHY.** The owner approved this deploy. Payback mode, which now counts TNG payments, and the KaiPay simulation are off on the public site; the visible changes there are the clearer payment screens.
+
+| Check | Result |
+| --- | --- |
+| Version | Image `b0e7967df271` from `cb467bc`; hosted CI passed on that commit. Previous image `a6a04a30f0c9` kept as `settletable:pre-fullshare-20261227` |
+| Backup | Database and photos in `C:/Users/user/SettleTableBackups/pre-fullshare-20261227`, taken with the app running and writes locked; integrity check ok, 5 photos |
+| Rehearsal | The new image started on a copy of the backup without a network and added the empty table `payment_watches`. The previous image then started on that upgraded copy, with the same rows |
+| Data | Integrity check ok; every table has the same number of rows before and after. No sen had ever been written off |
+| Live site | Healthy after 9 s; 13 of 13 smoke checks; `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` and `style.css` match the commit; the public settings are identical; no other container was restarted |
+| From outside | GitHub's site check passed after the deploy ([run 52127285440](https://github.com/KAIYI7/settle-table/actions/runs/52127285440)) |
+| Not checked | An existing meal on the live site, a real phone, and browsers other than Chrome |
+
 ## 2026-12-25 — Production deploy of PR #96 and PR #99 to #103
 
 **Decision: DEPLOYED / HEALTHY.** The owner asked for this deploy once the half-typed amount bug was fixed. Payback mode and the KaiPay simulation are off on the public site; the visible changes there are the kept payment forms.
