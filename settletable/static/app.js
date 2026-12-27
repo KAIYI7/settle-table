@@ -33,6 +33,7 @@ const state = {
   paymentEpoch: 0,
   paymentLeavingId: null, // the share whose KaiPay page is being opened
   paymentWaitUntil: new Map(), // share to the time KaiPay's page may be asked for again
+  watchHelpOpen: null, // the open "How this works" text
   paymentReturn: null, // the meal and reference this tab just came back from KaiPay with
   checkoutDemo: null,
   checkoutDemoBusy: false,
@@ -5457,7 +5458,9 @@ async function requestCheckoutDemo(target = null, schedule = true) {
 // --- Payback mode: counting TNG payments per amount (docs/checkout-demo.md) ---
 // Equal payments can't be told apart, so this is a count, never "Bob paid". Only the organizer's button counts money.
 const PAYMENT_WATCH_POLL_MS = 15000;
-const PAYBACK_NOTICE = "The organizer's phone counts TNG payments of this amount to help find yours. TNG shows the organizer your name and amount. SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
+// Behind "How this works", next to the sentence that says what is counted and why.
+const PAYBACK_NOTICE = "TNG shows the organizer your name and amount. SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.";
+const COUNT_LIMITS = 'Someone else may have paid the same amount, and TNG may repeat a notification. If the phone or this computer was offline for hours, the count may be too low. Press Retry in the phone app.';
 const PAYBACK_READ_OUT = 'My phone will count TNG payments of the amounts you owe me, for 24 hours. SettleTable keeps the amount and the time, not your name. I still check TNG before I mark you paid.';
 
 function resetPaymentWatch() {
@@ -5542,8 +5545,13 @@ function namesList(names) {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** The sentences for one amount. Pure, so the wording has one place. */
-function paymentWatchLines(w, nameOf, reporters) {
+/** "How this works": stays open when the page is redrawn. */
+function renderWatchHelp(id, text) {
+  return `<details class="payment-watch-help" id="${id}" ${state.watchHelpOpen === id ? 'open' : ''}><summary id="${id}-summary">How this works</summary><p>${escapeHtml(text)}</p></details>`;
+}
+
+/** The sentences for one amount. Pure, so the wording has one place. The end is said here unless all rows share it. */
+function paymentWatchLines(w, nameOf, reporters, showEnd = true) {
   const rm = formatSen(w.amount_sen);
   const lines = [];
   const expected = w.owing.length + w.confirmed;
@@ -5567,9 +5575,9 @@ function paymentWatchLines(w, nameOf, reporters) {
       : 'Unverified: check the names in TNG.');
   }
   if (w.unclear) lines.push(`${w.unclear} more notification${w.unclear > 1 ? 's' : ''} changed after arriving, so the count may be too low.`);
-  if (w.owing.length && reporters.length) lines.push(`${namesList(reporters.map(nameOf))} reported paying.`);
+  if (w.owing.length && reporters.length) lines.push(`${namesList(reporters.map(nameOf))} ${reporters.length > 1 ? 'say' : 'says'} they paid.`);
   if (w.elsewhere) lines.push('Another meal has the same amount. A payment seen here may belong to that one.');
-  if (w.state === 'WATCHING') lines.push(`Watching until ${watchTime(w.ends_at)}.`);
+  if (w.state === 'WATCHING' && showEnd) lines.push(`Watching until ${watchTime(w.ends_at)}.`);
   if (w.state === 'ENDED') lines.push('Watching ended. Check TNG for later payments. Starting again counts from zero.');
   if (w.state === 'STOPPED') lines.push('Counting stopped, because the bridge no longer has this count. Check TNG. Starting again counts from zero.');
   return lines;
@@ -5586,16 +5594,21 @@ function renderPaymentWatch(snap) {
   const starting = state.paymentWatchBusy === 'start';
   let body = '<p class="payment-watch-note">Checking…</p>';
   if (result) {
+    const ends = result.watches.filter(w => w.state === 'WATCHING').map(w => watchTime(w.ends_at));
+    const oneEnd = new Set(ends).size === 1;
     const rows = result.watches.map(w => {
-      const reporters = w.owing.filter(id => waiting(id).some(p => p.amount_sen === w.amount_sen));
+      const reportOf = id => waiting(id).find(p => p.amount_sen === w.amount_sen);
+      const reporters = w.owing.filter(reportOf);
       // One tap records money, so only with a count just read, a payment left to check and nothing that blurs it.
-      const direct = w.state === 'WATCHING' && w.fresh && w.to_check > 0 && !w.elsewhere ? w.owing.filter(id => !waiting(id).length) : [];
+      const direct = w.state === 'WATCHING' && w.fresh && w.to_check > 0 && !w.elsewhere;
+      // Who says they paid comes first, and their button answers that report. A report of another amount has its own above.
+      const people = direct ? [...reporters, ...w.owing.filter(id => !waiting(id).length)] : [];
       return `
         <li class="payment-watch-row" data-watch-amount="${w.amount_sen}">
-          ${paymentWatchLines(w, nameOf, reporters).map((line, i) => `<p class="${i ? 'payment-watch-note' : 'payment-watch-count'}">${escapeHtml(line)}</p>`).join('')}
-          ${direct.length ? `<div class="checkout-demo-actions">${direct.map(id => `
-            <button type="button" class="btn btn-secondary btn-sm checkout-demo-btn watch-confirm-btn" id="watch-confirm-${escapeHtml(id)}"
-                    data-sender="${escapeHtml(id)}" data-amount-sen="${w.amount_sen}">Confirm Received from ${escapeHtml(nameOf(id))}</button>`).join('')}</div>` : ''}
+          ${paymentWatchLines(w, nameOf, direct ? [] : reporters, !oneEnd).map((line, i) => `<p class="${i ? 'payment-watch-note' : 'payment-watch-count'}">${escapeHtml(line)}</p>`).join('')}
+          ${people.length ? `<div class="checkout-demo-actions">${people.map(id => `
+            <button type="button" class="btn ${reportOf(id) ? 'btn-answer-yes' : 'btn-secondary'} btn-sm checkout-demo-btn watch-confirm-btn" id="watch-confirm-${escapeHtml(id)}"
+                    data-sender="${escapeHtml(id)}" data-amount-sen="${w.amount_sen}" ${reportOf(id) ? `data-report="${escapeHtml(reportOf(id).report_id)}"` : ''}>Confirm Received from ${escapeHtml(nameOf(id))}${reportOf(id) ? ' (says they paid)' : ''}</button>`).join('')}</div>` : ''}
         </li>`;
     }).join('');
     const checked = result.watches.map(w => w.checked_at).filter(Boolean);
@@ -5604,8 +5617,7 @@ function renderPaymentWatch(snap) {
       ${result.last_check === 'DENIED' ? '<p class="payment-watch-note">You no longer have access to the counts. Reload the page.</p>' : ''}
       ${rows ? `<ul class="checkout-demo-options">${rows}</ul>` : ''}
       ${result.last_check === 'UNAVAILABLE' ? `<p class="checkout-demo-stale" role="status">The count can't be updated now.${checked.length ? ` Last checked ${watchTime(Math.min(...checked))}.` : ''}</p>` : ''}
-      ${result.watches.some(w => w.seen) ? '<p class="payment-watch-note">A count is not proof: someone else may have paid the same amount, and TNG may repeat a notification.</p>' : ''}
-      ${result.watches.some(w => w.state === 'WATCHING') ? '<p class="payment-watch-note">If the phone or this computer was offline for hours, the count may be too low. Press Retry in the phone app.</p>' : ''}
+      ${ends.length || result.watches.some(w => w.seen) ? `<p class="payment-watch-note">${oneEnd ? `Watching until ${ends[0]}. ` : ''}A count is not proof.</p>${renderWatchHelp('watch-help', COUNT_LIMITS)}` : ''}
       ${!result.available && owed.length ? '<p class="payment-watch-note">Counting can start once the restaurant bill is fully paid and you are the only person owed money.</p>' : ''}
       ${start.length ? `
         <p class="payment-watch-note">Everyone pays their full share. Start before they pay: earlier payments are not counted. First read this out:</p>
@@ -5626,10 +5638,16 @@ function renderPaymentWatch(snap) {
 function renderWatchedNotice(snap, transfer, toPay) {
   const watched = (snap.watched_amounts || []).find(w => w.receiver_id === transfer.receiver_id && w.amount_sen === transfer.amount_sen);
   if (!watched) return '';
-  return `<p class="payment-watch-notice">${toPay ? 'Pay the full ' : ''}${formatSen(transfer.amount_sen)}${toPay ? '. Watching' : ' is being watched'} until ${watchTime(watched.ends_at)}. ${escapeHtml(PAYBACK_NOTICE)}</p>`;
+  const amount = formatSen(transfer.amount_sen);
+  return `<div class="payment-watch-notice"><p>${toPay ? `Pay the full ${amount}. ` : ''}The organizer's phone counts TNG payments of ${toPay ? 'this amount' : amount} until ${watchTime(watched.ends_at)}, to help find yours.</p>
+    ${renderWatchHelp('watched-help', PAYBACK_NOTICE)}</div>`;
 }
 
 function bindPaymentWatch(snap) {
+  document.querySelectorAll('.payment-watch-help').forEach(el => el.addEventListener('toggle', () => {
+    if (el.open) state.watchHelpOpen = el.id;
+    else if (state.watchHelpOpen === el.id) state.watchHelpOpen = null;
+  }));
   document.getElementById('payment-watch-start-btn')?.addEventListener('click', () => {
     if (state.paymentWatchBusy === 'read') showAlert('A check is running. Try again in a moment.', 'conflict');
     else loadPaymentWatch(true);
@@ -5640,17 +5658,22 @@ function bindPaymentWatch(snap) {
     const receiverId = state.currentUserId;
     const amountSen = Number(btn.dataset.amountSen);
     const name = snap.settlement.outstanding_net_balances.find(b => b.participant_id === senderId)?.name || senderId;
-    const separate = askBeforeRecording(snap, { sender_id: senderId, receiver_id: receiverId }, amountSen, `${name} to you`);
+    const keys = { sender_id: senderId, receiver_id: receiverId };
+    const reportId = btn.dataset.report;
+    const question = `Did ${name} pay you ${formatSen(amountSen)}?\n\nOpen TNG and find this payment first. The count does not say who paid.\n\nPress OK only if TNG shows ${name}'s name on it.`;
+    // With nothing counted yet, the question about a report is this one, so it is not asked twice.
+    const separate = reportId ? askBeforeConfirming(snap, keys, amountSen, `${name} to you`, 'Not Received', question)
+      : askBeforeRecording(snap, keys, amountSen, `${name} to you`);
     if (separate === null) return;
-    if (!confirm(`Did ${name} pay you ${formatSen(amountSen)}?\n\nOpen TNG and find this payment first. The count does not say who paid.\n\nPress OK only if TNG shows ${name}'s name on it.`)) return;
+    if ((!reportId || separate) && !confirm(question)) return;
     btn.disabled = true;
     try {
       await apiCall(`/api/meals/${state.mealId}/apply`, 'POST', {
-        kind: 'RecordTransfer', command_id: `xfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        expected_revision: snap.revision, separate_payment: separate, sender_id: senderId, receiver_id: receiverId,
-        amount_sen: amountSen, note: null,
+        command_id: `xfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, expected_revision: snap.revision, separate_payment: separate,
+        ...(reportId ? { kind: 'ConfirmTransfer', report_id: reportId }
+          : { kind: 'RecordTransfer', sender_id: senderId, receiver_id: receiverId, amount_sen: amountSen, note: null }),
       });
-      showAlert(`Recorded ${formatSen(amountSen)} from ${name} ✓`, 'success');
+      showAlert(`${reportId ? 'Confirmed' : 'Recorded'} ${formatSen(amountSen)} from ${name} ✓`, 'success');
     } catch (err) {
       showAlert(`Not recorded: ${err.message || 'try again'}`, 'error');
       btn.disabled = false;

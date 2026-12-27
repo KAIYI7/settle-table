@@ -444,8 +444,10 @@ route answers `503 checkout_demo_disabled` in this mode. The answer holds `avail
 everyone in the meal. The diner's page uses them for the privacy notice next to the amount.
 
 **One-tap confirm.** "Confirm Received from Bob" shows only while the watch runs, after a read that
-worked, with `to_check` above 0, no waiting report from Bob and no other meal that asked for the same
-amount in the last 7 days. It asks for the name in TNG first. The usual form and "Confirm Received" on a report are
+worked, with `to_check` above 0 and no other meal that asked for the same amount in the last 7 days.
+If Bob reported exactly this amount, the button says so and answers his report, so his payment is
+counted once. While he has only a report of another amount waiting, he has no button here. It asks for
+the name in TNG first. The usual form and "Confirm Received" on a report are
 always there.
 
 **What makes a count wrong.** Too high: somebody else paid the same amount, or TNG removed a
