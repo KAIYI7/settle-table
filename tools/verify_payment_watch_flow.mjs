@@ -365,6 +365,16 @@ async function main() {
     await open(bob);
     await open(alice);
     await says(alice, '#payment-watch-start-btn', 'Start watching TNG for RM 20.00 and RM 23.50');
+    // Many amounts: the button grows instead of running out of the card.
+    for (const width of [320, 375]) {
+      await alice.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: true });
+      const over = await alice.ev(`(() => { const kept = state.paymentWatch.startable; state.paymentWatch.startable = [123456, 234567, 345678, 456789, 567890];
+        updateMealUI(); const b = document.getElementById('payment-watch-start-btn'); const box = document.getElementById('payment-watch').getBoundingClientRect();
+        const r = b.getBoundingClientRect(); const over = [r.right - box.right, b.scrollWidth - b.clientWidth, 44 - r.height];
+        state.paymentWatch.startable = kept; updateMealUI(); return Math.max(...over); })()`);
+      assert(over <= 0, `the start button at ${width}px: ${over}`);
+    }
+    await alice.page.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 812, deviceScaleFactor: 1, mobile: true });
     await says(alice, '.payment-watch-read-out', 'My phone will count TNG payments of the amounts you owe me, for 24 hours.');
     assert(!await bob.ev("!!document.querySelector('.payment-watch, .payment-watch-notice')"), 'the diner sees nothing yet');
     assert(!await alice.ev("!!document.querySelector('.checkout-demo-card')"), 'the old demo cards are gone');
@@ -380,14 +390,27 @@ async function main() {
     }; true`);
     await alice.ev("document.getElementById('payment-watch-start-btn').focus(); true");
     await press(alice.page, 'Enter', 13, '\r');
-    await says(alice, row(2000), 'No payment of RM 20.00 seen yet (2 expected). Watching until');
+    await says(alice, row(2000), 'No payment of RM 20.00 seen yet (2 expected).');
     await says(alice, row(2350), 'No payment of RM 23.50 seen yet (1 expected).');
+    const watchBox = await flat(alice, '#payment-watch');
+    assert(watchBox.split('Watching until').length === 2 && watchBox.includes('A count is not proof.'), `the end is said once: ${watchBox}`);
+    // The long text is one press away, whole, and stays open when the page is redrawn.
+    const help = async (p, id, words) => {
+      assert(!(await flat(p, '#' + id)).includes(words), `${id} is closed at first`);
+      await p.click(`#${id} summary`);
+      await says(p, '#' + id, words);
+      await p.wait(`state.watchHelpOpen === '${id}'`);
+      await p.ev(`document.getElementById('${id}-summary').focus(); __settled().then(updateMealUI)`);
+      await says(p, '#' + id, words);
+      assert(await p.ev('document.activeElement.id') === `${id}-summary`, `${id} keeps the keyboard`);
+    };
+    await help(alice, 'watch-help', 'Someone else may have paid the same amount, and TNG may repeat a notification. If the phone or this computer was offline for hours, the count may be too low. Press Retry in the phone app.');
     assert(await alice.ev("['amount-input', 'note-input'].map((i) => document.getElementById('transfer-' + i).value).join('|')") === '3.21|half typed', 'the form keeps its text');
     assert(!await alice.ev("!!document.getElementById('payment-watch-start-btn')"), 'nothing left to start');
-    await says(bob, '.payment-watch-notice', 'Pay the full RM 20.00. Watching until');
-    await says(bob, '.payment-watch-notice', 'never your name. The organizer checks TNG before marking you paid.');
+    await says(bob, '.payment-watch-notice', "Pay the full RM 20.00. The organizer's phone counts TNG payments of this amount until");
+    await help(bob, 'watched-help', 'TNG shows the organizer your name and amount. SettleTable and the bridge keep only the amount, the time and technical IDs, never your name. The organizer checks TNG before marking you paid.');
     const day = await bob.ev("new Date(state.snapshot.watched_amounts[0].ends_at).toLocaleDateString([], { weekday: 'short' })");
-    assert((await flat(bob, '.payment-watch-notice')).includes(`Watching until ${day}`), 'the end names its day');
+    assert((await flat(bob, '.payment-watch-notice')).includes(`until ${day}`), 'the end names its day');
     await fits(bob, 'the diner at 320 px');
     await bob.ev("document.getElementById('diner-personal-settlement-card').scrollIntoView(); true");
     await screenshot(bob.page, 'diner-320');
@@ -444,8 +467,14 @@ async function main() {
     await check();
     assert(await confirmable(alice) === 'bob,dan', `Bob's payment can be confirmed: ${await confirmable(alice)}`);
     await bob.ev("__apply('ReportTransfer', () => ({ sender_id: 'bob', receiver_id: 'alice', amount_sen: 2000 }))");
-    await says(alice, row(2000), 'Bob reported paying.');
-    assert(await confirmable(alice) === 'dan', 'a waiting report has its own button');
+    await says(alice, row(2000), 'Confirm Received from Bob (says they paid)');
+    assert(await confirmable(alice) === 'bob,dan', 'a waiting report is answered here');
+    for (const width of [375, 1280]) {
+      await alice.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: width < 1000 });
+      await alice.ev("document.getElementById('payment-watch').scrollIntoView({ block: 'center' }); true");
+      await screenshot(alice.page, `organizer-report-${width}`);
+    }
+    await alice.page.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 812, deviceScaleFactor: 1, mobile: true });
     await control('pay', 2000);
     await control('pay', 2000);
     await control('change', 2000);
@@ -456,12 +485,26 @@ async function main() {
     console.log('[6/7] A silent bridge: the old count stays, without a button...');
     await control('fail', 'drop');
     await check();
+    await says(alice, row(2000), 'Bob says they paid.');
     await says(alice, '#payment-watch', "The count can't be updated now. Last checked");
     assert(await confirmable(alice) === '', 'no button on an old count');
     await control('fail', null);
     await check();
     await silent(alice, '#payment-watch', "can't be updated", 'after the bridge is back');
-    assert(await confirmable(alice) === 'dan', 'the button is back');
+    assert(await confirmable(alice) === 'bob,dan', 'the buttons are back');
+    // Bob's button answers his report. A second transfer would count his money twice.
+    await alice.ev('window.__asked = []; window.__answer = false; true');
+    await alice.click('#watch-confirm-bob');
+    assert((await alice.ev('__asked.join()')).startsWith('Did Bob pay you RM 20.00?') && (await alice.ev('__asked.join()')).includes("Press OK only if TNG shows Bob's name on it.")
+      && await alice.ev('__asked.length') === 1, `one question, with the name: ${await alice.ev('__asked.join()')}`);
+    assert((await alice.ev('__snap()')).transfers.length === 1, 'nothing recorded after Cancel');
+    await alice.ev('window.__answer = true; true');
+    await alice.click('#watch-confirm-bob');
+    await alice.wait("state.snapshot.transfers.length === 2 && !state.snapshot.pending_transfers.some((t) => t.status === 'pending')");
+    const answered = await alice.ev('__snap()');
+    const his = answered.pending_transfers.find((t) => t.sender_id === 'bob');
+    assert(his.status === 'confirmed' && answered.transfers.filter((t) => t.sender_id === 'bob').length === 1
+      && answered.transfers.some((t) => t.transfer_id === his.transfer_id), `his report became the one transfer: ${JSON.stringify(his)}`);
 
     console.log('[7/7] After 24 hours: the watch ends and a new one counts from zero...');
     await control('advance', 86400);

@@ -28,7 +28,7 @@ const CODE = [
   slice('function samePayments(', '\nfunction pendingWarnings('),
   slice('function renderWatchedNotice(', '\nfunction bindPaymentWatch('),
   slice('/** What this person still has to pay', '\nfunction renderPeerSettlementCard('),
-  "const PAYBACK_NOTICE = 'NOTICE'; const watchTime = () => 'Sat'; const renderPayTo = (snap, id) => `[details of ${id}]`;",
+  "const PAYBACK_NOTICE = 'NOTICE'; const renderWatchHelp = (id, text) => text; const watchTime = () => 'Sat'; const renderPayTo = (snap, id) => `[details of ${id}]`;",
 ].join('\n');
 
 const NAMES = { alice: 'Alice', bob: 'Bob', dave: 'Dave' };
