@@ -3990,6 +3990,14 @@ input[type=number].ocr-edit-item-qty:focus {
   overflow-wrap: anywhere;
 }
 
+.pay-qr-amount {
+  margin: 0 0 12px;
+  color: #6ee7b7;
+  font-size: 1.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A white margin, because scanners need a quiet zone around the code. */
 .pay-qr-full {
   display: block;
@@ -4056,16 +4064,124 @@ input[type=number].ocr-edit-item-qty:focus {
   white-space: normal;
 }
 
-.same-payment-hint,
-.sent-payment-waiting {
+.same-payment-hint {
+  margin: 6px 0;
   font-size: 0.78rem;
   line-height: 1.35;
   color: #f59e0b;
   white-space: normal;
 }
 
-.same-payment-hint {
-  margin: 6px 0;
+.sent-payment-waiting,
+.refused-payment {
+  flex-basis: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid;
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.sent-payment-waiting {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: #f59e0b;
+}
+
+.refused-payment {
+  margin-bottom: 8px;
+  background: rgba(244, 63, 94, 0.1);
+  border-color: var(--accent-rose);
+}
+
+.sent-payment-waiting p,
+.refused-payment p {
+  margin: 4px 0 0;
+}
+
+.refused-payment .btn {
+  margin-top: 8px;
+}
+
+.my-payment-amount {
+  color: #6ee7b7;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+/* Reports waiting for an answer: a list, because a table hides its last column on a phone. */
+.pending-reports {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pending-report {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.9rem;
+}
+
+.pending-report-what {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pending-report-amount {
+  margin-left: 8px;
+  color: #f59e0b;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pending-report-meta {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.pending-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.pending-report-actions .shot-hint {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: left;
+}
+
+.pending-badge {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+}
+
+.btn-answer-yes {
+  background-color: #047857;
+  color: #ffffff;
+}
+
+.btn-answer-yes:hover {
+  background-color: #065f46;
+}
+
+.btn-answer-no {
+  color: #fecdd3;
 }
 
 /* Bank screenshots are tall: full width, and the dialog scrolls. */
