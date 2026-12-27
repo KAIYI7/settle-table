@@ -430,6 +430,7 @@ async function main() {
     assert(said.includes('RM 15.00 reported. Waiting for Alice.') && !/(Still to p|P)ay Alice/.test(said) && !await bob.ev("!!document.querySelector('.pay-to')"),
       `nothing asks for the money again: ${said}`);
     await clickAndAnswer(bob, '#diner-personal-settlement-card .cancel-pending-transfer-btn', true);
+    await bob.wait("document.querySelector('.diner-report-sent-btn')");
     await reportForm('.diner-report-sent-btn', '5.00');
     await bob.click('#submit-diner-transfer-btn');
     await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
