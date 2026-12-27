@@ -55,7 +55,7 @@ function draw({ people = PEOPLE, results = {}, me = 'ann', paid = 0, checkout = 
   const state = {
     mealId: 'meal-1', currentUserId: me, isOrganizer: me === 'ann', notionExport: null,
     paymentSimulations: new Map(Object.entries(results).map(([id, value]) => [id, { state: value, exists: value !== 'NOT_SENT', ...extra }])),
-    paymentBusy: new Set(busy), paymentLeavingId: null,
+    paymentBusy: new Set(busy), paymentLeavingId: null, paymentWaitUntil: new Map(),
   };
   const snap = {
     meal_id: 'meal-1', is_organizer: me === 'ann', current_participant_id: me, finalized: true,
