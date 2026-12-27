@@ -7,6 +7,7 @@
  * ports, test values.
  */
 import { installSettled } from './settled.mjs';
+import { assertReadable } from './contrast.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
@@ -489,14 +490,14 @@ async function main() {
     assert((await bob.text(pay('bob'))) === PAY_WORDS, 'the button says demo');
     assert((await line(bob)) === null, 'nothing is approved yet');
     assert((await settleCard(bob)).includes('Your share is RM 8.00. Nobody has paid the restaurant yet. When someone pays your share for you, this page shows whom to pay back.'), await settleCard(bob));
-    assert(!/Report Reimbursement|I've Sent Payment/.test(await settleCard(bob)) && !await bob.ev("!!document.getElementById('toggle-custom-diner-transfer-btn')"),
+    assert(!/Paid another amount|I've Sent Payment/.test(await settleCard(bob)) && !await bob.ev("!!document.getElementById('toggle-custom-diner-transfer-btn')"),
       'no instruction that nobody can follow');
     await screenshot(bob.page, 'checkout-nobody-paid-320');
     const bobReal = await real(bob);
     for (const width of [320, 375, 1280]) {
       await bob.page.send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: width < 1000 });
       const sizes = await bob.ev(`[document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.simulation-actions .btn')].map((b) => b.getBoundingClientRect().height)]`);
-      assert(sizes.length === 3 && sizes[0] <= 0 && sizes[1] >= 40 && sizes[2] >= 40, `layout at ${width}px: ${sizes}`);
+      assert(sizes.length === 3 && sizes[0] <= 0 && sizes[1] >= 44 && sizes[2] >= 44, `layout at ${width}px: ${sizes}`);
     }
     await bob.page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 812, deviceScaleFactor: 1, mobile: true });
     await tabTo(bob, pay('bob'));
@@ -587,6 +588,7 @@ async function main() {
     assert(/^Pay with KaiPay \(demo\) in \d+ s,true$/.test(counting), `the button counts down: ${counting}`);
     await cara.ev(`document.querySelector('${pay('cara')}').scrollIntoView({ block: 'center' }); true`);
     await screenshot(cara.page, 'checkout-wait-375');
+    await assertReadable(cara.ev, 'waiting for KaiPay', 'Pay with KaiPay (demo) in');
     assert(await spoken() === 'Pay with KaiPay (demo), wait a moment', 'the name a screen reader says does not count');
     // Another meal can have a person with the same short ID.
     assert(await cara.ev("(() => { const id = settletable.state.mealId; settletable.state.mealId = 'other'; const wait = payWait('cara'); settletable.state.mealId = id; return wait; })()") === 0,

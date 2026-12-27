@@ -14,6 +14,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { installSettled } from './settled.mjs';
+import { assertReadable } from './contrast.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -408,6 +409,9 @@ async function main() {
     }
     await bob.ev("document.querySelector('.pay-to').scrollIntoView({ block: 'center' }); true");
     await screenshot(bob.page, 'payer-375');
+    assert(await bob.ev(`(() => { const qr = document.querySelectorAll('.pay-qr-btn'); const sent = document.querySelectorAll('.diner-report-sent-btn');
+      return qr.length === 1 && sent.length === 1 && qr[0].getBoundingClientRect().bottom <= sent[0].getBoundingClientRect().top; })()`), 'first how to pay, then "I\'ve Sent Payment", each once');
+    await assertReadable(bob.ev, 'the payer', 'You Owe', '012-345 6789', "I've Sent Payment");
 
     console.log('[5/11] Copy, and the QR viewer...');
     await bob.ev("window.__copied = null; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; true");
@@ -518,6 +522,9 @@ async function main() {
     await apply("(f) => ({ kind: 'RecordTransfer', expected_revision: f.revision, sender_id: 'cara', receiver_id: 'alice', amount_sen: 1000, note: null })");
     await alice.wait("state.snapshot.settlement.is_settled && !document.getElementById('my-payment-details')");
 
+    await alice.wait("document.getElementById('settlement-status-badge')?.innerText.includes('All Debts Settled')");
+    await assertReadable(alice.ev, 'a settled bill', 'All Debts Settled');
+
     console.log('[10/11] An organizer who owes a diner sees that diner\'s details once...');
     const second = `${MEAL}-2`;
     await alice.ev(`__post('/api/meals/${second}/bootstrap', { participants: [
@@ -542,6 +549,8 @@ async function main() {
     await alice.load(`${O}/#/meal/${second}`, "document.querySelector('.pay-to')");
     assert(await alice.ev("document.querySelectorAll('.pay-to').length") === 1, 'shown once to the organizer');
     assert(await alice.text('.pay-to-account') === '777', 'the organizer sees the diner\'s number');
+
+    await assertReadable(bob.ev, 'a diner who is owed', 'To Recover');
 
     console.log('[11/11] Another seat in the same browser, leaving the meal, and an ended session...');
     const viewerOpen = "document.querySelector('#pay-qr-dialog[open]')";

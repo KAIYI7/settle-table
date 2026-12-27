@@ -13,6 +13,7 @@ import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { installSettled } from './settled.mjs';
+import { assertReadable } from './contrast.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -348,6 +349,9 @@ async function main() {
       return clickAndAnswer(alice, '#record-contribution-btn', answer);
     };
 
+    await bob.wait("document.getElementById('toggle-diner-contrib-panel-btn')");
+    await assertReadable(bob.ev, 'a diner, unpaid bill', 'I Paid the Restaurant Counter', 'You Owe');
+    await assertReadable(alice.ev, 'the organizer, unpaid bill', 'Unfunded Restaurant Bill', 'placeholder');
     console.log('[2/10] Restaurant: Bob reports RM 5, and Alice records the same RM 5 herself...');
     await bob.click('#toggle-diner-contrib-panel-btn');
     await bob.ev("__setValue('diner-payer-amount-input', '5.00'); true");
@@ -408,7 +412,8 @@ async function main() {
     await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
     assert(await bob.ev("!document.querySelector('.diner-report-sent-btn') && Boolean(document.getElementById('toggle-custom-diner-transfer-btn'))"),
       'the button is gone while the report waits, and another payment can still be reported');
-    assert((await bob.text('#diner-personal-settlement-card')).includes('Sent another payment? Tap Report Reimbursement.'), 'the hint names a button that is there');
+    assert((await bob.text('#toggle-custom-diner-transfer-btn')) === 'Paid another amount?' && !(await bob.text('#diner-personal-settlement-card')).includes("I've Sent Payment"),
+      'another payment has its own button, and nothing names a button that is not there');
     assert((await bob.text('.sent-payment-waiting')).includes('RM 5.00 reported. Waiting for Alice.'), 'says what is waiting');
     let said = await card();
     assert(said.includes("Don't send this money again. It counts only after Alice confirms.") && said.includes('Still to pay Alice: RM 10.00') && !said.includes('👉 Pay'),
@@ -459,6 +464,7 @@ async function main() {
     await screenshot(alice.page, 'receiver-answers-375');
     await size(alice, 1280);
     await screenshot(alice.page, 'receiver-answers-1280');
+    await assertReadable(alice.ev, 'reports to answer', 'Confirm Received', 'Not Received', 'To Recover', 'Still Owes');
     await size(alice, 375);
     asked = await clickAndAnswer(alice, '.confirm-pending-transfer-btn', false);
     assert(asked.includes('Already counted: RM 5.00') && asked.includes('press Cancel, then use Not Received'), `asks: ${asked}`);
@@ -554,6 +560,9 @@ async function main() {
     assert(await owes('bob') === 0, 'still exactly settled');
     await settled(bob);
     assert(!await bob.ev("!!document.querySelector('.refused-payment')"), 'nothing is owed, so the refused report is only in the list below');
+
+    await assertReadable(alice.ev, 'the organizer at the end', 'Reversed', '↩ Reverse');
+    await assertReadable(bob.ev, 'a diner who is done', "You're All Settled!");
 
     console.log('✅ No double count E2E passed');
   } finally {
