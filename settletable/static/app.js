@@ -7501,8 +7501,8 @@ function bindTransferFormEvents(snap) {
   const open = (receiver, amount, again = false) => {
     const now = transferFormFor(snap);
     // An image chosen for one person is never carried over to another, nor from one refused payment to the next.
-    if (!now || now.receiver !== receiver || (again && !now.busy && now.amount !== amount)) {
-      state.transferForm = { mealId, seat: state.currentUserId, receiver, amount, note: '', image: null, error: '', busy: false };
+    if (!now || now.receiver !== receiver || (again && !now.busy && now.again !== amount)) {
+      state.transferForm = { mealId, seat: state.currentUserId, receiver, amount, again: again ? amount : null, note: '', image: null, error: '', busy: false };
     }
     updateMealUI();
     const formEl = document.getElementById('diner-report-transfer-form');
@@ -7635,8 +7635,8 @@ function myPayments(snap) {
 }
 
 /** Payments of this person that were refused or taken back and that nothing newer answers yet. A newer report or
-    record answers the refusal of the same amount, or else the latest ones that it is enough for. A report counts
-    from when it was made: one sent before the refusal is about other money. */
+    record answers the refusal of the same amount, else the smallest larger one (part of it is counted already),
+    else the latest ones that it is enough for. A report counts from when it was made: one sent before the refusal is about other money. */
 function refusedPayments(snap) {
   const me = state.currentUserId || snap.current_participant_id;
   const balance = snap.settlement?.outstanding_net_balances.find(b => b.participant_id === me);
@@ -7652,10 +7652,10 @@ function refusedPayments(snap) {
     .sort((a, b) => a.created_at - b.created_at);
   for (const claim of claims) {
     const about = open.filter(r => r.receiver_id === claim.receiver_id && r.at < claim.created_at);
-    const same = about.find(r => r.amount_sen === claim.amount_sen);
-    const answered = same ? [same] : about.slice(0, 1);
-    let rest = claim.amount_sen - (answered[0]?.amount_sen || 0);
-    for (const r of same ? [] : about.slice(1)) {
+    const closest = about.filter(r => r.amount_sen >= claim.amount_sen).sort((a, b) => a.amount_sen - b.amount_sen)[0];
+    const answered = closest ? [closest] : [];
+    let rest = closest ? 0 : claim.amount_sen;
+    for (const r of about) {
       if (r.amount_sen > rest) continue;
       answered.push(r);
       rest -= r.amount_sen;
@@ -7706,7 +7706,7 @@ function noticeRefusals(prevSnap, snap) {
   const known = new Set(refusedPayments(prevSnap).map(r => r.id));
   const now = refusedPayments(snap).filter(r => !known.has(r.id));
   if (!now.length) return;
-  if (now.some(r => r.receiver_id === document.getElementById('pay-qr-dialog')?.dataset.owner)) closePayQr();
+  closePayQr(); // whoever it is for: a refusal by one person can also raise what another one is still to get
   showAlert(`${now.map(r => refusedText(snap, r)).join(' ')} Don't send it again yet.`, 'conflict');
 }
 

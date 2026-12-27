@@ -43,10 +43,12 @@ function meal({ me = 'bob', net = { bob: -2000, alice: 2000 }, suggested = [['al
     pending_transfers: reports.map((r, i) => ({ report_id: `r${i}`, sender_id: me, receiver_id: 'alice', status: 'pending', transfer_id: null, ...r })),
     transfers: transfers.map((t, i) => ({ transfer_id: `t${i}`, sender_id: me, receiver_id: 'alice', status: 'confirmed', ...t })),
   };
-  const api = vm.runInContext(`${CODE}\n;({ myPayments, refusedPayments, renderRefusedPayments, renderMyPayment })`,
-    vm.createContext({ state: { currentUserId: me }, console }));
+  const told = [];
+  const api = vm.runInContext(`${CODE}\n;({ myPayments, refusedPayments, renderRefusedPayments, renderMyPayment, noticeRefusals })`,
+    vm.createContext({ state: { currentUserId: me }, console, closePayQr: () => told.push('closed'), showAlert: (text) => told.push(text) }));
   const text = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   return {
+    snap, arrives: (before) => { told.length = 0; api.noticeRefusals(before.snap, snap); return [...told]; },
     left: Object.fromEntries(api.myPayments(snap).map((l) => [l.receiver_id, l.left_sen])),
     refused: Array.from(api.refusedPayments(snap), (r) => r.amount_sen),
     cards: text(api.renderRefusedPayments(snap)), html: api.renderRefusedPayments(snap),
@@ -107,7 +109,18 @@ test('several refusals: one report answers its own amount', () => {
   assert.deepEqual(report(500).refused, [1000]);
   assert.match(report(500).line('alice'), /You still owe Alice : RM 15\.00/, 'the other amount is still disputed');
   assert.deepEqual(report(1500).refused, [], 'both in one report');
-  assert.deepEqual(report(700).refused, [500], 'another amount answers the latest one');
+  assert.deepEqual(report(700).refused, [500], 'a part answers the refusal it can be a part of');
+  const capped = [declined(1000, 1, 5), declined(500, 2, 6), { amount_sen: 800, created_at: 7 }];
+  assert.deepEqual(meal({ net: { bob: -800, alice: 800 }, suggested: [['alice', 800]], reports: capped }).refused, [500], 'also when it is the older one');
+});
+
+test('a refusal that arrives is said, and closes any open QR code: another amount can grow by it', () => {
+  const waiting = { amount_sen: 800, created_at: 1, receiver_id: 'dave' };
+  const before = meal({ reports: [waiting] });
+  const after = meal({ reports: [{ ...waiting, status: 'declined', resolved_at: 2, resolved_by: 'dave' }] });
+  assert.deepEqual([before.left.alice, after.left.alice], [1200, 2000]);
+  assert.deepEqual(after.arrives(before), ['closed', "Dave marked your RM 8.00 as not received. Don't send it again yet."]);
+  assert.deepEqual(after.arrives(after), [], 'only once');
 });
 
 test('nothing owed, nothing refused; a reversal names who did it', () => {
