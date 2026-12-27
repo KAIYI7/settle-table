@@ -5552,10 +5552,10 @@ function renderPaymentWatch(snap) {
 }
 
 /** For someone about to pay: that the receiver's phone counts this amount, and until when. Never what it saw. */
-function renderWatchedNotice(snap, transfer) {
+function renderWatchedNotice(snap, transfer, toPay) {
   const watched = (snap.watched_amounts || []).find(w => w.receiver_id === transfer.receiver_id && w.amount_sen === transfer.amount_sen);
   if (!watched) return '';
-  return `<p class="payment-watch-notice">Pay the full ${formatSen(transfer.amount_sen)}. Watching until ${watchTime(watched.ends_at)}. ${escapeHtml(PAYBACK_NOTICE)}</p>`;
+  return `<p class="payment-watch-notice">${toPay ? 'Pay the full ' : ''}${formatSen(transfer.amount_sen)}${toPay ? '. Watching' : ' is being watched'} until ${watchTime(watched.ends_at)}. ${escapeHtml(PAYBACK_NOTICE)}</p>`;
 }
 
 function bindPaymentWatch(snap) {
@@ -6273,7 +6273,7 @@ function countedWarning(snap, keys, action, who = '') {
   return counted.length ? `<div class="same-payment-hint">⚠️ ${who ? `${escapeHtml(who)}: ` : ''}${amountList(counted)} already counted. ${action} only if this is another payment.</div>` : '';
 }
 
-// One warning per payer, above the pending table: the table itself scrolls sideways on a phone.
+// One warning per payer, above the pending reports.
 function pendingWarnings(snap, reports, keysOf, nameOf) {
   return [...new Set(reports.map(r => countedWarning(snap, keysOf(r), 'Confirm', nameOf(r))))].join('');
 }
@@ -6423,45 +6423,39 @@ function renderRestaurantFundingCard(snap) {
       let actionHtml = '';
       if (snap.is_organizer) {
         actionHtml = `
-          <div style="display: flex; gap: 4px; justify-content: flex-end;">
-            <button type="button" class="btn btn-primary btn-sm confirm-pending-contrib-btn"
-                    data-id="${escapeHtml(p.report_id)}"
-                    data-name="${escapeHtml(p.participant_name)}"
-                    data-amount="${formatSen(p.amount_sen)}"
-                    style="padding: 2px 8px; font-size: 0.75rem; background: #10b981; border-color: #10b981;">
-              ✓ Confirm
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm decline-pending-contrib-btn"
-                    data-id="${escapeHtml(p.report_id)}"
-                    data-name="${escapeHtml(p.participant_name)}"
-                    style="padding: 2px 8px; font-size: 0.75rem; color: var(--accent-rose);">
-              ✕ Decline
-            </button>
-          </div>
+          <button type="button" class="btn btn-sm btn-answer-yes confirm-pending-contrib-btn"
+                  data-id="${escapeHtml(p.report_id)}"
+                  data-name="${escapeHtml(p.participant_name)}"
+                  data-amount="${formatSen(p.amount_sen)}">
+            ✓ Confirm
+          </button>
+          <button type="button" class="btn btn-sm btn-secondary btn-answer-no decline-pending-contrib-btn"
+                  data-id="${escapeHtml(p.report_id)}"
+                  data-name="${escapeHtml(p.participant_name)}">
+            ✕ Decline
+          </button>
         `;
       } else if (p.created_by === currentUserId || p.participant_id === currentUserId) {
         actionHtml = `
-          <div style="display: flex; gap: 4px; justify-content: flex-end; align-items: center;">
-            <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.72rem;">Pending Organizer</span>
-            <button type="button" class="btn btn-secondary btn-sm cancel-pending-contrib-btn"
-                    data-id="${escapeHtml(p.report_id)}"
-                    style="padding: 2px 6px; font-size: 0.72rem; color: var(--accent-rose);">
-              Cancel
-            </button>
-          </div>
+          <span class="badge pending-badge">Pending Organizer</span>
+          <button type="button" class="btn btn-sm btn-secondary btn-answer-no cancel-pending-contrib-btn"
+                  data-id="${escapeHtml(p.report_id)}">
+            Cancel
+          </button>
         `;
       } else {
-        actionHtml = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.72rem;">Pending Organizer</span>`;
+        actionHtml = `<span class="badge pending-badge">Pending Organizer</span>`;
       }
 
       return `
-        <tr>
-          <td><strong>${escapeHtml(p.participant_name)}</strong></td>
-          <td class="amount" style="font-weight: 600; color: #f59e0b;">${formatSen(p.amount_sen)}</td>
-          <td><span class="badge" style="font-size: 0.72rem;">${methodLabel}</span></td>
-          <td style="font-size: 0.78rem; color: var(--text-dim);">${timeStr}</td>
-          <td style="text-align: right;">${actionHtml}</td>
-        </tr>
+        <li class="pending-report">
+          <div class="pending-report-what">
+            <strong>${escapeHtml(p.participant_name)}</strong>
+            <span class="pending-report-amount">${formatSen(p.amount_sen)}</span>
+            <div class="pending-report-meta">${methodLabel} · ${timeStr}</div>
+          </div>
+          <div class="pending-report-actions">${actionHtml}</div>
+        </li>
       `;
     }).join('');
 
@@ -6474,22 +6468,7 @@ function renderRestaurantFundingCard(snap) {
           Reported by diners at the counter. Pending reports do not alter balances until confirmed by the organizer.
         </div>
         ${snap.is_organizer ? pendingWarnings(snap, pendingContributions, p => ({ participant_id: p.participant_id }), p => p.participant_name) : ''}
-        <div style="overflow-x: auto;">
-          <table class="breakdown-table" style="font-size: 0.85rem;">
-            <thead>
-              <tr>
-                <th>Payer</th>
-                <th style="text-align: right;">Amount</th>
-                <th>Method</th>
-                <th>Time</th>
-                <th style="text-align: right;">Status / Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${pendingRows}
-            </tbody>
-          </table>
-        </div>
+        <ul class="pending-reports">${pendingRows}</ul>
       </div>
     `;
   }
@@ -6878,6 +6857,12 @@ function closePayQr() {
   document.getElementById('pay-qr-dialog')?.close();
 }
 
+// What to type in the banking app: the code itself holds no amount.
+function qrAmountText(snap, ownerId) {
+  const left = myPayments(snap).find(l => l.receiver_id === ownerId)?.left_sen || 0;
+  return left ? formatSen(left) : '';
+}
+
 // A dialog outside #app, so a snapshot redraw does not close it.
 function openPayQr(snap, details, triggerId) {
   closePayQr();
@@ -6894,6 +6879,7 @@ function openPayQr(snap, details, triggerId) {
   dialog.setAttribute('aria-labelledby', 'pay-qr-title');
   dialog.innerHTML = `
     <h2 id="pay-qr-title">${mine ? 'Your QR code' : `Pay <bdi>${escapeHtml(name)}</bdi>`}</h2>
+    ${mine ? '' : `<p class="pay-qr-amount" role="status">${qrAmountText(snap, details.participant_id)}</p>`}
     <img class="pay-qr-full" src="${escapeHtml(src)}" alt="${mine ? 'Your payment QR code' : `Payment QR code from ${escapeHtml(name)}`}" />
     <p class="pay-form-error" role="alert"></p>
     ${mine ? '' : renderPayStale()}
@@ -6929,6 +6915,15 @@ function noticePayChanges(prevSnap, snap) {
     if (!shown?.has_qr || shown.qr_version !== dialog.dataset.version) {
       dialog.close();
       interrupted = true;
+    } else if (dialog.dataset.owner !== me) {
+      const amount = dialog.querySelector('.pay-qr-amount');
+      const now = qrAmountText(snap, dialog.dataset.owner);
+      if (!now) {
+        dialog.close();
+        showAlert("You don't need to send this payment now.", 'info');
+      } else if (amount.textContent !== now) {
+        amount.textContent = now;
+      }
     }
   }
   if (prevSnap?.meal_id !== snap.meal_id || prevSnap.current_participant_id !== me) return;
@@ -7511,7 +7506,7 @@ function bindTransferFormEvents(snap) {
     formEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     document.getElementById(receiver ? 'diner-xfer-amount-input' : 'diner-xfer-receiver-select')?.focus({ preventScroll: true });
   };
-  document.querySelectorAll('.diner-report-sent-btn').forEach(btn => {
+  document.querySelectorAll('.diner-report-sent-btn, .report-again-btn').forEach(btn => {
     btn.addEventListener('click', () => open(btn.getAttribute('data-receiver') || '', btn.getAttribute('data-amount') || ''));
   });
   document.getElementById('toggle-custom-diner-transfer-btn')?.addEventListener('click', () => {
@@ -7614,20 +7609,99 @@ function bindTransferFormEvents(snap) {
   });
 }
 
+/** What this person still has to pay, per receiver. Money already reported is taken off, also when the
+    suggestions meanwhile name somebody else: nobody may be asked to send it twice. */
+function myPayments(snap) {
+  const me = state.currentUserId || snap.current_participant_id;
+  const lines = (snap.settlement?.suggested_transfers || []).filter(t => t.sender_id === me)
+    .map(t => ({ receiver_id: t.receiver_id, amount_sen: t.amount_sen, waiting: [] }));
+  for (const report of (snap.pending_transfers || []).filter(p => p.status === 'pending' && p.sender_id === me)) {
+    let line = lines.find(l => l.receiver_id === report.receiver_id);
+    if (!line) lines.push(line = { receiver_id: report.receiver_id, amount_sen: 0, waiting: [] });
+    line.waiting.push(report);
+  }
+  const total = (list) => list.reduce((sum, p) => sum + p.amount_sen, 0);
+  let left = Math.max(0, total(lines) - total(lines.flatMap(l => l.waiting)));
+  for (const line of lines) {
+    line.left_sen = Math.min(left, Math.max(0, line.amount_sen - total(line.waiting)));
+    left -= line.left_sen;
+  }
+  return lines;
+}
+
+/** Payments of this person that were refused or taken back and that nothing newer answers yet. A report counts from
+    when it was made: one sent before the refusal is about other money. */
+function refusedPayments(snap) {
+  const me = state.currentUserId || snap.current_participant_id;
+  const balance = snap.settlement?.outstanding_net_balances.find(b => b.participant_id === me);
+  if (!balance || balance.outstanding_net_balance_sen >= 0) return [];
+  const reports = (snap.pending_transfers || []).filter(p => p.sender_id === me);
+  const transfers = (snap.transfers || []).filter(t => t.sender_id === me);
+  const reported = new Set(reports.map(p => p.transfer_id).filter(Boolean));
+  const claims = [...reports.filter(p => p.status !== 'cancelled'), ...transfers.filter(t => !reported.has(t.transfer_id))];
+  return [
+    ...reports.filter(p => p.status === 'declined').map(p => ({ ...p, at: p.resolved_at, by: p.resolved_by, reason: p.rejection_reason })),
+    ...transfers.filter(t => t.status === 'reversed').map(t => ({ ...t, at: t.reversed_at, by: t.reversed_by, reason: t.reversal_reason, reversed: true })),
+  ].filter(r => !claims.some(c => c.receiver_id === r.receiver_id && c.created_at > r.at)).sort((a, b) => b.at - a.at);
+}
+
+function renderRefusedPayments(snap) {
+  const nameOf = (id) => snap.settlement.outstanding_net_balances.find(b => b.participant_id === id)?.name
+    || snap.participants?.find(p => p.id === id)?.name || id;
+  return refusedPayments(snap).map(r => {
+    const to = `<bdi>${escapeHtml(nameOf(r.receiver_id))}</bdi>`;
+    const by = `<bdi>${escapeHtml(nameOf(r.by))}</bdi>`;
+    const amount = formatSen(r.amount_sen);
+    const what = r.reversed ? `Your ${amount} to ${to} no longer counts. ${by} reversed it.`
+      : r.by === r.receiver_id ? `${to} hasn't received your ${amount}.`
+      : `${by} marked your ${amount} to ${to} as not received.`;
+    const again = Math.min(r.amount_sen, leftToPay(snap, { sender_id: r.sender_id, receiver_id: r.receiver_id }));
+    return `
+      <div class="refused-payment">
+        <strong>✕ ${what}</strong>
+        <p>${r.reason ? `Reason: <bdi>${escapeHtml(r.reason)}</bdi>` : 'No reason was given.'}</p>
+        <p><strong>Don't send it again yet.</strong> Check your banking app and ask ${by} first.</p>
+        ${again > 0 ? `<button type="button" class="btn btn-secondary btn-sm report-again-btn"
+                data-receiver="${escapeHtml(r.receiver_id)}" data-amount="${(again / 100).toFixed(2)}">Report it again</button>` : ''}
+      </div>`;
+  }).join('');
+}
+
 // "I've Sent Payment", or what is already waiting. Another payment can still be reported with Report Reimbursement.
-function renderSentPayment(snap, st, receiverName) {
-  const { waiting } = samePayments(snap, { sender_id: st.sender_id, receiver_id: st.receiver_id });
+function renderSentPayment(line, receiverName) {
+  const { waiting } = line;
   if (waiting.length) {
-    return `<span class="sent-payment-waiting">⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.</span>`;
+    return `
+      <div class="sent-payment-waiting">
+        <strong>⏳ ${amountList(waiting)} reported. Waiting for ${escapeHtml(receiverName)}.</strong>
+        <p>Don't send this money again. It counts once ${escapeHtml(receiverName)} confirms.</p>
+        <div class="pay-to-actions">${waiting.map(p => `
+          <button type="button" class="btn btn-secondary btn-sm cancel-pending-transfer-btn" data-id="${escapeHtml(p.report_id)}">Cancel this report${waiting.length > 1 ? ` (${formatSen(p.amount_sen)})` : ''}</button>`).join('')}
+        </div>
+      </div>`;
   }
   return `
     <button type="button" class="btn btn-primary btn-sm diner-report-sent-btn"
-            data-receiver="${escapeHtml(st.receiver_id)}"
-            data-receiver-name="${escapeHtml(receiverName)}"
-            data-amount="${(st.amount_sen / 100).toFixed(2)}"
-            style="font-size: 0.75rem; padding: 3px 10px; margin-left: auto;">
+            data-receiver="${escapeHtml(line.receiver_id)}"
+            data-amount="${(line.left_sen / 100).toFixed(2)}"
+            style="margin-left: auto;">
       💸 I've Sent Payment
     </button>`;
+}
+
+// One receiver this person still pays or has a report waiting with. `named`: the row above already says who pays whom.
+function renderMyPayment(snap, line, receiverName, named = false) {
+  const waiting = line.waiting.length > 0;
+  if (!waiting && !line.left_sen) return '';
+  const refused = refusedPayments(snap).some(r => r.receiver_id === line.receiver_id);
+  const label = waiting ? 'Still to pay' : refused ? 'You owe' : '👉 Pay';
+  return `
+    ${waiting ? renderSentPayment(line, receiverName) : ''}
+    ${line.left_sen && (waiting || !named) ? `<div class="my-payment-left">${label} <strong>${escapeHtml(receiverName)}</strong>: <span class="my-payment-amount">${formatSen(line.left_sen)}</span></div>` : ''}
+    ${waiting || refused ? '' : renderSentPayment(line, receiverName)}
+    ${line.left_sen ? renderPayTo(snap, line.receiver_id, receiverName) : ''}
+    ${renderWatchedNotice(snap, line, !waiting && !refused)}
+  `;
 }
 
 function renderPeerSettlementCard(snap) {
@@ -7641,6 +7715,8 @@ function renderPeerSettlementCard(snap) {
   const transfers = snap.transfers || [];
   const outstandingList = settle.outstanding_net_balances || [];
   const pendingTransfers = (snap.pending_transfers || []).filter(t => t.status === 'pending');
+  const myLines = myPayments(snap);
+  const refusedHtml = renderRefusedPayments(snap);
   const resolvedTransfers = (snap.pending_transfers || []).filter(t => t.status === 'declined' || t.status === 'cancelled');
 
   // Debtors and Creditors for reimbursement dropdowns
@@ -7717,8 +7793,10 @@ function renderPeerSettlementCard(snap) {
           </button>
         `;
       }
-      if (st.sender_id === currentUserId) {
-        actionBtns += renderSentPayment(snap, st, rName);
+      // Diners have this in their own card above.
+      const mine = snap.is_organizer ? myLines.find(l => l.receiver_id === st.receiver_id && st.sender_id === currentUserId) : null;
+      if (mine) {
+        actionBtns += renderMyPayment(snap, mine, rName, true);
       }
 
       return `
@@ -7730,7 +7808,6 @@ function renderPeerSettlementCard(snap) {
             <span style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-left: 6px;">${formatSen(st.amount_sen)}</span>
           </div>
           ${actionBtns}
-          ${snap.is_organizer && st.sender_id === currentUserId ? renderPayTo(snap, st.receiver_id, rName) : ''}
         </div>
       `;
     }).join('');
@@ -7764,58 +7841,49 @@ function renderPeerSettlementCard(snap) {
       let actionHtml = '';
       if (isRecipient) {
         actionHtml = `
-          <div style="display: flex; gap: 4px; justify-content: flex-end;">
-            <button type="button" class="btn btn-primary btn-sm confirm-pending-transfer-btn"
-                    data-id="${escapeHtml(t.report_id)}"
-                    data-sender="${escapeHtml(t.sender_name)}"
-                    data-amount="${formatSen(t.amount_sen)}"
-                    style="padding: 2px 8px; font-size: 0.75rem; background: #10b981; border-color: #10b981;">
-              ✓ Confirm Received
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm decline-pending-transfer-btn"
-                    data-id="${escapeHtml(t.report_id)}"
-                    data-sender="${escapeHtml(t.sender_name)}"
-                    style="padding: 2px 8px; font-size: 0.75rem; color: var(--accent-rose);">
-              ✕ Not Received
-            </button>
-          </div>
+          <button type="button" class="btn btn-sm btn-answer-yes confirm-pending-transfer-btn"
+                  data-id="${escapeHtml(t.report_id)}"
+                  data-sender="${escapeHtml(t.sender_name)}"
+                  data-amount="${formatSen(t.amount_sen)}">
+            ✓ Confirm Received
+          </button>
+          <button type="button" class="btn btn-sm btn-secondary btn-answer-no decline-pending-transfer-btn"
+                  data-id="${escapeHtml(t.report_id)}"
+                  data-sender="${escapeHtml(t.sender_name)}">
+            ✕ Not Received
+          </button>
           <div class="shot-hint">${SHOT_HINT}</div>
         `;
       } else if (isSender) {
         actionHtml = `
-          <div style="display: flex; gap: 4px; justify-content: flex-end; align-items: center;">
-            <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.72rem;">Awaiting ${escapeHtml(t.receiver_name)}</span>
-            <button type="button" class="btn btn-secondary btn-sm cancel-pending-transfer-btn"
-                    data-id="${escapeHtml(t.report_id)}"
-                    style="padding: 2px 6px; font-size: 0.72rem; color: var(--accent-rose);">
-              Cancel
-            </button>
-          </div>
+          <span class="badge pending-badge">Awaiting ${escapeHtml(t.receiver_name)}</span>
+          <button type="button" class="btn btn-sm btn-secondary btn-answer-no cancel-pending-transfer-btn"
+                  data-id="${escapeHtml(t.report_id)}">
+            Cancel
+          </button>
         `;
       } else if (snap.is_organizer) {
         actionHtml = `
-          <div style="display: flex; gap: 4px; justify-content: flex-end; align-items: center;">
-            <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.72rem;">Awaiting ${escapeHtml(t.receiver_name)}</span>
-            <button type="button" class="btn btn-secondary btn-sm decline-pending-transfer-btn"
-                    data-id="${escapeHtml(t.report_id)}"
-                    data-sender="${escapeHtml(t.sender_name)}"
-                    style="padding: 2px 6px; font-size: 0.72rem; color: var(--accent-rose);">
-              ✕ Decline
-            </button>
-          </div>
+          <span class="badge pending-badge">Awaiting ${escapeHtml(t.receiver_name)}</span>
+          <button type="button" class="btn btn-sm btn-secondary btn-answer-no decline-pending-transfer-btn"
+                  data-id="${escapeHtml(t.report_id)}"
+                  data-sender="${escapeHtml(t.sender_name)}">
+            ✕ Decline
+          </button>
         `;
       } else {
-        actionHtml = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.72rem;">Awaiting ${escapeHtml(t.receiver_name)}</span>`;
+        actionHtml = `<span class="badge pending-badge">Awaiting ${escapeHtml(t.receiver_name)}</span>`;
       }
 
       return `
-        <tr>
-          <td><strong>${escapeHtml(t.sender_name)}</strong> → <strong>${escapeHtml(t.receiver_name)}</strong></td>
-          <td class="amount" style="font-weight: 600; color: #f59e0b;">${formatSen(t.amount_sen)}</td>
-          <td style="font-size: 0.82rem; color: var(--text-muted);">${t.note ? escapeHtml(t.note) : '—'}</td>
-          <td style="font-size: 0.78rem; color: var(--text-dim);">${timeStr}</td>
-          <td style="text-align: right;">${actionHtml}</td>
-        </tr>
+        <li class="pending-report">
+          <div class="pending-report-what">
+            <strong>${escapeHtml(t.sender_name)}</strong> → <strong>${escapeHtml(t.receiver_name)}</strong>
+            <span class="pending-report-amount">${formatSen(t.amount_sen)}</span>
+            <div class="pending-report-meta">${t.note ? `${escapeHtml(t.note)} · ` : ''}${timeStr}</div>
+          </div>
+          <div class="pending-report-actions">${actionHtml}</div>
+        </li>
       `;
     }).join('');
 
@@ -7829,22 +7897,7 @@ function renderPeerSettlementCard(snap) {
         </div>
         ${pendingWarnings(snap, pendingTransfers.filter(t => t.receiver_id === currentUserId),
           t => ({ sender_id: t.sender_id, receiver_id: t.receiver_id }), t => t.sender_name)}
-        <div style="overflow-x: auto;">
-          <table class="breakdown-table" style="font-size: 0.85rem;">
-            <thead>
-              <tr>
-                <th>Transfer</th>
-                <th style="text-align: right;">Amount</th>
-                <th>Note</th>
-                <th>Time</th>
-                <th style="text-align: right;">Status / Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows}
-            </tbody>
-          </table>
-        </div>
+        <ul class="pending-reports">${rows}</ul>
         ${renderShotPanels(snap, pendingTransfers)}
       </div>
     `;
@@ -7998,7 +8051,10 @@ function renderPeerSettlementCard(snap) {
   let organizerReportFormHtml = '';
   if (snap.is_organizer && debtors.some(d => d.participant_id === currentUserId)
       && (creditors.length > 0 || transferFormFor(snap))) {
-    organizerReportFormHtml = renderTransferForm(snap, creditors);
+    // A report can wait for somebody the suggestions no longer name.
+    organizerReportFormHtml = refusedHtml
+      + myLines.filter(l => !l.amount_sen).map(l => renderMyPayment(snap, l, l.waiting[0].receiver_name)).join('')
+      + renderTransferForm(snap, creditors);
   }
 
   // Diner personalized settlement summary card
@@ -8010,18 +8066,11 @@ function renderPeerSettlementCard(snap) {
       if (myNet < 0) {
         // Debtor
         const oweSen = -myNet;
-        const myTransfers = suggestedTransfers.filter(st => st.sender_id === currentUserId);
-        const transferLines = myTransfers.map(st => {
-          const recObj = outstandingList.find(b => b.participant_id === st.receiver_id);
-          const rName = recObj ? recObj.name : st.receiver_id;
+        const transferLines = myLines.filter(l => l.waiting.length || l.left_sen).map(line => {
+          const rName = outstandingList.find(b => b.participant_id === line.receiver_id)?.name || line.receiver_id;
           return `
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.08); flex-wrap: wrap; gap: 6px;">
-              <div>
-                👉 Pay <strong>${escapeHtml(rName)}</strong>: <span style="color: #6ee7b7; font-size: 1.05rem; font-weight: 700;">${formatSen(st.amount_sen)}</span>
-              </div>
-              ${renderSentPayment(snap, st, rName)}
-              ${renderPayTo(snap, st.receiver_id, rName)}
-              ${renderWatchedNotice(snap, st)}
+              ${renderMyPayment(snap, line, rName)}
             </div>
           `;
         }).join('');
@@ -8034,6 +8083,7 @@ function renderPeerSettlementCard(snap) {
               <span style="font-weight: 700; color: #f87171;">💰 Your Settlement Action</span>
               <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171;">You Owe ${formatSen(oweSen)}</span>
             </div>
+            ${refusedHtml}
             ${transferLines ? `<div style="margin: 6px 0;">${transferLines}</div>` : ''}
             ${dinerXferFormHtml}
             ${unfundedBlocker > 0 ? `<div style="font-size: 0.8rem; color: #f59e0b; margin-top: 6px;">⚠️ ${formatSen(unfundedBlocker)} of the restaurant bill remains unfunded. Direct peer settlement is pending cashier funding.</div>` : ''}

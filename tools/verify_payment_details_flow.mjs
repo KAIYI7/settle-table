@@ -418,6 +418,9 @@ async function main() {
     await bob.wait("document.querySelector('#pay-qr-dialog[open] .pay-qr-full')?.naturalWidth > 0");
     assert(await bob.ev("document.activeElement.id") === 'pay-qr-close-btn', 'the viewer takes focus');
     assert((await bob.text('#pay-qr-title')) === 'Pay Alice', 'the viewer names who is paid');
+    const owed = await bob.ev("formatSen(state.snapshot.settlement.suggested_transfers.find((t) => t.sender_id === 'bob').amount_sen)");
+    const amountAt = JSON.parse(await bob.ev(`JSON.stringify(['.pay-qr-amount', '.pay-qr-full'].map((s) => document.querySelector('#pay-qr-dialog ' + s)?.getBoundingClientRect()))`));
+    assert(await bob.text('.pay-qr-amount') === owed && amountAt[0].bottom <= amountAt[1].top, `the amount stands above the code: ${owed}, ${JSON.stringify(amountAt)}`);
     await screenshot(bob.page, 'payer-qr-375');
     for (const width of [375, 320]) {
       await bob.page.send('Emulation.setDeviceMetricsOverride', { width, height: 640, deviceScaleFactor: 1, mobile: true });
@@ -426,6 +429,22 @@ async function main() {
     }
     await bob.ev('__settled().then(updateMealUI)');
     assert(await bob.ev("Boolean(document.querySelector('#pay-qr-dialog[open]'))"), 'a redraw must not close the viewer');
+    // Reported meanwhile, for example in another tab: only the rest is still to pay.
+    const report = (sen) => bob.ev(`(async () => { const s = (await __get('/api/meals/' + state.mealId + '/snapshot')).body;
+      return (await __post('/api/meals/' + state.mealId + '/apply', { kind: 'ReportTransfer', command_id: 'c-' + crypto.randomUUID(), expected_revision: s.revision,
+        sender_id: 'bob', receiver_id: 'alice', amount_sen: ${sen}, note: null })).body.report_id; })()`);
+    const takeBack = (id) => bob.ev(`(async () => { const s = (await __get('/api/meals/' + state.mealId + '/snapshot')).body;
+      return (await __post('/api/meals/' + state.mealId + '/apply', { kind: 'CancelTransfer', command_id: 'c-' + crypto.randomUUID(), expected_revision: s.revision, report_id: '${id}' })).status; })()`);
+    const owedSen = await bob.ev("state.snapshot.settlement.suggested_transfers.find((t) => t.sender_id === 'bob').amount_sen");
+    const part = await report(100);
+    await bob.wait(`document.querySelector('#pay-qr-dialog .pay-qr-amount').innerText === formatSen(${owedSen - 100})`);
+    const rest = await report(owedSen - 100);
+    await bob.wait("!document.getElementById('pay-qr-dialog')");
+    assert((await bob.text('#alert-container')).includes("You don't need to send this payment now."), 'the payer is told why it closed');
+    for (const id of [part, rest]) assert(await takeBack(id) === 200, 'taken back');
+    await bob.wait("document.querySelector('.pay-qr-btn')");
+    await bob.ev("document.querySelector('.pay-qr-btn').focus(); document.querySelector('.pay-qr-btn').click(); true");
+    await bob.wait("document.querySelector('#pay-qr-dialog[open]')");
     await bob.page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await bob.wait("!document.getElementById('pay-qr-dialog')");
     await bob.wait("document.activeElement.classList.contains('pay-qr-btn')");

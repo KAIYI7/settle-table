@@ -300,7 +300,7 @@ async function main() {
     const settled = (b) => b.ev('__settled()');
     for (const b of [alice, bob]) await size(b, 375);
 
-    console.log('[1/8] A finalized bill of RM 60; Alice, Bob and Cara ate RM 20 each...');
+    console.log('[1/10] A finalized bill of RM 60; Alice, Bob and Cara ate RM 20 each...');
     await alice.load(`${O}/`, "document.getElementById('create-meal-form')");
     const boot = await alice.ev(`__post('/api/meals/${MEAL}/bootstrap', { participants: [
       { id: 'alice', name: 'Alice', organizer: true }, { id: 'bob', name: 'Bob', organizer: false }, { id: 'cara', name: 'Cara', organizer: false }] })`);
@@ -327,6 +327,20 @@ async function main() {
     assert((await bob.ev(`__post('/api/meals/${MEAL}/invitations/redeem', { invitation_token: ${JSON.stringify(token)} })`)).status === 200, 'Bob joins');
     for (const b of [alice, bob]) await enter(b);
 
+    // Both answers must be inside the phone's screen, not in a table column that needs a sideways swipe.
+    const answersFit = async (b, name, selectors) => {
+      for (const width of [320, 375]) {
+        await size(b, width);
+        for (const selector of selectors) {
+          const r = JSON.parse(await b.ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({ block: 'center' });
+            const r = e.getBoundingClientRect(); return JSON.stringify({ left: r.left, right: r.right, height: r.height, width: innerWidth,
+              hit: [r.left + 3, r.right - 3].every((x) => e.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2))) }); })()`));
+          assert(r.left >= 0 && r.right <= r.width && r.height >= 44 && r.hit, `${name} at ${width}px, ${selector}: ${JSON.stringify(r)}`);
+        }
+      }
+    };
+    const card = async () => (await bob.text('#diner-personal-settlement-card')).replace(/\s+/g, ' ');
+
     const funded = () => alice.ev('state.snapshot.funding.total_contributed_sen');
     const recordBill = async (who, amount, answer) => {
       await settled(alice);
@@ -334,7 +348,7 @@ async function main() {
       return clickAndAnswer(alice, '#record-contribution-btn', answer);
     };
 
-    console.log('[2/8] Restaurant: Bob reports RM 5, and Alice records the same RM 5 herself...');
+    console.log('[2/10] Restaurant: Bob reports RM 5, and Alice records the same RM 5 herself...');
     await bob.click('#toggle-diner-contrib-panel-btn');
     await bob.ev("__setValue('diner-payer-amount-input', '5.00'); true");
     await bob.click('#submit-diner-contrib-btn');
@@ -346,11 +360,14 @@ async function main() {
     assert(await funded() === 0, 'saying no records nothing');
     let refused = await send("(f) => ({ kind: 'RecordContribution', participant_id: 'bob', amount_sen: 500, payment_method: 'cash' })");
     assert(refused.status === 409 && refused.body.error === 'possible_double_count', `the server refuses by itself: ${JSON.stringify(refused)}`);
+    await answersFit(alice, 'the restaurant answers', ['.confirm-pending-contrib-btn', '.decline-pending-contrib-btn']);
+    await screenshot(alice.page, 'restaurant-answers-375');
+    await answersFit(bob, 'taking back a restaurant report', ['.cancel-pending-contrib-btn']);
     asked = await clickAndAnswer(alice, '.confirm-pending-contrib-btn', true);
     assert(asked.startsWith('Confirm that Bob paid RM 5.00'), `an ordinary confirm asks the ordinary question: ${asked}`);
     await alice.wait('state.snapshot.funding.total_contributed_sen === 500');
 
-    console.log('[3/8] Restaurant, the other order: recorded by Alice, then reported by Bob...');
+    console.log('[3/10] Restaurant, the other order: recorded by Alice, then reported by Bob...');
     await settled(bob);
     await bob.click('#toggle-diner-contrib-panel-btn');
     assert((await bob.text('#diner-contrib-panel')).includes('RM 5.00 already counted. Report only if this is another payment.'), 'Bob is told before he reports');
@@ -383,7 +400,7 @@ async function main() {
     };
     const waitingReport = "state.snapshot.pending_transfers.some((t) => t.sender_id === 'bob' && t.status === 'pending')";
 
-    console.log('[4/8] Between diners: Bob reports RM 5; his button gives way to a waiting message...');
+    console.log('[4/10] Between diners: Bob reports RM 5; his button gives way to a waiting message...');
     assert(await owes('bob') === 1500, 'Bob owes RM 15');
     await reportForm('.diner-report-sent-btn', '5.00');
     assert(await bob.ev("!document.querySelector('#diner-report-transfer-form .same-payment-hint')"), 'nothing to warn about yet');
@@ -393,10 +410,31 @@ async function main() {
       'the button is gone while the report waits, and another payment can still be reported');
     assert((await bob.text('#diner-personal-settlement-card')).includes('Sent another payment? Tap Report Reimbursement.'), 'the hint names a button that is there');
     assert((await bob.text('.sent-payment-waiting')).includes('RM 5.00 reported. Waiting for Alice.'), 'says what is waiting');
+    let said = await card();
+    assert(said.includes("Don't send this money again. It counts once Alice confirms.") && said.includes('Still to pay Alice: RM 10.00') && !said.includes('👉 Pay'),
+      `only the rest is asked for: ${said}`);
+    await answersFit(bob, 'taking a mistaken report back', ['#diner-personal-settlement-card .cancel-pending-transfer-btn', '#toggle-custom-diner-transfer-btn']);
     await bob.ev("document.getElementById('diner-personal-settlement-card').scrollIntoView({ block: 'center' }); true");
     await screenshot(bob.page, 'sender-waiting-375');
+    await size(bob, 1280);
+    await screenshot(bob.page, 'sender-waiting-1280');
+    await size(bob, 375);
+    await clickAndAnswer(bob, '#diner-personal-settlement-card .cancel-pending-transfer-btn', true);
+    await bob.wait("document.querySelector('.diner-report-sent-btn')");
+    said = await card();
+    assert(said.includes('👉 Pay Alice: RM 15.00') && !said.includes('waiting') && !await bob.ev("!!document.querySelector('.refused-payment')"), `a report taken back is no refusal: ${said}`);
+    await reportForm('.diner-report-sent-btn', '15.00');
+    await bob.click('#submit-diner-transfer-btn');
+    await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
+    said = await card();
+    assert(said.includes('RM 15.00 reported. Waiting for Alice.') && !/(Still to p|P)ay Alice/.test(said) && !await bob.ev("!!document.querySelector('.pay-to')"),
+      `nothing asks for the money again: ${said}`);
+    await clickAndAnswer(bob, '#diner-personal-settlement-card .cancel-pending-transfer-btn', true);
+    await reportForm('.diner-report-sent-btn', '5.00');
+    await bob.click('#submit-diner-transfer-btn');
+    await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
 
-    console.log('[5/8] Alice records it directly as well: no keeps it single, yes is possible for a separate one...');
+    console.log('[5/10] Alice records it directly as well: no keeps it single, yes is possible for a separate one...');
     asked = await recordTransfer('5.00', false);
     assert(asked.includes('Bob to Alice') && asked.includes('waiting for an answer: RM 5.00') && asked.includes('can be confirmed instead'), `asks: ${asked}`);
     assert(await owes('bob') === 1500, 'saying no records nothing');
@@ -406,7 +444,7 @@ async function main() {
     await alice.wait("state.snapshot.transfers.filter((t) => t.status === 'confirmed').length === 1");
     assert(await owes('bob') === 1000, 'a separate payment is recorded');
 
-    console.log('[6/8] Alice confirms the report: she is asked again, and is told what is already counted...');
+    console.log('[6/10] Alice confirms the report: she is asked again, and is told what is already counted...');
     for (const width of [320, 375]) {
       await size(alice, width);
       assert(await alice.ev('document.documentElement.scrollWidth - window.innerWidth') <= 0, `no sideways scrolling at ${width}px`);
@@ -416,6 +454,11 @@ async function main() {
       const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, scrolls: Boolean(e.closest('table')) }; })()`);
     assert(hint.left >= 0 && hint.right <= 375 && !hint.scrolls, `the warning is fully on screen: ${JSON.stringify(hint)}`);
     await screenshot(alice.page, 'receiver-warning-375');
+    await answersFit(alice, "the answers to a friend's report", ['.confirm-pending-transfer-btn', '.decline-pending-transfer-btn']);
+    await screenshot(alice.page, 'receiver-answers-375');
+    await size(alice, 1280);
+    await screenshot(alice.page, 'receiver-answers-1280');
+    await size(alice, 375);
     asked = await clickAndAnswer(alice, '.confirm-pending-transfer-btn', false);
     assert(asked.includes('Already counted: RM 5.00') && asked.includes('press Cancel, then use Not Received'), `asks: ${asked}`);
     assert(await owes('bob') === 1000, 'saying no counts nothing');
@@ -423,7 +466,7 @@ async function main() {
     await alice.wait("state.snapshot.transfers.filter((t) => t.status === 'confirmed').length === 2");
     assert(await owes('bob') === 500, 'two equal, separate payments are both counted');
 
-    console.log('[7/8] Bob starts another report: he is told what is counted, and his button is back...');
+    console.log('[7/10] Bob starts another report: he is told what is counted, and his button is back...');
     await reportForm('.diner-report-sent-btn', '5.00');
     await bob.wait("document.querySelector('#diner-report-transfer-form .same-payment-hint')");
     assert((await bob.text('#diner-report-transfer-form .same-payment-hint')).includes('RM 5.00 and RM 5.00 already counted. Report only if this is another payment.'), 'told before reporting');
@@ -434,11 +477,61 @@ async function main() {
     await bob.ev("document.getElementById('diner-report-transfer-form').scrollIntoView({ block: 'center' }); true");
     await screenshot(bob.page, 'sender-form-warning-375');
 
-    console.log('[8/8] The debt is settled while his last report waits: it can only be removed...');
-    await bob.click('#submit-diner-transfer-btn');
-    await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
+    console.log('[8/10] Alice says it did not arrive: Bob is told in his own card, with her reason as plain text...');
+    const refusal = "document.querySelector('#diner-personal-settlement-card .refused-payment')";
+    const submit = async () => {
+      await bob.click('#submit-diner-transfer-btn');
+      await bob.wait(`${waitingReport} && !document.getElementById('diner-report-transfer-form')`);
+    };
+    const refuse = async (reason) => {
+      await settled(alice);
+      await alice.ev(`window.prompt = () => ${JSON.stringify(reason)}; true`);
+      await clickAndAnswer(alice, '.decline-pending-transfer-btn', true);
+      await bob.wait(refusal);
+      return (await bob.text('.refused-payment')).replace(/\s+/g, ' ');
+    };
+    await submit();
+    said = await refuse('<img src=x onerror="window.__hacked=1"> not in TNG');
+    assert(said.includes("Alice hasn't received your RM 5.00.") && said.includes('Reason: <img src=x onerror="window.__hacked=1"> not in TNG')
+      && said.includes("Don't send it again yet. Check your banking app and ask Alice first."), `what happened and what to do: ${said}`);
+    assert(await bob.ev("!window.__hacked && !document.querySelector('.refused-payment img')"), 'the reason is text, not HTML');
+    said = await card();
+    assert(said.includes('You owe Alice: RM 5.00') && !said.includes('👉 Pay') && !await bob.ev("!!document.querySelector('#diner-personal-settlement-card .diner-report-sent-btn')"),
+      `nothing asks him to pay at once: ${said}`);
+    await answersFit(bob, 'reporting again', ['.report-again-btn']);
+    await bob.ev("document.getElementById('diner-personal-settlement-card').scrollIntoView({ block: 'start' }); true");
+    await screenshot(bob.page, 'sender-refused-375');
+    await size(bob, 1280);
+    await screenshot(bob.page, 'sender-refused-1280');
+    await size(bob, 375);
+    await bob.click('.report-again-btn');
+    assert(await bob.ev("document.getElementById('diner-xfer-amount-input').value + document.getElementById('diner-xfer-receiver-select').value") === '5.00alice', 'the form is filled in');
+    await submit();
+    assert(!await bob.ev(`!!${refusal}`), 'a newer waiting report replaces the refusal');
+    assert((await refuse('')).includes('No reason was given.') && await bob.ev("document.querySelectorAll('.refused-payment').length") === 1, 'only the latest refusal');
+
+    console.log('[9/10] A newer confirmed payment clears it; a payment taken back is told the same way...');
+    await bob.click('.report-again-btn');
+    await submit();
+    await settled(alice);
+    await clickAndAnswer(alice, '.confirm-pending-transfer-btn', true);
+    await bob.wait("document.getElementById('diner-personal-settlement-card').innerText.includes('All Settled')");
+    assert(!await bob.ev("!!document.querySelector('.refused-payment')"), 'nothing owed, nothing refused');
+    await alice.ev("window.prompt = () => 'wrong meal'; true");
+    await settled(alice);
+    const last = await alice.ev("state.snapshot.transfers.filter((t) => t.status === 'confirmed').at(-1).transfer_id");
+    await clickAndAnswer(alice, `.reverse-transfer-btn[data-id="${last}"]`, true);
+    await bob.wait(refusal);
+    said = (await bob.text('.refused-payment')).replace(/\s+/g, ' ');
+    assert(said.includes('Your RM 5.00 to Alice no longer counts. Alice reversed it.') && said.includes('Reason: wrong meal') && said.includes("Don't send it again yet."), `reversed: ${said}`);
+    await screenshot(bob.page, 'sender-reversed-375');
+
+    console.log('[10/10] The debt is settled while his last report waits: it can only be removed...');
+    await bob.click('.report-again-btn');
+    await submit();
     await recordTransfer('5.00', true);
     await alice.wait("state.snapshot.transfers.filter((t) => t.status === 'confirmed').length === 3");
+    await alice.ev('window.prompt = () => ""; true');
     assert(await owes('bob') === 0, 'Bob owes nothing');
     asked = await clickAndAnswer(alice, '.confirm-pending-transfer-btn', true);
     assert(asked === '', `no question whose OK cannot work: ${asked}`);
@@ -447,6 +540,8 @@ async function main() {
     await clickAndAnswer(alice, '.decline-pending-transfer-btn', true);
     await alice.wait("!document.querySelector('.confirm-pending-transfer-btn')");
     assert(await owes('bob') === 0, 'still exactly settled');
+    await settled(bob);
+    assert(!await bob.ev("!!document.querySelector('.refused-payment')"), 'nothing is owed, so the refused report is only in the list below');
 
     console.log('✅ No double count E2E passed');
   } finally {
