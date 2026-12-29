@@ -2302,6 +2302,165 @@ function pollSnapshot() {
   return fetchSnapshot(false);
 }
 
+// --- Recent diners on the create form (SPEC recent-diners) ---
+/** The same for names that differ only in case, Unicode form or spacing, like diner_key on the server. */
+function dinerKey(name) {
+  return name.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').normalize('NFKC').trim().replace(/\s+/g, ' ');
+}
+
+function typedDiners(text) {
+  return text.split(',').map(d => d.trim()).filter(Boolean);
+}
+
+/** Offers names from the person's past meals under the Diners box, once they arrive. Picked names are kept here and
+ *  not in the box, which is limited to 200 characters and split at commas. Never holds up or breaks the form. */
+function setupRecentDiners() {
+  const typedBox = document.getElementById('create-diners');
+  const orgBox = document.getElementById('create-org-name');
+  const whose = state.account.account?.email;
+  // The form was replaced, or someone else is signed in: whatever arrives now is not for this page.
+  const samePerson = () => isSignedIn() && state.account.account?.email === whose;
+  const live = () => typedBox.isConnected && samePerson();
+  const picked = new Map(); // key -> name
+  let names = [];
+  let hidden = [];
+  let editing = false;
+  let saving = Promise.resolve(); // one change at a time, in the order of the taps
+  let waiting = 0;
+  let failed = [];
+
+  const box = document.createElement('div');
+  box.id = 'recent-diners';
+  box.className = 'recent-diners';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'People from your past meals');
+  box.innerHTML = '<div class="recent-diners-body"></div><p class="recent-diners-status" role="status"></p>';
+  const body = box.firstElementChild;
+  const say = (message) => { box.lastElementChild.textContent = message; };
+
+  const isTyped = (key) => typedDiners(typedBox.value).some(d => dinerKey(d) === key);
+  const addTo = (typed) => {
+    const keys = new Set(typed.map(dinerKey));
+    return [...typed, ...[...picked].filter(([key]) => !keys.has(key)).map(([, name]) => name)];
+  };
+  const ownName = (name) => `${name} is already your own name in this meal. Type this person's name a little differently.`;
+  const tooMany = (count) => {
+    const max = state.publicConfig?.max_diners;
+    return max && 1 + count > max ? `A meal can have up to ${max} people, including you.` : '';
+  };
+
+  const chip = (action, icon, name, attribute) => `
+    <button type="button" class="recent-diner" data-action="${action}" data-key="${escapeHtml(dinerKey(name))}" data-name="${escapeHtml(name)}" ${attribute}><span class="recent-diner-icon" aria-hidden="true">${icon}</span><span>${escapeHtml(name)}</span></button>`;
+
+  /** Shows which chips are in the meal, typed names included. */
+  const sync = () => body.querySelectorAll('[data-action="pick"]').forEach((el) => {
+    const on = picked.has(el.dataset.key) || isTyped(el.dataset.key);
+    el.setAttribute('aria-pressed', String(on));
+    el.firstElementChild.textContent = on ? '✓' : '+';
+  });
+
+  const render = () => {
+    // A picked name stays in sight even when it is no longer among the suggestions.
+    const shown = [...new Map([...names.map(n => [dinerKey(n), n]), ...picked]).values()];
+    box.hidden = !editing && !shown.length && !hidden.length;
+    body.innerHTML = editing ? `
+      ${shown.length ? `<p class="field-hint">Tap a name to stop suggesting it.</p>
+      <div class="recent-diners-list">${shown.map(n => chip('hide', '✕', n, `aria-label="Stop suggesting ${escapeHtml(n)}"`)).join('')}</div>` : ''}
+      ${hidden.length ? `<p class="field-hint">Hidden names. Tap one to suggest it again.</p>
+      <div class="recent-diners-list">${hidden.map(n => chip('unhide', '↺', n, `aria-label="Suggest ${escapeHtml(n)} again"`)).join('')}</div>` : ''}
+      <button type="button" class="recent-diners-edit" data-action="edit">Done</button>` : `
+      ${shown.length ? `<p class="field-hint">Tap to add people from your past meals:</p>
+      <div class="recent-diners-list">${shown.map(n => chip('pick', '+', n, 'aria-pressed="false"')).join('')}</div>` : ''}
+      <button type="button" class="recent-diners-edit" data-action="edit">Edit suggestions</button>`;
+    sync();
+  };
+
+  const take = (data) => {
+    [names, hidden] = [data?.names, data?.hidden].map(list => (Array.isArray(list) ? list.filter(n => typeof n === 'string') : []));
+    render();
+  };
+
+  const pick = (key, name) => {
+    say('');
+    if (picked.has(key) || isTyped(key)) {
+      picked.delete(key);
+      if (isTyped(key)) typedBox.value = typedDiners(typedBox.value).filter(d => dinerKey(d) !== key).join(', ');
+    } else {
+      const refusal = dinerKey(orgBox.value) === key ? ownName(name) : tooMany(addTo(typedDiners(typedBox.value)).length + 1);
+      if (refusal) say(refusal);
+      else picked.set(key, name);
+    }
+    sync();
+  };
+
+  const change = async (action, key, name) => {
+    let message;
+    try {
+      if (!samePerson()) return; // but a tap still counts after leaving the page
+      const data = await apiCall(`/api/recent-diners/${action}`, 'POST', { name }, {}, 5000);
+      if (!live()) return;
+      const position = [...body.querySelectorAll('.recent-diner')].findIndex(el => el.dataset.key === key);
+      const wasPicked = action === 'hide' && picked.delete(key);
+      const focused = body.contains(document.activeElement) ? document.activeElement.dataset : null;
+      take(data);
+      message = action === 'unhide' ? `${name} is suggested again.`
+        : `${name} is no longer suggested${wasPicked ? ' and was taken out of this meal' : ''}.`;
+      // Focus stays where the person has moved it meanwhile, and goes to a neighbour only when its own chip is gone.
+      const chips = [...body.querySelectorAll('.recent-diner')];
+      const editButton = body.querySelector('.recent-diners-edit');
+      if (focused?.action === 'edit') editButton.focus();
+      else if (focused) {
+        const same = focused.key !== key && chips.find(el => el.dataset.key === focused.key);
+        (same || chips[Math.min(Math.max(position, 0), chips.length - 1)] || editButton).focus();
+      }
+    } catch (err) {
+      if (!live()) return;
+      if (err.status === 401) message = ACCOUNT_ERROR_COPY.invalid_session;
+      else failed.push(name);
+    } finally {
+      waiting -= 1;
+      // One failure among several quick taps must not be covered by the next success.
+      if (failed.length) message = `${failed.join(' and ')} may not have been saved. Check your connection and try again.`;
+      if (!waiting) failed = [];
+      if (live()) say(waiting && !failed.length ? 'Saving…' : message || '');
+    }
+  };
+
+  box.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    const { action, key, name } = button.dataset;
+    if (action === 'pick') pick(key, name);
+    else if (action === 'edit') {
+      editing = !editing;
+      say('');
+      render();
+      body.querySelector('.recent-diners-edit').focus();
+    } else {
+      say('Saving…');
+      waiting += 1;
+      saving = saving.then(() => change(action, key, name));
+    }
+  });
+  typedBox.addEventListener('input', sync);
+
+  apiCall('/api/recent-diners', 'GET', null, {}, 5000).then((data) => {
+    if (!live()) return;
+    take(data);
+    if (!box.hidden) typedBox.after(box);
+  }).catch(() => {}); // the form works without it
+
+  return {
+    addTo,
+    /** Why the picked names cannot be sent, or ''. Typed names alone are left to the server, as before. */
+    problem: (typed) => {
+      if (!picked.size) return '';
+      const own = picked.get(dinerKey(orgBox.value));
+      return own ? ownName(own) : tooMany(addTo(typed).length);
+    },
+  };
+}
+
 // --- View 1: Welcome Screen ---
 async function handleLeaveRoom() {
   const mealId = state.mealId || 'the room';
@@ -2732,17 +2891,22 @@ async function renderWelcome() {
     });
   }
 
+  const recentDiners = isCreationEnabled && isSignedIn() ? setupRecentDiners() : null;
+
   // Handle Create Meal submission
   document.getElementById('create-meal-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = (document.getElementById('create-meal-id')?.value || '').trim();
     const customMealId = title || null;
     const orgName = document.getElementById('create-org-name').value.trim();
-    const dinersRaw = document.getElementById('create-diners').value.trim();
-
-    let diners = [];
-    if (dinersRaw) {
-      diners = dinersRaw.split(',').map(d => d.trim()).filter(Boolean);
+    let diners = typedDiners(document.getElementById('create-diners').value);
+    if (recentDiners) {
+      const problem = recentDiners.problem(diners);
+      if (problem) {
+        showAlert(problem, 'error');
+        return;
+      }
+      diners = recentDiners.addTo(diners);
     }
 
     let turnstileToken = null;

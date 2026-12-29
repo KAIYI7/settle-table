@@ -81,6 +81,8 @@ jobs:
         run: node tools/verify_password_reset_flow.mjs
       - name: My Meals dashboard browser regression
         run: node tools/verify_my_meals_flow.mjs
+      - name: Recent diners on the create-meal form browser regression
+        run: node tools/verify_recent_diners_flow.mjs
       - name: Accounts, My Meals and signed-in devices multi-context browser regression
         run: node tools/verify_account_and_my_meals_flow.mjs
 

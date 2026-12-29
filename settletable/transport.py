@@ -29,7 +29,7 @@ from settletable.authority import (
     RecordTransfer, ReverseTransfer,
     ReportContribution, ConfirmContribution, DeclineContribution, CancelContribution,
     ReportTransfer, ConfirmTransfer, DeclineTransfer, CancelTransfer,
-    Receipt, ReceiptItem, ReceiptAdjustment, AccountCredential,
+    Receipt, ReceiptItem, ReceiptAdjustment, AccountCredential, diner_key,
 )
 from settletable import accounts
 from settletable import identity
@@ -2060,6 +2060,16 @@ class SettleTableApp:
             out = {'ok': True, 'truncated': listing.truncated, 'meals': [asdict(m) for m in listing.meals]}
             return 200, self._default_headers(), serialize_json(out)
 
+        # SPEC recent-diners §4: names only, and the account comes only from the cookie's session.
+        if path == '/api/recent-diners' and method == 'GET':
+            return self._recent_diners(account_token, authority.list_recent_diners)
+
+        if path in ('/api/recent-diners/hide', '/api/recent-diners/unhide') and method == 'POST':
+            name, = self._account_fields(body_data, ('name',))
+            diner_key(name)  # refused here with a 400: below, invalid input would look like a dead session
+            return self._recent_diners(account_token, lambda credential: authority.set_diner_hidden(
+                credential, name, path.endswith('/hide')))
+
         m_assoc = _ASSOCIATE_ROUTE.fullmatch(path)
         if m_assoc and method == 'POST':
             self._account_fields(body_data, ())
@@ -2077,6 +2087,12 @@ class SettleTableApp:
             out = {'ok': True, 'meal_id': meal_id, 'participant_id': participant_id, 'is_organizer': is_organizer}
             return 200, headers, serialize_json(out)
         return None
+
+    def _recent_diners(self, account_token, call):
+        diners, denied = self._account_or_401(account_token, call)
+        if denied:
+            return denied
+        return 200, self._default_headers(), serialize_json({'ok': True, **asdict(diners)})
 
     def _google_callback(self, authority, environ, account_token, oauth_value):
         clear = [accounts.clear_oauth_cookie()]

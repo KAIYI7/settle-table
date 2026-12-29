@@ -15,7 +15,7 @@ import time
 
 from . import identity
 from .authority import (_AUDIT_EVENTS, _PHOTO_NAME, _PHOTO_TMP_NAME, _id, _photo_file_prefix, _wire,
-                        AuthorityError)
+                        AuthorityError, hidden_diner_digest, past_diners, removed_diner_name)
 
 _DIGEST_DOMAIN = b'settletable-command-digest-v1\0'
 _TYPED_KEYS = ('note', 'reason')
@@ -129,6 +129,21 @@ def _finalized(db, meal_id):
     return json.loads(row[0]).get('calculation') is not None
 
 
+def _forget_hidden_names(db):
+    """Drop hidden-name digests that match nobody left in their account's meals (SPEC recent-diners H3).
+
+    For every account: one that lost its seat to someone else has no row that leads from the meal to it."""
+    if not _has_table(db, 'account_hidden_diners'):
+        return
+    for (account_id,) in db.execute('SELECT DISTINCT account_id FROM account_hidden_diners').fetchall():
+        kept = {hidden_diner_digest(account_id, key) for key in past_diners(db, account_id, meals=-1)}
+        for (digest,) in db.execute('SELECT name_digest FROM account_hidden_diners WHERE account_id=?',
+                                    (account_id,)).fetchall():
+            if digest not in kept:
+                db.execute('DELETE FROM account_hidden_diners WHERE account_id=? AND name_digest=?',
+                           (account_id, digest))
+
+
 # --- delete-meal and delete-photo ---
 
 def _file_prefix(name):
@@ -197,6 +212,7 @@ def delete_meal_rows(db, plan):
         else:
             db.execute(f'DELETE FROM {_quote(table)} WHERE meal_id=?', (plan.meal_id,))
     db.execute('DELETE FROM meals WHERE id=?', (plan.meal_id,))
+    _forget_hidden_names(db)
     _require(not _counts(db, 'meal_id', plan.meal_id), 'storage_error')
     _record(db, 'admin_deleted_meal')
 
@@ -297,7 +313,7 @@ def plan_diner(db, meal_id, participant_id):
     _finalized(db, meal_id)
     row = db.execute('SELECT name FROM participants WHERE meal_id=? AND id=?', (meal_id, participant_id)).fetchone()
     _require(row is not None, 'diner_not_found')
-    new_name = f'Removed diner ({participant_id})'
+    new_name = removed_diner_name(participant_id)
     requests = db.execute('''SELECT COUNT(*) FROM join_requests
         WHERE meal_id=? AND participant_id=? AND display_name!=?''', (meal_id, participant_id, new_name)).fetchone()[0]
     pay = _has_table(db, 'payment_details') and db.execute(
@@ -330,6 +346,7 @@ def remove_diner_rows(db, plan):
     for command_id, body in _typed_commands(db, *key):
         db.execute('UPDATE commands SET body=?, digest=? WHERE meal_id=? AND participant_id=? AND command_id=?',
                    (body, hashlib.sha256(_DIGEST_DOMAIN + body).digest(), *key, command_id))
+    _forget_hidden_names(db)
     _require(not _typed_rows(db, *key) and not _typed_commands(db, *key), 'storage_error')
     _record(db, 'admin_removed_diner', *key)
 

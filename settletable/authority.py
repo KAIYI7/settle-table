@@ -218,6 +218,13 @@ MY_MEALS_LIMIT = 100
 
 
 @dataclass(frozen=True, slots=True)
+class RecentDiners:
+    """Names from the account's past meals: suggested, and hidden by the person (SPEC recent-diners)."""
+    names: tuple[str, ...]
+    hidden: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _AccountVerifier:
     digest: bytes = field(repr=False)
 
@@ -944,6 +951,9 @@ _ACCOUNT_SCHEMA = '''
         id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, event TEXT NOT NULL,
         account_id TEXT, meal_id TEXT, participant_id TEXT, detail TEXT);
     CREATE INDEX IF NOT EXISTS idx_account_audit_account ON account_audit_events(account_id, id);
+    CREATE TABLE IF NOT EXISTS account_hidden_diners (
+        account_id TEXT NOT NULL REFERENCES accounts(id), name_digest BLOB NOT NULL,
+        hidden_at REAL NOT NULL, PRIMARY KEY(account_id, name_digest));
 '''
 
 # Account security audit log (.scratch/account-phase4/SPEC.md §3). Event and detail
@@ -1049,6 +1059,55 @@ def _identity_call(function, *args):
         return function(*args)
     except identity.IdentityError as error:
         raise AuthorityError(error.code) from None
+
+
+# --- Recent diners (.scratch/recent-diners/SPEC.md) ---
+RECENT_DINERS_LIMIT = 12
+RECENT_DINERS_MEALS = 100
+HIDDEN_DINERS_LIMIT = 200
+_HIDDEN_DINER_DOMAIN = b'settletable-hidden-diner-v1\0'
+_FORM_NAME_MAX = 40  # public_creation.validate_inputs refuses a longer name
+
+
+def removed_diner_name(participant_id):
+    """What erasure.remove_diner_rows writes in place of a person's name."""
+    return f'Removed diner ({participant_id})'
+
+
+def diner_key(name):
+    """Equal for names that differ only in case, Unicode form or spacing (R4)."""
+    _text(name, 80)
+    folded = unicodedata.normalize('NFKC', name).casefold()
+    return ' '.join(unicodedata.normalize('NFKC', folded).split())
+
+
+def hidden_diner_digest(account_id, key):
+    return hashlib.sha256(_HIDDEN_DINER_DOMAIN + account_id.encode() + b'\0' + key.encode()).digest()
+
+
+def past_diners(db, account_id, *, meals=RECENT_DINERS_MEALS):
+    """{key: name} for the people in the account's newest ``meals`` (-1 for all), most shared
+    meals first, then most recent. Live seats only, never the account's own (R1-R5)."""
+    rows = db.execute('''WITH own AS (
+            SELECT m.meal_id, m.participant_id, COALESCE(
+                (SELECT MIN(c.created_at) FROM organizer_claims c WHERE c.meal_id=m.meal_id), m.associated_at) AS made
+            FROM account_meal_memberships m
+            JOIN participants me ON me.meal_id=m.meal_id AND me.id=m.participant_id AND me.active=1
+            WHERE m.account_id=? AND m.revoked=0
+            ORDER BY made DESC, m.meal_id LIMIT ?)
+        SELECT p.meal_id, p.id, p.name FROM own
+        JOIN participants p ON p.meal_id=own.meal_id AND p.id!=own.participant_id AND p.active=1
+        ORDER BY own.made DESC, own.meal_id, p.id''', (account_id, meals)).fetchall()
+    names, shared = {}, {}
+    for meal_id, participant_id, name in rows:
+        shown = ' '.join(unicodedata.normalize('NFC', name).split())
+        if name == removed_diner_name(participant_id) or not 1 <= len(shown) <= _FORM_NAME_MAX \
+                or any(unicodedata.category(c).startswith('C') for c in shown):
+            continue  # erased, or a name the create form would refuse (R2, R3)
+        key = diner_key(shown)
+        names.setdefault(key, shown)  # rows come newest first
+        shared.setdefault(key, set()).add(meal_id)
+    return {key: names[key] for key in sorted(names, key=lambda key: -len(shared[key]))}
 
 
 class Authority:
@@ -4699,6 +4758,42 @@ class Authority:
             return AccountMealList(tuple(self._account_meal_or_placeholder(row) for row in rows[:limit]), truncated)
 
         return self._run_read(body)
+
+    def list_recent_diners(self, credential):
+        """Names to suggest to the signed-in account (SPEC recent-diners)."""
+        verifier = _account_verifier(credential)
+        return self._run_read(lambda: self._recent_diners(self._account_for_session(verifier)))
+
+    def set_diner_hidden(self, credential, name, hidden):
+        """Stop or resume suggesting ``name`` to this account, and return the new list (H1-H5)."""
+        key = diner_key(name)
+        _require(type(hidden) is bool)
+        verifier = _account_verifier(credential)
+
+        def body():
+            account_id = self._account_for_session(verifier)
+            digest = hidden_diner_digest(account_id, key)
+            if not hidden:
+                self._db.execute('DELETE FROM account_hidden_diners WHERE account_id=? AND name_digest=?',
+                                 (account_id, digest))
+            elif key in past_diners(self._db, account_id, meals=-1):
+                self._db.execute('INSERT OR IGNORE INTO account_hidden_diners VALUES (?,?,?)',
+                                 (account_id, digest, self._now()))
+                self._db.execute('''DELETE FROM account_hidden_diners WHERE account_id=? AND rowid NOT IN (
+                    SELECT rowid FROM account_hidden_diners WHERE account_id=?
+                    ORDER BY name_digest=? DESC, hidden_at DESC, rowid DESC LIMIT ?)''',
+                    (account_id, account_id, digest, HIDDEN_DINERS_LIMIT))
+            return self._recent_diners(account_id)
+
+        return self._run_write(body)
+
+    def _recent_diners(self, account_id):
+        digests = {row[0] for row in self._db.execute(
+            'SELECT name_digest FROM account_hidden_diners WHERE account_id=?', (account_id,))}
+        names, hidden = [], []
+        for key, name in past_diners(self._db, account_id).items():
+            (hidden if hidden_diner_digest(account_id, key) in digests else names).append(name)
+        return RecentDiners(tuple(names[:RECENT_DINERS_LIMIT]), tuple(hidden))
 
     def _account_meal_or_placeholder(self, row):
         """One meal whose stored state cannot be summarized must not hide the others.

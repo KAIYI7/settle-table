@@ -82,7 +82,7 @@ To remove one person instead, use their ID from the `delete-meal` list. Do the d
 docker compose exec settletable python -m settletable.admin remove-diner --db /data/settletable.sqlite --meal MEAL_ID --diner D1
 ```
 
-This clears their name and the notes and reasons they typed, and deletes the payment details and QR code they added to that meal. It also deletes the transfer screenshots on payments still waiting for an answer that they sent or were to receive, because a picture sent to them can show their name and account number. Screenshots on answered payments were already deleted. Their name can survive in other places, so look for it in the meal ID (it is made from the meal's title), the receipt photo, item and charge names, and notes typed by other people. If it is in the meal ID, only `delete-meal` removes it.
+This clears their name and the notes and reasons they typed, and deletes the payment details and QR code they added to that meal. It also deletes the transfer screenshots on payments still waiting for an answer that they sent or were to receive, because a picture sent to them can show their name and account number. Screenshots on answered payments were already deleted. If someone in the meal had hidden this name from their suggestions, that record goes too, unless another of their meals still has the name. Their name can survive in other places, so look for it in the meal ID (it is made from the meal's title), the receipt photo, item and charge names, and notes typed by other people. If it is in the meal ID, only `delete-meal` removes it.
 
 If the meal was exported to Notion, exporting it again does not replace the old page. Ask the organizer to edit or delete that page.
 

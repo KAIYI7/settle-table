@@ -3361,6 +3361,76 @@ input[type=number].ocr-edit-item-qty:focus {
   line-height: 1.45;
 }
 
+/* Names from past meals, under the Diners box (SPEC recent-diners) */
+.recent-diners-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.recent-diner {
+  gap: 6px;
+  max-width: 100%;
+  padding: 8px 14px 8px 12px;
+  background-color: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-main);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: normal;
+}
+
+.recent-diner:hover {
+  border-color: var(--text-muted);
+}
+
+.recent-diner > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recent-diner-icon {
+  flex: 0 0 14px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.recent-diner[aria-pressed="true"] {
+  background-color: var(--accent-primary);
+  border-color: #a5b4fc;
+  color: #ffffff;
+}
+
+.recent-diner[aria-pressed="true"] .recent-diner-icon {
+  color: #ffffff;
+}
+
+.recent-diners-edit {
+  justify-content: flex-start;
+  margin-top: 4px;
+  padding: 8px 0;
+  background: none;
+  color: #a5b4fc;
+  font-size: 0.85rem;
+  text-decoration: underline;
+}
+
+.recent-diner:focus-visible,
+.recent-diners-edit:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
+}
+
+.recent-diners-status {
+  color: var(--text-main);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .auth-form-error,
 .auth-form-success {
   margin: 0 0 16px;

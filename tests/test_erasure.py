@@ -34,6 +34,9 @@ class ErasureCase(AccountTestCase):
         self.creds = {meal: self.finalized_meal(meal) for meal in (GONE, KEPT)}
         for email in ('olive@example.com', 'bob@example.com'):
             self.authority.begin_password_reset(email)
+        for grant in (self.olive, self.bob):
+            for name in ('zqcarolname', 'keptcarolname'):
+                self.authority.set_diner_hidden(AccountCredential(grant.token), name, True)
         self.authority.close()  # the CLI works on the file, as on the host
 
     def finalized_meal(self, meal):
@@ -130,6 +133,13 @@ class ErasureCase(AccountTestCase):
 
     def photo_names(self):
         return sorted(p.name for p in self.photos.iterdir())
+
+    def hidden(self, grant):
+        """(names shown as hidden, digests stored) for one account."""
+        authority = self.open()
+        listed = authority.list_recent_diners(AccountCredential(grant.token)).hidden
+        authority.close()
+        return sorted(listed), len(self.dump(grant.account_id)['account_hidden_diners'])
 
     def events(self):
         with self.db() as db:
@@ -523,6 +533,70 @@ class DeleteMealTests(ErasureCase):
             reader.execute('ROLLBACK')
         self.assertEqual(self.run_cli('compact')[0], 0)
         self.assertNotIn(b'zqorgname', self.raw_bytes())
+
+
+class HiddenDinerTests(ErasureCase):
+    """SPEC recent-diners H3: a hidden name goes with the last meal that shows it."""
+
+    def test_remove_diner_forgets_the_hidden_name_for_every_linked_account(self):
+        with self.db() as db:  # an unlinked account may have hidden the name while it was linked
+            db.execute('UPDATE account_meal_memberships SET revoked=1 WHERE account_id=? AND meal_id=?',
+                       (self.bob.account_id, GONE))
+            db.commit()
+        self.assertEqual(self.hidden(self.olive), (['keptcarolname', 'zqcarolname'], 2))
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.olive), (['keptcarolname'], 1))
+        self.assertEqual(self.hidden(self.bob), (['keptcarolname'], 1))
+        app = self.open()
+        self.assertEqual(sorted(app.list_recent_diners(AccountCredential(self.olive.token)).names),
+                         ['keptbobname', 'zqbobname'])
+
+    def test_an_account_that_lost_its_seat_to_someone_else(self):
+        app = self.open()
+        newcomer = app.register_password_account('new@example.com', 'correct horse battery', 'New')
+        with app._db as db:  # as after a revoke and a new invitation
+            db.execute('UPDATE account_meal_memberships SET revoked=1 WHERE account_id=? AND meal_id=?',
+                       (self.bob.account_id, GONE))
+        app.bind_meal_membership(AccountCredential(newcomer.token), self.creds[GONE]['D1'], GONE)
+        self.assertEqual(len(self.dump(self.bob.account_id)['account_meal_memberships']), 1)  # nothing leads to GONE
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.bob), (['keptcarolname'], 1))
+
+    def test_a_name_only_in_an_older_meal_stays_hidden(self):
+        with self.db() as db:  # a hundred newer meals, so the kept one is no longer among the newest
+            for i in range(100):
+                db.execute('INSERT INTO meals SELECT ?, state FROM meals WHERE id=?', (f'n{i}', KEPT))
+                db.execute("INSERT INTO participants VALUES (?,'O','x',1,1)", (f'n{i}',))
+                db.execute("INSERT INTO account_meal_memberships VALUES (?,?,'O',9e11,'creator',0)",
+                           (self.olive.account_id, f'n{i}'))
+            db.commit()
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.olive), ([], 1))
+
+    def test_delete_meal_forgets_them_too(self):
+        self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
+        self.assertEqual(self.hidden(self.olive), (['keptcarolname'], 1))
+        self.assertEqual(self.hidden(self.bob), (['keptcarolname'], 1))
+
+    def test_a_name_another_meal_still_has_stays_hidden(self):
+        with self.db() as db:
+            db.execute("UPDATE participants SET name='ZQCarolName' WHERE meal_id=? AND id='D1'", (KEPT,))
+            db.commit()
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.olive), (['ZQCarolName', 'keptcarolname'], 2))
+
+    def test_delete_account_clears_only_its_own(self):
+        self.assertEqual(self.apply('delete-account', '--account', self.olive.account_id, '--keep-meals')[0], 0)
+        self.assertEqual(self.dump(self.olive.account_id)['account_hidden_diners'], [])
+        self.assertEqual(self.hidden(self.bob), (['keptcarolname', 'zqcarolname'], 2))
+
+    def test_a_database_from_before_the_table(self):
+        with self.db() as db:
+            db.execute('DROP TABLE account_hidden_diners')
+            db.commit()
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
+        self.assertEqual(self.apply('delete-account', '--account', self.olive.account_id, '--keep-meals')[0], 0)
 
 
 class DeletePhotoTests(ErasureCase):
