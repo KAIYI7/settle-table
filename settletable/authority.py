@@ -4773,15 +4773,16 @@ class Authority:
         def body():
             account_id = self._account_for_session(verifier)
             digest = hidden_diner_digest(account_id, key)
-            if hidden:
+            if not hidden:
+                self._db.execute('DELETE FROM account_hidden_diners WHERE account_id=? AND name_digest=?',
+                                 (account_id, digest))
+            elif key in past_diners(self._db, account_id, meals=-1):
                 self._db.execute('INSERT OR IGNORE INTO account_hidden_diners VALUES (?,?,?)',
                                  (account_id, digest, self._now()))
                 self._db.execute('''DELETE FROM account_hidden_diners WHERE account_id=? AND rowid NOT IN (
                     SELECT rowid FROM account_hidden_diners WHERE account_id=?
-                    ORDER BY hidden_at DESC, rowid DESC LIMIT ?)''', (account_id, account_id, HIDDEN_DINERS_LIMIT))
-            else:
-                self._db.execute('DELETE FROM account_hidden_diners WHERE account_id=? AND name_digest=?',
-                                 (account_id, digest))
+                    ORDER BY name_digest=? DESC, hidden_at DESC, rowid DESC LIMIT ?)''',
+                    (account_id, account_id, digest, HIDDEN_DINERS_LIMIT))
             return self._recent_diners(account_id)
 
         return self._run_write(body)

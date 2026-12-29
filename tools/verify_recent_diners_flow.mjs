@@ -259,6 +259,8 @@ const PAGE_HELPERS = `
       if (String(u).includes('/api/meals/public-create')) window.__net.sent.push(JSON.parse(o.body));
       if (!String(u).startsWith('${API}')) return window.__realFetch(u, o);
       const net = window.__net;
+      net.limited = Boolean(o.signal);
+      if (net.reply) return Promise.resolve(new Response(JSON.stringify(net.reply)));
       if (net.mode === 'offline') return Promise.reject(new TypeError('offline'));
       if (net.mode === 'broken') return Promise.resolve(new Response('{"ok":false,"error":"storage_error"}', { status: 500 }));
       if (net.mode === 'expired') return Promise.resolve(new Response('{"ok":false,"error":"invalid_session"}', { status: 401 }));
@@ -440,16 +442,15 @@ async function main() {
     await ev("__net.mode = 'offline'; true");
     await edit();
     await tap('Bob');
-    await wait("document.querySelector('.recent-diners-status').textContent.includes(\"didn't save\")");
+    await wait("document.querySelector('.recent-diners-status').textContent.includes('may not have been saved')");
     same(await names('unhide'), ['Bob'], 'a failed change shows nothing new');
     await ev("__net.mode = 'expired'; true");
     await tap('Bob');
     await wait("document.querySelector('.recent-diners-status').textContent.includes('sign-in expired')");
     await ev("__net.mode = 'pass'; true");
-    for (const name of await names('hide')) {
-      await tap(name);
-      await wait(`[...document.querySelectorAll('[data-action="unhide"]')].some((b) => b.dataset.name === ${JSON.stringify(name)})`);
-    }
+    const rest = (await names('hide')).length;
+    await ev("document.querySelectorAll('[data-action=\"hide\"]').forEach((b) => b.click()); true"); // faster than the answers
+    await wait(`document.querySelectorAll('[data-action="unhide"]').length === ${rest + 1}`);
     await openForm('pass', "document.querySelector('.recent-diners-edit')");
     same(await chips(), [], 'all hidden: only the edit button');
     await edit();
@@ -459,6 +460,15 @@ async function main() {
     }
     await edit();
     same((await names('pick'))[0], 'Bob', 'all back in order');
+
+    await tap('Bob');
+    await edit();
+    await ev("__net.reply = { ok: true, names: ['Newcomer'], hidden: [] }; true");
+    await tap('Finn');
+    await wait("[...document.querySelectorAll('.recent-diner')].some((b) => b.dataset.name === 'Newcomer')");
+    await edit();
+    same([await names('pick'), await pressed()], [['Newcomer', 'Bob'], ['Bob']], 'a picked name stays in sight');
+    await ev('delete __net.reply; true');
 
     console.log('[8] No answer, an error and a late answer');
     for (const mode of ['offline', 'broken', 'expired']) {
@@ -473,6 +483,7 @@ async function main() {
       await wait(`__net.answered > ${before}`);
     };
     await openForm('hold', '__net.held.length === 1');
+    assert(await ev('__net.limited'), 'the request has a time limit');
     await type('create-diners', 'Finn, bob');
     await release();
     same([await pressed(), await ev("document.getElementById('create-diners').value")], [['Bob', 'Finn'], 'Finn, bob'],

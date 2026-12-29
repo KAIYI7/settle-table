@@ -2303,9 +2303,9 @@ function pollSnapshot() {
 }
 
 // --- Recent diners on the create form (SPEC recent-diners) ---
-/** The same for names that differ only in case, Unicode form or spacing, as on the server. */
+/** The same for names that differ only in case, Unicode form or spacing, like diner_key on the server. */
 function dinerKey(name) {
-  return name.normalize('NFKC').toLowerCase().normalize('NFKC').trim().replace(/\s+/g, ' ');
+  return name.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').normalize('NFKC').trim().replace(/\s+/g, ' ');
 }
 
 function typedDiners(text) {
@@ -2324,7 +2324,7 @@ function setupRecentDiners() {
   let names = [];
   let hidden = [];
   let editing = false;
-  let saving = false;
+  let saving = Promise.resolve(); // one change at a time, in the order of the taps
 
   const box = document.createElement('div');
   box.id = 'recent-diners';
@@ -2390,25 +2390,21 @@ function setupRecentDiners() {
     sync();
   };
 
-  const change = async (action, key, name, button) => {
-    if (saving) return;
-    saving = true;
-    say('');
+  const change = async (action, key, name) => {
+    if (!live()) return;
     try {
       const data = await apiCall(`/api/recent-diners/${action}`, 'POST', { name }, {}, 5000);
       if (!live()) return;
-      const position = [...body.querySelectorAll('.recent-diner')].indexOf(button);
+      const position = [...body.querySelectorAll('.recent-diner')].findIndex(el => el.dataset.key === key);
       const wasPicked = action === 'hide' && picked.delete(key);
       const hadFocus = body.contains(document.activeElement);
       take(data);
       say(action === 'unhide' ? `${name} is suggested again.`
         : `${name} is no longer suggested${wasPicked ? ' and was taken out of this meal' : ''}.`);
       const chips = body.querySelectorAll('.recent-diner');
-      if (hadFocus) (chips[Math.min(position, chips.length - 1)] || body.querySelector('.recent-diners-edit')).focus();
+      if (hadFocus) (chips[Math.min(Math.max(position, 0), chips.length - 1)] || body.querySelector('.recent-diners-edit')).focus();
     } catch (err) {
-      if (live()) say(err.status === 401 ? ACCOUNT_ERROR_COPY.invalid_session : "That didn't save. Check your connection and try again.");
-    } finally {
-      saving = false;
+      if (live()) say(err.status === 401 ? ACCOUNT_ERROR_COPY.invalid_session : 'That may not have been saved. Check your connection and try again.');
     }
   };
 
@@ -2422,7 +2418,10 @@ function setupRecentDiners() {
       say('');
       render();
       body.querySelector('.recent-diners-edit').focus();
-    } else change(action, key, name, button);
+    } else {
+      say('Saving…');
+      saving = saving.then(() => change(action, key, name));
+    }
   });
   typedBox.addEventListener('input', sync);
 

@@ -551,6 +551,28 @@ class HiddenDinerTests(ErasureCase):
         self.assertEqual(sorted(app.list_recent_diners(AccountCredential(self.olive.token)).names),
                          ['keptbobname', 'zqbobname'])
 
+    def test_an_account_that_lost_its_seat_to_someone_else(self):
+        app = self.open()
+        newcomer = app.register_password_account('new@example.com', 'correct horse battery', 'New')
+        with app._db as db:  # as after a revoke and a new invitation
+            db.execute('UPDATE account_meal_memberships SET revoked=1 WHERE account_id=? AND meal_id=?',
+                       (self.bob.account_id, GONE))
+        app.bind_meal_membership(AccountCredential(newcomer.token), self.creds[GONE]['D1'], GONE)
+        self.assertEqual(len(self.dump(self.bob.account_id)['account_meal_memberships']), 1)  # nothing leads to GONE
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.bob), (['keptcarolname'], 1))
+
+    def test_a_name_only_in_an_older_meal_stays_hidden(self):
+        with self.db() as db:  # a hundred newer meals, so the kept one is no longer among the newest
+            for i in range(100):
+                db.execute('INSERT INTO meals SELECT ?, state FROM meals WHERE id=?', (f'n{i}', KEPT))
+                db.execute("INSERT INTO participants VALUES (?,'O','x',1,1)", (f'n{i}',))
+                db.execute("INSERT INTO account_meal_memberships VALUES (?,?,'O',9e11,'creator',0)",
+                           (self.olive.account_id, f'n{i}'))
+            db.commit()
+        self.assertEqual(self.apply('remove-diner', '--meal', GONE, '--diner', 'D2')[0], 0)
+        self.assertEqual(self.hidden(self.olive), ([], 1))
+
     def test_delete_meal_forgets_them_too(self):
         self.assertEqual(self.apply('delete-meal', '--meal', GONE)[0], 0)
         self.assertEqual(self.hidden(self.olive), (['keptcarolname'], 1))

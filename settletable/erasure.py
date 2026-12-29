@@ -129,16 +129,13 @@ def _finalized(db, meal_id):
     return json.loads(row[0]).get('calculation') is not None
 
 
-def _linked_accounts(db, meal_id):
-    """Accounts with a seat in this meal, unlinked ones too."""
+def _forget_hidden_names(db):
+    """Drop hidden-name digests that match nobody left in their account's meals (SPEC recent-diners H3).
+
+    For every account: one that lost its seat to someone else has no row that leads from the meal to it."""
     if not _has_table(db, 'account_hidden_diners'):
-        return []
-    return [row[0] for row in db.execute('SELECT account_id FROM account_meal_memberships WHERE meal_id=?', (meal_id,))]
-
-
-def _forget_hidden_names(db, account_ids):
-    """Drop hidden-name digests that match nobody left in the account's meals (SPEC recent-diners H3)."""
-    for account_id in account_ids:
+        return
+    for (account_id,) in db.execute('SELECT DISTINCT account_id FROM account_hidden_diners').fetchall():
         kept = {hidden_diner_digest(account_id, key) for key in past_diners(db, account_id, meals=-1)}
         for (digest,) in db.execute('SELECT name_digest FROM account_hidden_diners WHERE account_id=?',
                                     (account_id,)).fetchall():
@@ -206,7 +203,6 @@ def plan_meal(db, photo_dir, meal_id):
 
 
 def delete_meal_rows(db, plan):
-    accounts = _linked_accounts(db, plan.meal_id)
     if _meal_events(db, plan.meal_id):  # before the simulations that name their payments
         db.execute(f'DELETE {_MEAL_EVENTS}', (plan.meal_id,))
     for table in _tables_with(db, 'meal_id'):
@@ -216,7 +212,7 @@ def delete_meal_rows(db, plan):
         else:
             db.execute(f'DELETE FROM {_quote(table)} WHERE meal_id=?', (plan.meal_id,))
     db.execute('DELETE FROM meals WHERE id=?', (plan.meal_id,))
-    _forget_hidden_names(db, accounts)
+    _forget_hidden_names(db)
     _require(not _counts(db, 'meal_id', plan.meal_id), 'storage_error')
     _record(db, 'admin_deleted_meal')
 
@@ -350,7 +346,7 @@ def remove_diner_rows(db, plan):
     for command_id, body in _typed_commands(db, *key):
         db.execute('UPDATE commands SET body=?, digest=? WHERE meal_id=? AND participant_id=? AND command_id=?',
                    (body, hashlib.sha256(_DIGEST_DOMAIN + body).digest(), *key, command_id))
-    _forget_hidden_names(db, _linked_accounts(db, plan.meal_id))
+    _forget_hidden_names(db)
     _require(not _typed_rows(db, *key) and not _typed_commands(db, *key), 'storage_error')
     _record(db, 'admin_removed_diner', *key)
 

@@ -24,9 +24,10 @@ A signed-in person who creates a meal can tap the names of people from their pas
 
 - **H1 — kept per account, on the server**, so it follows the person across devices.
 - **H2 — a digest, not the name.** The table `account_hidden_diners(account_id, name_digest, hidden_at)` stores a SHA-256 over the account id and the merged name (R4). The "Hidden" list shown to the person is worked out from the names in their meals. So a hidden name is never a second copy of someone's name: when a meal or a diner is deleted, the name disappears from both lists by itself. A digest of a short name can still be confirmed by guessing, so it is treated as personal data: it goes with the account, and H3 applies.
-- **H3 — erasure.** `delete-account` clears the table, because it has an `account_id`. `remove-diner` and `delete-meal` also delete every hidden digest that no longer matches any name in a live seat's meal, for the accounts linked to that meal. A name that another of the account's meals still has stays hidden.
+- **H3 — erasure.** `delete-account` clears the table, because it has an `account_id`. `remove-diner` and `delete-meal` also delete every hidden digest, of any account, that no longer matches a name in that account's meals. All accounts are checked because one that lost its seat to someone else can no longer be found from the meal. A name that another of the account's meals still has stays hidden.
 - **H4 — bounded.** At most 200 per account. Hiding one more drops the oldest.
-- **H5 — idempotent.** Hiding twice, or bringing back a name that is not hidden, succeeds and changes nothing.
+- **H5 — only names from the account's own meals are stored**, so a page left open after an erasure or an account switch cannot store a stray one. Hiding any other name succeeds, stores nothing and shows nothing.
+- **H6 — idempotent.** Hiding twice, or bringing back a name that is not hidden, succeeds and changes nothing.
 
 ## 4. API
 
@@ -41,14 +42,13 @@ Only when accounts are on; otherwise `404 not_found`.
 - Authorization is as for `GET /api/my-meals` §3.1: Bearer or no cookie is `401`; a dead account session is `401` and clears the account cookie.
 - The POST routes need the action header and a matching Origin, like every other POST. Any body other than one string `name` of 1 to 80 characters is `400 invalid_input`.
 - `Cache-Control: no-store`. The body holds names only: no emails, account ids, meal ids, counts or dates. The guest cookie is neither read nor changed. `GET` never writes.
-- Hiding a name that is in none of the person's meals is accepted and shows nothing, so the answer tells nobody anything new.
 
 ## 5. The form
 
 - **F1 — picked names are kept beside the text box, not written into it.** This differs from the first suggestion. The box is comma-separated text with `maxlength=200`; a name may contain a comma, and setting the value from script passes `maxlength`. A pressed chip is therefore its own entry, and the submit adds the pressed names to the typed ones.
 - **F2 — chips.** Under the Diners box: "People from your past meals", then one toggle button per name with `aria-pressed` and a check mark when pressed. A typed name that matches a chip (R4) presses it. Tapping a pressed chip takes the name out, from the text box as well if it was typed there.
 - **F3 — limits are explained, not silent.** A tap that would pass `max_diners`, or that repeats the organizer's own name, does nothing except say why in a status line. The same two checks run before sending when a chip is picked.
-- **F4 — hiding.** "Edit suggestions" switches the chips to "stop suggesting" buttons and shows the hidden names as "suggest again" buttons; "Done" switches back. Hiding a name also takes it out of this meal if its chip was pressed, and the status line says so. Focus never falls to the top of the page.
+- **F4 — hiding.** "Edit suggestions" switches the chips to "stop suggesting" buttons and shows the hidden names as "suggest again" buttons; "Done" switches back. Hiding a name also takes it out of this meal if its chip was picked, and the status line says so; a name typed in the box stays there. Quick taps are saved one after another. Focus never falls to the top of the page.
 - **F5 — never in the way.** The form renders first; the request starts afterwards with a 5 second limit. No answer, an error or an empty list leaves the form as it is today, without a message. If every name is hidden, only "Edit suggestions" shows.
 - **F6 — late answers are dropped** when the person has left or re-rendered the page, signed out, or switched account in that tab.
 - **F7 — not kept.** Names are only in memory while the form is open. The service worker answers only for the page shell and its three files, so it never stores them.
@@ -61,6 +61,6 @@ Says that a signed-in person is offered names from their own saved meals, and th
 
 ## 7. Acceptance
 
-- `tests/test_recent_diners.py`: R1–R5, H1–H5, the authorization table, CSRF, isolation between two accounts, and that every suggested name passes the create form's own check.
+- `tests/test_recent_diners.py`: R1–R5, H1–H6, the authorization table, CSRF, isolation between two accounts, and that every suggested name passes the create form's own check.
 - `tests/test_erasure.py`: the fixture fills the new table; account deletion clears it; H3 for `remove-diner` and `delete-meal`; a database from before the table still works.
 - `tools/verify_recent_diners_flow.mjs`, in CI: guest and accounts-off pages unchanged; pick, unpick, typed match, comma name, limits, create with picked names; hide and bring back; slow, failed and late answers; hostile name; storage and caches free of names; 320px and touch targets.

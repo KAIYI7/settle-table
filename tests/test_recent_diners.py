@@ -90,6 +90,12 @@ class WhichNamesTests(RecentDinersAuthorityCase):
         self.dine('m3', 'New')
         self.assertEqual(self.names(), ['Often', 'New', 'Middle', 'Old'])
 
+    def test_recent_means_the_meal_and_not_when_it_was_saved(self):
+        old = self.meal('m1', diners=('B',))
+        self.dine('m2', 'New')
+        self.save(self.alice, old, 'm1', 'B')
+        self.assertEqual(self.names(), ['New', 'Olivia'])
+
     def test_two_people_of_one_name_in_one_meal_count_once(self):
         self.dine('m1', 'Twin', 'twin')
         self.dine('m2', 'Later')
@@ -181,18 +187,28 @@ class HidingTests(RecentDinersAuthorityCase):
         self.assertNotIn('zqname', repr(row).lower())
         self.assertEqual(len(row[1]), 32)
 
-    def test_a_name_from_no_meal_reveals_nothing(self):
+    def test_a_name_from_no_meal_is_not_stored_and_reveals_nothing(self):
         self.dine('m1', 'Bob')
-        after = self.authority.set_diner_hidden(self.alice, 'Stranger', True)
-        self.assertEqual((after.names, after.hidden), (('Bob',), ()))
+        self.dine('m2', 'Dev', account=self.bob)
+        for name in ('Stranger', 'Dev'):
+            after = self.authority.set_diner_hidden(self.alice, name, True)
+            self.assertEqual((after.names, after.hidden), (('Bob',), ()))
+        self.assertEqual(self.rows('SELECT * FROM account_hidden_diners'), [])
 
     def test_the_oldest_goes_when_the_table_is_full(self):
-        self.dine('m1', 'First', 'Second')
-        for name in ['First', 'Second'] + [f'Other {i}' for i in range(HIDDEN_DINERS_LIMIT - 1)]:
+        others = [f'Other {i}' for i in range(HIDDEN_DINERS_LIMIT - 1)]
+        for start in range(0, len(others), 90):
+            self.dine(f'o{start}', *others[start:start + 90])
+        self.save(self.bob, self.dine('m1', 'First', 'Second', 'Last', 'Bob'), 'm1', 'D4')
+        for name in ['First', 'Second'] + others:
             self.now += 1
             self.authority.set_diner_hidden(self.alice, name, True)
         self.authority.set_diner_hidden(self.bob, 'First', True)
-        self.assertEqual((self.names(), self.hidden()), (['First'], ['Second']))
+        self.assertEqual(self.names(), ['First', 'Last', 'Bob'])
+        self.assertIn('Second', self.hidden())
+        self.now -= 5000  # a clock set back must not drop the newest choice instead
+        self.authority.set_diner_hidden(self.alice, 'Last', True)
+        self.assertEqual(self.names(), ['First', 'Second', 'Bob'])
         self.assertEqual(self.rows('SELECT COUNT(*) FROM account_hidden_diners GROUP BY account_id ORDER BY 1'),
                          [(1,), (HIDDEN_DINERS_LIMIT,)])
 
