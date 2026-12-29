@@ -260,6 +260,7 @@ const PAGE_HELPERS = `
       if (!String(u).startsWith('${API}')) return window.__realFetch(u, o);
       const net = window.__net;
       net.limited = Boolean(o.signal);
+      if (net.fail && String(o.body).includes(net.fail)) return Promise.reject(new TypeError('offline'));
       if (net.reply) return Promise.resolve(new Response(JSON.stringify(net.reply)));
       if (net.mode === 'offline') return Promise.reject(new TypeError('offline'));
       if (net.mode === 'broken') return Promise.resolve(new Response('{"ok":false,"error":"storage_error"}', { status: 500 }));
@@ -451,6 +452,11 @@ async function main() {
     const rest = (await names('hide')).length;
     await ev("document.querySelectorAll('[data-action=\"hide\"]').forEach((b) => b.click()); true"); // faster than the answers
     await wait(`document.querySelectorAll('[data-action="unhide"]').length === ${rest + 1}`);
+    const release = async () => {
+      const before = await ev('__net.answered');
+      await ev('__net.held.splice(0).forEach((go) => go()); true');
+      await wait(`__net.answered > ${before}`);
+    };
     await openForm('pass', "document.querySelector('.recent-diners-edit')");
     same(await chips(), [], 'all hidden: only the edit button');
     await edit();
@@ -461,6 +467,32 @@ async function main() {
     await edit();
     same((await names('pick'))[0], 'Bob', 'all back in order');
 
+    await edit();
+    await ev("__net.mode = 'hold'; true");
+    await tap('cara');
+    await wait('__net.held.length === 1');
+    same(await status(), 'Saving…', 'a change is on its way');
+    await edit();
+    await release();
+    same([await ev('document.activeElement.textContent'), (await names('pick')).includes('cara')], ['Edit suggestions', false],
+      'a late answer leaves the focus where the person put it');
+    await edit();
+    await tap('cara');
+    await wait('__net.held.length === 1');
+    await release();
+    await ev("__net.mode = 'pass'; __net.fail = 'Tan, Wei'; true");
+    await ev(`for (const name of ['Bob', 'Tan, Wei', 'Finn']) {
+      [...document.querySelectorAll('.recent-diner')].find((b) => b.dataset.name === name).click();
+    } true`);
+    await wait("[...document.querySelectorAll('[data-action=\"unhide\"]')].some((b) => b.dataset.name === 'Finn')");
+    await wait("document.querySelector('.recent-diners-status').textContent.startsWith('Tan, Wei may not')");
+    same(await names('unhide'), ['Bob', 'Finn'], 'the others are saved, and the failure is still named');
+    await ev('delete __net.fail; true');
+    await tap('Finn');
+    await tap('Bob');
+    await wait("document.querySelectorAll('[data-action=\"unhide\"]').length === 0");
+    await wait("document.querySelector('.recent-diners-status').textContent === 'Bob is suggested again.'");
+    await edit();
     await tap('Bob');
     await edit();
     await ev("__net.reply = { ok: true, names: ['Newcomer'], hidden: [] }; true");
@@ -477,11 +509,6 @@ async function main() {
       same(await formOf(), plain, `form when ${mode}`);
       assert(await ev("!document.querySelector('.alert-banner')"), `no message when ${mode}`);
     }
-    const release = async () => {
-      const before = await ev('__net.answered');
-      await ev('__net.held.splice(0).forEach((go) => go()); true');
-      await wait(`__net.answered > ${before}`);
-    };
     await openForm('hold', '__net.held.length === 1');
     assert(await ev('__net.limited'), 'the request has a time limit');
     await type('create-diners', 'Finn, bob');
@@ -511,7 +538,7 @@ async function main() {
       }
       return found.join(' ');
     })()`);
-    assert(!kept.includes('recent-diners') && !kept.includes('Cara') && !kept.includes('Wei'), `kept: ${kept}`);
+    assert(!kept.includes('recent-diners') && !kept.toLowerCase().includes('cara') && !kept.includes('Wei'), `kept: ${kept}`);
     await ev("__post('/api/auth/logout', {}).then(() => true)");
     same(await account('register', 'bob@example.com', 'Bob'), 201, 'register Bob');
     await load(`${on.origin}/`, `document.getElementById('create-meal-form') && !(${notAsked})`);

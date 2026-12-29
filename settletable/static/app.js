@@ -2319,12 +2319,15 @@ function setupRecentDiners() {
   const orgBox = document.getElementById('create-org-name');
   const whose = state.account.account?.email;
   // The form was replaced, or someone else is signed in: whatever arrives now is not for this page.
-  const live = () => typedBox.isConnected && isSignedIn() && state.account.account?.email === whose;
+  const samePerson = () => isSignedIn() && state.account.account?.email === whose;
+  const live = () => typedBox.isConnected && samePerson();
   const picked = new Map(); // key -> name
   let names = [];
   let hidden = [];
   let editing = false;
   let saving = Promise.resolve(); // one change at a time, in the order of the taps
+  let waiting = 0;
+  let failed = [];
 
   const box = document.createElement('div');
   box.id = 'recent-diners';
@@ -2391,20 +2394,35 @@ function setupRecentDiners() {
   };
 
   const change = async (action, key, name) => {
-    if (!live()) return;
+    let message;
     try {
+      if (!samePerson()) return; // but a tap still counts after leaving the page
       const data = await apiCall(`/api/recent-diners/${action}`, 'POST', { name }, {}, 5000);
       if (!live()) return;
       const position = [...body.querySelectorAll('.recent-diner')].findIndex(el => el.dataset.key === key);
       const wasPicked = action === 'hide' && picked.delete(key);
-      const hadFocus = body.contains(document.activeElement);
+      const focused = body.contains(document.activeElement) ? document.activeElement.dataset : null;
       take(data);
-      say(action === 'unhide' ? `${name} is suggested again.`
-        : `${name} is no longer suggested${wasPicked ? ' and was taken out of this meal' : ''}.`);
-      const chips = body.querySelectorAll('.recent-diner');
-      if (hadFocus) (chips[Math.min(Math.max(position, 0), chips.length - 1)] || body.querySelector('.recent-diners-edit')).focus();
+      message = action === 'unhide' ? `${name} is suggested again.`
+        : `${name} is no longer suggested${wasPicked ? ' and was taken out of this meal' : ''}.`;
+      // Focus stays where the person has moved it meanwhile, and goes to a neighbour only when its own chip is gone.
+      const chips = [...body.querySelectorAll('.recent-diner')];
+      const editButton = body.querySelector('.recent-diners-edit');
+      if (focused?.action === 'edit') editButton.focus();
+      else if (focused) {
+        const same = focused.key !== key && chips.find(el => el.dataset.key === focused.key);
+        (same || chips[Math.min(Math.max(position, 0), chips.length - 1)] || editButton).focus();
+      }
     } catch (err) {
-      if (live()) say(err.status === 401 ? ACCOUNT_ERROR_COPY.invalid_session : 'That may not have been saved. Check your connection and try again.');
+      if (!live()) return;
+      if (err.status === 401) message = ACCOUNT_ERROR_COPY.invalid_session;
+      else failed.push(name);
+    } finally {
+      waiting -= 1;
+      // One failure among several quick taps must not be covered by the next success.
+      if (failed.length) message = `${failed.join(' and ')} may not have been saved. Check your connection and try again.`;
+      if (!waiting) failed = [];
+      if (live()) say(waiting && !failed.length ? 'Saving…' : message || '');
     }
   };
 
@@ -2420,6 +2438,7 @@ function setupRecentDiners() {
       body.querySelector('.recent-diners-edit').focus();
     } else {
       say('Saving…');
+      waiting += 1;
       saving = saving.then(() => change(action, key, name));
     }
   });

@@ -115,6 +115,7 @@ class WhichNamesTests(RecentDinersAuthorityCase):
                 db.execute("INSERT INTO participants VALUES (?,'D1','Newer',0,1)", (f'n{i}',))
                 db.execute("INSERT INTO account_meal_memberships VALUES (?,?,'O',?,'creator',0)",
                            (account, f'n{i}', self.now + i))
+            db.execute("UPDATE account_meal_memberships SET associated_at=9e11 WHERE meal_id='m-old'")  # saved late
         self.assertEqual(self.names(), ['Newer'])
 
     def test_every_suggestion_passes_the_create_form_check(self):
