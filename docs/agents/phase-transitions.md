@@ -1,5 +1,21 @@
 # Phase transition decisions
 
+## 2026-12-29 — Names from past meals on the create-meal form (PR #113)
+
+**Decision: PASS / MERGED / NOT DEPLOYED.** The owner agreed to the scope on 2026-12-29; deploying needs a separate yes. Risk class **HIGH**: private names listed per account, and one additive table. [PR #113](https://github.com/KAIYI7/settle-table/pull/113), spec [`.scratch/recent-diners/SPEC.md`](../../.scratch/recent-diners/SPEC.md).
+
+| Gate | Disposition |
+| --- | --- |
+| Scope | PASS: no friend graph, invitations or user search, so section 4.2 of the account plan still holds. Guests see the same form, compared as HTML in the browser test |
+| Private per account | PASS: the account comes only from the session, in the same transaction as the query. Tests cover two accounts, lost seats, bearer, dead sessions, other sites and accounts off |
+| Hidden names and erasure | PASS: only a digest is stored. `delete-account`, `delete-meal` and `remove-diner` clear it, also for an account whose seat went to someone else |
+| Independent review | PASS by a reviewer who did not write the code, in three rounds: no blocker or major finding. All minor findings fixed, with tests. One cosmetic message left open (see `PROJECT_STATUS.md`) |
+| Python tests | PASS: 1,219 locally on the final head, 43 of them new |
+| Browser tests | PASS: the new `tools/verify_recent_diners_flow.mjs` is in CI. It covers 320, 375 and 430 px and desktop, slow, failed and late answers, and that no name is kept in browser storage |
+| Hosted CI | PASS on the exact head `9aa5dbe` ([run 52490020616](https://github.com/KAIYI7/settle-table/actions/runs/52490020616)) |
+| Merge | PASS: `fbdbc31`, non-fast-forward, parents `d1bdd3e` and `9aa5dbe`; the merged tree equals the PR head |
+| Not checked | A real phone, a screen reader, browsers other than Chrome, Python 3.12 (production's version; the review ran the new tests on 3.11, 3.13 and 3.14), and the new table on a copy of the live database |
+
 ## 2026-12-27 — Production deploy of PR #104 and PR #108 to #111
 
 **Decision: DEPLOYED / HEALTHY.** The owner approved this deploy. Payback mode, which now counts TNG payments, and the KaiPay simulation are off on the public site; the visible changes there are the clearer payment screens.
