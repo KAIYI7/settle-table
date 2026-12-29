@@ -12,7 +12,7 @@ All are host-only (`python -m settletable.admin`), never HTTP. The four deletion
 | `delete-account --account ID [--keep-meals]` | Deletes the account, its sign-in identities, password hash, sessions, meal links, sign-in throttle and audit events. Meal records stay. |
 | `delete-meal --meal ID [--photo-missing-ok]` | Deletes every row that belongs to the meal, and its receipt photo files. |
 | `delete-photo --meal ID [--photo-missing-ok]` | Deletes only the receipt photo. The app refuses this after finalization, but the privacy policy offers it by email. |
-| `remove-diner --meal ID --diner ID` | Replaces one person's name with `Removed diner (ID)` and clears the notes and reasons that person typed. Amounts and shares stay, because the bill is shared. |
+| `remove-diner --meal ID --diner ID` | Replaces one person's name with `Removed diner (ID)` and clears the notes and reasons that person typed. Like `delete-meal`, it also drops hidden-name records that match nobody any more (`.scratch/recent-diners/SPEC.md` H3). Amounts and shares stay, because the bill is shared. |
 | `compact` | Rewrites the database file and empties the write-ahead log, so deleted content does not linger in free pages. The other four run this themselves. |
 
 ## 2. Invariants
