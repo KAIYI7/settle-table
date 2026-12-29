@@ -3,9 +3,9 @@
   "staged_files": 0,
   "staged_bytes_excluding_report": 0,
   "self_report_hash_excluded": "research/publishing/staged-audit.json",
-  "tracked_files": 462,
-  "untracked_files": 0,
-  "ignored_files": 70,
+  "tracked_files": 374,
+  "untracked_files": 1,
+  "ignored_files": 27927,
   "valid_json_files": 0,
   "findings": [],
   "files": []
