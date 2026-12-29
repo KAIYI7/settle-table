@@ -1,8 +1,24 @@
 # Phase transition decisions
 
+## 2026-12-29 — Production deploy of PR #113
+
+**Decision: DEPLOYED / HEALTHY.** The owner approved this deploy. Signed-in people with saved meals now see name suggestions on the create-meal form.
+
+| Check | Result |
+| --- | --- |
+| Version | Image `b53bea9873d8` from `3de06bf`; its application files equal `main`. Hosted CI passed on the feature head `9aa5dbe` and on `32f363c`, whose tree equals `3de06bf`. Previous image `b0e7967df271` kept as `settletable:pre-recentdiners-20261229` |
+| Python 3.12 | The new, erasure and My meals tests (114) passed inside the new image, on the version production uses. This closes a gap in the merge record below |
+| Backup | Database and photos in `C:/Users/user/SettleTableBackups/pre-recentdiners-20261229`, taken with the app stopped; integrity check ok, 5 photos |
+| Rehearsal | The new image opened a copy of the live data without a network and added the empty table `account_hidden_diners`; the row counts of all other tables stayed the same. The previous image then opened that upgraded copy |
+| Data | Integrity check ok; every table has the same number of rows before and after |
+| Live site | Down for about 10 s, then healthy; 13 of 13 smoke checks on the public address and on the host; `/`, `/healthz`, `/privacy` and `/terms` answer 200; `app.js` and `style.css` match the commit; the public settings are identical; no other container was restarted |
+| From outside | GitHub's site check passed after the deploy ([run 52498198933](https://github.com/KAIYI7/settle-table/actions/runs/52498198933)) |
+| New routes | Signed out, `/api/recent-diners` and hiding a name answer 401; a request from another site answers 403. The signed-out form shows no suggestions |
+| Not checked | The suggestions while signed in on the live site, a real phone, a screen reader, and browsers other than Chrome |
+
 ## 2026-12-29 — Names from past meals on the create-meal form (PR #113)
 
-**Decision: PASS / MERGED / NOT DEPLOYED.** The owner agreed to the scope on 2026-12-29; deploying needs a separate yes. Risk class **HIGH**: private names listed per account, and one additive table. [PR #113](https://github.com/KAIYI7/settle-table/pull/113), spec [`.scratch/recent-diners/SPEC.md`](../../.scratch/recent-diners/SPEC.md).
+**Decision: PASS / MERGED.** The owner agreed to the scope on 2026-12-29. Deployed the same day (entry above). Risk class **HIGH**: private names listed per account, and one additive table. [PR #113](https://github.com/KAIYI7/settle-table/pull/113), spec [`.scratch/recent-diners/SPEC.md`](../../.scratch/recent-diners/SPEC.md).
 
 | Gate | Disposition |
 | --- | --- |
